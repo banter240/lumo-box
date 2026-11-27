@@ -246,8 +246,8 @@ describe('convertToolMessage', () => {
     });
 
     expect(result).toEqual([
-      { role: 'tool_call', content: '{"name":"get_weather","parameters":{"city":"NYC"}}' },
-      { role: 'tool_call', content: '{"name":"get_time","parameters":{}}' },
+      { role: 'tool_call', content: '{"name":"get_weather","arguments":{"city":"NYC"}}' },
+      { role: 'tool_call', content: '{"name":"get_time","arguments":{}}' },
     ]);
   });
 
@@ -260,7 +260,7 @@ describe('convertToolMessage', () => {
     });
 
     expect(result).toEqual(
-      { role: 'tool_call', content: '{"name":"search","parameters":{"query":"test"}}' },
+      { role: 'tool_call', content: '{"name":"search","arguments":{"query":"test"}}' },
     );
   });
 
@@ -321,7 +321,7 @@ describe('convertOpenAIChatMessages with tool messages', () => {
     expect(turns[0].role).toBe('user');
     expect(turns[0].content).toBe('Get the weather');
     expect(turns[1].role).toBe('tool_call');
-    expect(turns[1].content).toBe('{"name":"get_weather","parameters":{"city":"NYC"}}');
+    expect(turns[1].content).toBe('{"name":"get_weather","arguments":{"city":"NYC"}}');
   });
 
   it('handles full tool call conversation flow', async () => {

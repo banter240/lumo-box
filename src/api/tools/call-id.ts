@@ -71,18 +71,18 @@ export function formatClientToolCall(toolName: string, args?: unknown): string {
 }
 
 /**
- * NATIVE mode: past tool call as the OFFICIAL CLIENT sends it — a dedicated
- * tool_call turn whose content is the call JSON (same shape the SSE
- * tool_call target carries, which NativeToolCallProcessor parses back).
- * Upstream: packages/lumo/src/lib/lumo-api-client/utils.ts createToolCallTurn.
- * Keeps call names out of ordinary text turns: nothing call-shaped is left
- * in user/assistant content for the model to imitate as text.
+ * NATIVE mode: past tool call as the official client sends it: a dedicated
+ * tool_call turn whose content is the RAW call frame. The frame must use the
+ * `arguments` key (client-tool wire form; see proton/tool-call-frame.ts —
+ * Proton's encoder only reads `arguments`, `parameters` args are DROPPED,
+ * the model imitates history verbatim). Upstream: packages/lumo
+ * lumo-api-client utils.ts createToolCallTurn (raw message.toolCall pass-through).
  */
 export function nativeToolCallContent(
   toolName: string,
   args?: unknown,
 ): string {
-  return JSON.stringify({ name: toolName, parameters: argsToObject(args) });
+  return JSON.stringify({ name: toolName, arguments: argsToObject(args) });
 }
 
 /**
