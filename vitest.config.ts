@@ -1,6 +1,21 @@
 import { defineConfig } from "vitest/config";
 import { resolve } from "path";
 
+// Tests must run on config.defaults.yaml, never on a production slot.
+// Interactive shells here export BOX_HOME/BOX_PORT/etc. pointing at a
+// running lumo-box instance (often mode: legacy), which leaks into
+// initConfig and flips native-mode tests red for the wrong reason.
+// Strip the slot env in the parent process BEFORE workers fork and
+// before any module import captures it. Opt back in with
+// VITEST_KEEP_BOX_ENV=1 when deliberately testing env overrides.
+if (!process.env.VITEST_KEEP_BOX_ENV) {
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("BOX_") || key.startsWith("LUMO_")) {
+      delete process.env[key];
+    }
+  }
+}
+
 const src = resolve(__dirname, "src");
 const packages = resolve(__dirname, "packages");
 
