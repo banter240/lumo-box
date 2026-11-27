@@ -89,10 +89,40 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
       "Experimental passthrough for the official Lumo web app (webapp.enabled).",
   },
   {
+    id: "webappGeneral",
+    title: "General",
+    parent: "webapp",
+    blurb: "Passthrough switch and upstream.",
+  },
+  {
+    id: "webappSchedules",
+    title: "Schedules",
+    parent: "webapp",
+    blurb: "Server-side schedule runner for the proxied app.",
+  },
+  {
     id: "connectors",
     title: "Connectors",
     blurb:
       "Tool backends (filesystem, bash, browser) for the web app AND the CLI. Off by default.",
+  },
+  {
+    id: "connectorsFilesystem",
+    title: "Filesystem",
+    parent: "connectors",
+    blurb: "Read and edit files in allowed directories.",
+  },
+  {
+    id: "connectorsBash",
+    title: "Bash",
+    parent: "connectors",
+    blurb: "Run shell commands through configured executors.",
+  },
+  {
+    id: "connectorsBrowser",
+    title: "Browser & Approvals",
+    parent: "connectors",
+    blurb: "Browser automation backend and approval timeouts.",
   },
   {
     id: "pacing",
@@ -1495,8 +1525,11 @@ export function fieldCategory(path: string): string {
   if (path === "server.enableWebSearch" || path === "server.enableImageTools")
     return "toolsGeneral";
   if (path.startsWith("server.metrics.")) return "metrics";
-  if (path.startsWith("connectors.")) return "connectors";
-  if (path.startsWith("webapp.")) return "webapp";
+  if (path.startsWith("webapp.schedules.")) return "webappSchedules";
+  if (path.startsWith("webapp.")) return "webappGeneral";
+  if (path.startsWith("connectors.filesystem.")) return "connectorsFilesystem";
+  if (path.startsWith("connectors.bash.")) return "connectorsBash";
+  if (path.startsWith("connectors.")) return "connectorsBrowser";
   if (path.startsWith("server.compaction.")) return "compaction";
   if (path.startsWith("server.reasoning.")) return "reasoning";
   if (
