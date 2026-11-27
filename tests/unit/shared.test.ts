@@ -19,7 +19,21 @@ import {
   extractToolNameFromCallId,
   isSyntheticCallId,
   flattenClientToolItems,
+  flattenAndTrackClientTools,
 } from '../../src/api/tools/call-id.js';
+
+// Mode-under-test override for the flatten tests: undefined = config default (native).
+let mockToolMode: string | undefined;
+vi.mock('../../src/app/config.js', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../src/app/config.js')>();
+  return {
+    ...orig,
+    getCustomToolsConfig: () => ({
+      ...orig.getCustomToolsConfig(),
+      ...(mockToolMode ? { mode: mockToolMode } : {}),
+    }),
+  };
+});
 import { createAccumulatingToolProcessor } from '../../src/api/tools/streaming-processor.js';
 import type { EndpointDependencies } from '../../src/api/types.js';
 
@@ -63,7 +77,8 @@ describe('ID generators', () => {
     expect(isSyntheticCallId('call_abc123')).toBe(false);
   });
 
-  it('flattenClientToolItems flattens function_call_output into a user turn', () => {
+  it('flattenClientToolItems (legacy path) flattens function_call_output into user text turns', () => {
+    mockToolMode = 'legacy';
     const callId = generateCallId('read', true);
     const sanitized = flattenClientToolItems([
       { role: 'user', content: 'read the file' },
@@ -71,6 +86,7 @@ describe('ID generators', () => {
       { type: 'function_call_output', call_id: callId, output: 'file contents' },
     ]);
 
+        // Legacy protocol: the call becomes fence text, the result user text.
     expect(sanitized).toEqual([
       { role: 'user', content: 'read the file' },
       { role: 'assistant', content: '```json\n{"name":"user:read","arguments":{"path":"a"}}\n```' },
@@ -78,7 +94,8 @@ describe('ID generators', () => {
     ]);
   });
 
-  it('flattenClientToolItems flattens chat-completions role:tool', () => {
+  it('flattenClientToolItems (legacy path) flattens chat-completions role:tool', () => {
+    mockToolMode = 'legacy';
     const callId = generateCallId('search', true);
     const sanitized = flattenClientToolItems([
       { role: 'tool', tool_call_id: callId, content: 'hits' },
@@ -88,13 +105,13 @@ describe('ID generators', () => {
     ]);
   });
 
-  it('flattenClientToolItems also flattens OpenCode-style call_ ids', () => {
-    const sanitized = flattenClientToolItems([
+  it('flattenAndTrackClientTools passes items through untouched in native mode', () => {
+    mockToolMode = undefined;
+    const items = [
       { type: 'function_call_output', call_id: 'call_abc123', name: 'read', output: 'ok' },
-    ]);
-    expect(sanitized).toEqual([
-      { role: 'user', content: '[Tool Result: read]\nok' },
-    ]);
+      { role: 'tool', tool_call_id: 'call_def456', content: 'hits' },
+    ];
+    expect(flattenAndTrackClientTools(items)).toEqual(items);
   });
 
   it('generateChatCompletionId returns chatcmpl-{uuid} format', () => {

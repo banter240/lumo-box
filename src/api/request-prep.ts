@@ -39,6 +39,11 @@ import type { ConversationId } from "../conversations/types.js";
 import type { EndpointDependencies, OpenAITool } from "./types.js";
 import type { Turn } from "../lumo-client/index.js";
 
+/** Pinned into every native-mode request so long histories don't tempt the
+ * model back into emitting tool calls as text. */
+const NATIVE_TOOL_PIN_INSTRUCTION =
+  "When you need a tool, ALWAYS use the native function-calling mechanism (the provided tool schemas). NEVER emit tool calls as JSON text or code fences.";
+
 export function conversationIdFromUser(user: string): ConversationId {
   return deterministicUUID(`user:${user}`);
 }
@@ -187,13 +192,14 @@ export function prepareToolsAndInstructions(
 
   if (nativeMode && effective && effective.length > 0) {
     // Structured tools ride the request; injected text is the client/system
-    // instructions plus native-mode module prompts (domain knowledge, never
-    // legacy protocol boilerplate).
+    // instructions plus native-mode module prompts, never the legacy
+    // JSON-in-text protocol boilerplate.
     return {
       tools: effective,
       instructions: appendInstructions(
         clientInstructions,
         buildNativeModuleInstructions(),
+        NATIVE_TOOL_PIN_INSTRUCTION,
         extraInstructions,
       ),
       injectInto: resolveInjectInto(0),

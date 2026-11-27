@@ -189,8 +189,8 @@ describe('convertOpenAIResponseMessages', () => {
     ]);
 
     expect(turns).toHaveLength(2);
-    expect(turns[1].role).toBe('user');
-    expect(turns[1].content).toBe('[Tool Result: read]\nfile body');
+    expect(turns[1].role).toBe('tool_result');
+    expect(turns[1].content).toBe('file body');
     expect(turns[1].content).not.toContain('call_id');
   });
 
@@ -203,8 +203,8 @@ describe('convertOpenAIResponseMessages', () => {
 
     expect(turns).toHaveLength(3);
     expect(turns[0].content).toBe('Call a tool');
-    expect(turns[1].role).toBe('user');
-    expect(turns[1].content).toBe('[Tool Result: tool]\nresult');
+    expect(turns[1].role).toBe('tool_result');
+    expect(turns[1].content).toBe('result');
     expect(turns[2].content).toBe('Follow up');
   });
 
@@ -221,7 +221,7 @@ describe('convertOpenAIResponseMessages', () => {
 });
 
 describe('convertToolMessage', () => {
-  it('normalizes role: "tool" message to user tool-result text', () => {
+  it('native mode: maps role "tool" to a wire tool_result turn', () => {
     const result = convertToolMessage({
       role: 'tool',
       tool_call_id: 'call_abc123',
@@ -231,11 +231,11 @@ describe('convertToolMessage', () => {
     expect(result).not.toBeNull();
     expect(Array.isArray(result)).toBe(false);
     const normalized = result as { role: string; content: string };
-    expect(normalized.role).toBe('user');
-    expect(normalized.content).toBe('[Tool Result: tool]\nTool output here');
+    expect(normalized.role).toBe('tool_result');
+    expect(normalized.content).toBe('Tool output here');
   });
 
-  it('normalizes assistant with tool_calls to a short assistant turn', () => {
+  it('native mode: emits past tool_calls as wire tool_call turns', () => {
     const result = convertToolMessage({
       role: 'assistant',
       content: null,
@@ -245,15 +245,13 @@ describe('convertToolMessage', () => {
       ],
     });
 
-    expect(result).not.toBeNull();
-    const normalized = result as { role: string; content: string };
-    expect(normalized.role).toBe('assistant');
-    expect(normalized.content).toBe(
-      '```json\n{"name":"user:get_weather","arguments":{"city":"NYC"}}\n```\n```json\n{"name":"user:get_time","arguments":{}}\n```',
-    );
+    expect(result).toEqual([
+      { role: 'tool_call', content: '{"name":"get_weather","parameters":{"city":"NYC"}}' },
+      { role: 'tool_call', content: '{"name":"get_time","parameters":{}}' },
+    ]);
   });
 
-  it('normalizes function_call (Responses API) to short assistant text', () => {
+  it('native mode: emits past function_call (Responses API) as a wire tool_call turn', () => {
     const result = convertToolMessage({
       type: 'function_call',
       call_id: 'call_xyz',
@@ -261,13 +259,12 @@ describe('convertToolMessage', () => {
       arguments: '{"query":"test"}',
     });
 
-    expect(result).not.toBeNull();
-    const normalized = result as { role: string; content: string };
-    expect(normalized.role).toBe('assistant');
-    expect(normalized.content).toBe('```json\n{"name":"user:search","arguments":{"query":"test"}}\n```');
+    expect(result).toEqual(
+      { role: 'tool_call', content: '{"name":"search","parameters":{"query":"test"}}' },
+    );
   });
 
-  it('normalizes function_call_output (Responses API) to user tool-result text', () => {
+  it('native mode: maps function_call_output (Responses API) to a wire tool_result turn', () => {
     const result = convertToolMessage({
       type: 'function_call_output',
       call_id: 'call_xyz',
@@ -276,8 +273,8 @@ describe('convertToolMessage', () => {
 
     expect(result).not.toBeNull();
     const normalized = result as { role: string; content: string };
-    expect(normalized.role).toBe('user');
-    expect(normalized.content).toBe('[Tool Result: tool]\nSearch results here');
+    expect(normalized.role).toBe('tool_result');
+    expect(normalized.content).toBe('Search results here');
   });
 
   it('returns null for regular messages (no normalization needed)', async () => {
@@ -295,7 +292,7 @@ describe('convertToolMessage', () => {
 });
 
 describe('convertOpenAIChatMessages with tool messages', () => {
-  it('converts role: "tool" message to user tool-result text', async () => {
+  it('native mode: maps role "tool" to a wire tool_result turn', async () => {
     const turns = await convertOpenAIChatMessages([
       { role: 'user', content: 'Call a tool' },
       { role: 'tool', tool_call_id: 'call_abc', content: 'Tool result' } as any,
@@ -304,11 +301,11 @@ describe('convertOpenAIChatMessages with tool messages', () => {
     expect(turns).toHaveLength(2);
     expect(turns[0].role).toBe('user');
     expect(turns[0].content).toBe('Call a tool');
-    expect(turns[1].role).toBe('user');
-    expect(turns[1].content).toBe('[Tool Result: tool]\nTool result');
+    expect(turns[1].role).toBe('tool_result');
+    expect(turns[1].content).toBe('Tool result');
   });
 
-  it('converts assistant with tool_calls to a short assistant turn', async () => {
+  it('emits assistant tool_calls as wire tool_call turns in native mode', async () => {
     const turns = await convertOpenAIChatMessages([
       { role: 'user', content: 'Get the weather' },
       {
@@ -323,8 +320,8 @@ describe('convertOpenAIChatMessages with tool messages', () => {
     expect(turns).toHaveLength(2);
     expect(turns[0].role).toBe('user');
     expect(turns[0].content).toBe('Get the weather');
-    expect(turns[1].role).toBe('assistant');
-    expect(turns[1].content).toBe('```json\n{"name":"user:get_weather","arguments":{"city":"NYC"}}\n```');
+    expect(turns[1].role).toBe('tool_call');
+    expect(turns[1].content).toBe('{"name":"get_weather","parameters":{"city":"NYC"}}');
   });
 
   it('handles full tool call conversation flow', async () => {
@@ -341,11 +338,13 @@ describe('convertOpenAIChatMessages with tool messages', () => {
       { role: 'assistant', content: 'The weather in NYC is sunny and 72F.' },
     ]);
 
+    // Native mode: the call arrives as a wire tool_call turn, the result
+    // as a wire tool_result turn.
     expect(turns).toHaveLength(4);
     expect(turns[0].role).toBe('user');
     expect(turns[0].content).toBe('What is the weather in NYC?');
-    expect(turns[1].role).toBe('assistant'); // tool_calls
-    expect(turns[2].role).toBe('user'); // tool result
+    expect(turns[1].role).toBe('tool_call'); // tool_calls
+    expect(turns[2].role).toBe('tool_result'); // tool result
     expect(turns[3].role).toBe('assistant'); // final response
     expect(turns[3].content).toBe('The weather in NYC is sunny and 72F.');
   });
