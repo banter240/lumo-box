@@ -23,6 +23,7 @@ PATCHES_DIR="packages/lumo/patches"
 SCRIPTS_DIR="scripts/upstream"
 UPSTREAM_BASE_URL="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${UPSTREAM_BRANCH}/applications/lumo/src/app"
 PACKAGES_BASE_URL="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${UPSTREAM_BRANCH}/packages"
+PACKAGE_BASE_URL="${PACKAGES_BASE_URL}/lumo-api-client"
 GITHUB_API="https://api.github.com/repos/${UPSTREAM_REPO}"
 
 # Temp directory for downloads
@@ -39,12 +40,6 @@ NC='\033[0m'
 # Files to sync (paths match upstream structure exactly)
 LUMO_FILES=(
     # Core API client
-    lib/lumo-api-client/core/encryption.ts
-    lib/lumo-api-client/core/encryptionParams.ts
-    lib/lumo-api-client/core/streaming.ts
-    lib/lumo-api-client/core/types.ts
-    lib/lumo-api-client/utils.ts
-    keys.ts
     crypto/index.ts
     crypto/types.ts
 
@@ -101,6 +96,18 @@ LUMO_FILES=(
     lib/toolCall/types.ts
 )
 
+# Files moved upstream (2026-11) from applications/lumo/src/app/lib/lumo-api-client
+# to the standalone package packages/lumo-api-client. Mirrored 1:1 under
+# packages/lumo-api-client/ so patches apply against pristine sources.
+PACKAGE_FILES=(
+    core/encryption.ts
+    core/encryptionParams.ts
+    core/streaming.ts
+    core/types.ts
+    utils.ts
+    keys.ts
+)
+
 # Shim files: local implementations, check upstream changes between syncs
 LUMO_SHIMS=(
     config.ts
@@ -118,15 +125,16 @@ LUMO_SHIMS=(
 
 # Proton-packages: files synced from packages/ (mirroring packages/ structure)
 # These files work unchanged with our polyfills and tsconfig aliases
-PROTON_FILES=(
-    crypto/lib/subtle/aesGcm.ts
-    crypto/lib/subtle/hash.ts
-    utils/mergeUint8Arrays.ts
-)
+# packages/crypto was removed upstream (now the @protontech/crypto npm package).
+# Our copies under packages/proton/src/crypto are local shims; track them as shims.
+PROTON_FILES=()
 
 # Proton-packages shim files: local implementations, track upstream changes
 # These are partial reimplementations - we don't sync them but warn on changes
 PROTON_SHIMS=(
+    crypto/lib/subtle/aesGcm.ts
+    crypto/lib/subtle/hash.ts
+    utils/mergeUint8Arrays.ts
     crypto/lib/proxy/proxy.ts
     crypto/lib/utils.ts
     shared/lib/apps/helper.ts
@@ -154,6 +162,15 @@ download_file() {
     local url="${UPSTREAM_BASE_URL}/${upstream_path}"
 
     # curl -f fails on HTTP errors (404 etc), -s is silent, -L follows redirects
+    curl -sfL -o "$output_file" "$url"
+}
+
+# Download a file from packages/lumo-api-client/
+download_package_file() {
+    local package_path="$1"
+    local output_file="$2"
+    local url="${PACKAGE_BASE_URL}/${package_path}"
+
     curl -sfL -o "$output_file" "$url"
 }
 
@@ -195,6 +212,37 @@ done
 
 if [ ${#CHANGED_FILES[@]} -eq 0 ] && [ ${#FAILED_FILES[@]} -eq 0 ]; then
     echo -e "  ${GREEN}All ${#LUMO_FILES[@]} files up to date${NC}"
+fi
+
+# Download and compare package files (packages/lumo-api-client/)
+echo -e "\n${BLUE}Checking lumo-api-client package files...${NC}"
+declare -a CHANGED_PACKAGE_FILES=()
+declare -a FAILED_PACKAGE_FILES=()
+
+for file_path in "${PACKAGE_FILES[@]}"; do
+    local_file="packages/lumo-api-client/${file_path}"
+    temp_file="${TEMP_DIR}/pkg_${file_path}"
+    mkdir -p "$(dirname "$temp_file")"
+
+    if ! download_package_file "$file_path" "$temp_file"; then
+        echo -e "  ${RED}✗${NC} $file_path (download failed)"
+        FAILED_PACKAGE_FILES+=("$file_path")
+        continue
+    fi
+
+    if [ -f "$local_file" ]; then
+        if ! diff -q "$temp_file" "$local_file" >/dev/null 2>&1; then
+            echo -e "  ${YELLOW}~${NC} $file_path"
+            CHANGED_PACKAGE_FILES+=("$file_path")
+        fi
+    else
+        echo -e "  ${RED}+${NC} $file_path (missing locally)"
+        CHANGED_PACKAGE_FILES+=("$file_path")
+    fi
+done
+
+if [ ${#CHANGED_PACKAGE_FILES[@]} -eq 0 ] && [ ${#FAILED_PACKAGE_FILES[@]} -eq 0 ]; then
+    echo -e "  ${GREEN}All ${#PACKAGE_FILES[@]} package files up to date${NC}"
 fi
 
 # Download and compare proton-shims files (from packages/)
@@ -455,6 +503,18 @@ sync_files() {
         fi
     done
 
+    # Sync lumo-api-client package files (1:1 mirror, no rewriting)
+    echo -e "\n${BLUE}Syncing ${#PACKAGE_FILES[@]} lumo-api-client package files...${NC}"
+    for file_path in "${PACKAGE_FILES[@]}"; do
+        local_file="packages/lumo-api-client/${file_path}"
+        temp_file="${TEMP_DIR}/pkg_${file_path}"
+
+        if [ -f "$temp_file" ]; then
+            mkdir -p "$(dirname "$local_file")"
+            cp "$temp_file" "$local_file"
+        fi
+    done
+
     # Sync proton-shims files from packages/
     echo -e "\n${BLUE}Syncing ${#PROTON_FILES[@]} proton-packages files...${NC}"
     for file_path in "${PROTON_FILES[@]}"; do
@@ -483,7 +543,7 @@ sync_files() {
 
 # Summary and prompt
 echo ""
-total_changes=$((${#CHANGED_FILES[@]} + ${#FAILED_FILES[@]} + ${#CHANGED_SOURCE_FILES[@]} + ${#CHANGED_SHIMS_FILES[@]} + ${#FAILED_SHIMS_FILES[@]}))
+total_changes=$((${#CHANGED_FILES[@]} + ${#FAILED_FILES[@]} + ${#CHANGED_PACKAGE_FILES[@]} + ${#FAILED_PACKAGE_FILES[@]} + ${#CHANGED_SOURCE_FILES[@]} + ${#CHANGED_SHIMS_FILES[@]} + ${#FAILED_SHIMS_FILES[@]}))
 
 if [ $total_changes -eq 0 ]; then
     echo -e "${GREEN}Everything up to date.${NC}"
@@ -494,10 +554,12 @@ echo -e "${YELLOW}Summary:${NC}"
 [ ${#CHANGED_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_FILES[@]} upstream file(s) changed"
 [ ${#CHANGED_SHIMS_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_SHIMS_FILES[@]} proton-packages file(s) changed"
 [ ${#FAILED_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_FILES[@]} download failure(s)"
+[ ${#CHANGED_PACKAGE_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_PACKAGE_FILES[@]} lumo-api-client package file(s) changed"
+[ ${#FAILED_PACKAGE_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_PACKAGE_FILES[@]} lumo-api-client download failure(s)"
 [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_SHIMS_FILES[@]} proton-packages download failure(s)"
 [ ${#CHANGED_SOURCE_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_SOURCE_FILES[@]} shim/adapted source(s) changed"
 
-if [ ${#FAILED_FILES[@]} -gt 0 ] || [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ]; then
+if [ ${#FAILED_FILES[@]} -gt 0 ] || [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ] || [ ${#FAILED_PACKAGE_FILES[@]} -gt 0 ]; then
     echo -e "\n${RED}Cannot sync: file(s) failed to download.${NC}"
     echo "Fix the issue (check network, remove stale entries) and retry."
     exit 1
