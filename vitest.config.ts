@@ -22,6 +22,31 @@ const packages = resolve(__dirname, "packages");
 export default defineConfig({
   resolve: {
     alias: {
+      // Specific prefixes BEFORE broad "@lumo" (vite matches first hit)
+      "@lumo/lib/lumo-api-client": resolve(packages, "lumo-api-client"),
+      "@proton/lumo-api-client": resolve(packages, "lumo-api-client"),
+      "@protontech/crypto/subtle/aesGcm.ts": resolve(
+        packages,
+        "proton/src/crypto/lib/subtle/aesGcm.ts",
+      ),
+      "@protontech/crypto/subtle/hash.ts": resolve(
+        packages,
+        "proton/src/crypto/lib/subtle/hash.ts",
+      ),
+      "@protontech/crypto/utils": resolve(
+        packages,
+        "proton/src/crypto/lib/utils.ts",
+      ),
+      "@protontech/crypto": resolve(packages, "proton/src/crypto/index.ts"),
+      "@proton/shared/lib/interfaces/Api": resolve(
+        src,
+        "shims/proton-shared-api.ts",
+      ),
+      "@proton/shared/lib/api/helpers/apiErrorHelper": resolve(
+        src,
+        "shims/proton-shared-api-error-helper.ts",
+      ),
+      react: resolve(src, "shims/react-stub.ts"),
       // @lumo/* - maps to lumo package
       "@lumo": resolve(packages, "lumo/src"),
       "@lumo-webview/src": resolve(packages, "lumo-webview/src"),
