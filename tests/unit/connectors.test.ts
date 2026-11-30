@@ -1,43 +1,19 @@
 /**
- * Connector engine tests: containment, policies, approvals, execution.
+ * Connector registry tests: policy routing, approval gate timing,
+ * enablement, manifest shape, namespaced names — plus the standalone
+ * browser connector. Execution semantics (containment, bash capture) are
+ * owned by the crate (crates/lumo-tools-core) and pinned by its upstream
+ * tests; the engine adapter envelope is pinned in engine.test.ts.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync, rmSync } from "fs";
-import { join } from "path";
-import { tmpdir } from "os";
-import { FilesystemConnector } from "../../src/connectors/filesystem.js";
-import { BashConnector } from "../../src/connectors/bash.js";
+import { describe, it, expect } from "vitest";
 import { BrowserConnector } from "../../src/connectors/browser.js";
 import { ConnectorRegistry } from "../../src/connectors/registry.js";
 import { ApprovalGate } from "../../src/connectors/approval-gate.js";
 import { ConnectorError } from "../../src/connectors/types.js";
 import type { WebappConfig } from "../../src/app/config.js";
 import type { ApprovalRequest } from "../../src/connectors/types.js";
-
-let root: string;
-let outside: string;
-
-beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), "connectors-test-root-"));
-  outside = mkdtempSync(join(tmpdir(), "connectors-test-outside-"));
-  writeFileSync(join(root, "notes.txt"), "hello connectors\n");
-  mkdirSync(join(root, "sub"));
-  writeFileSync(join(root, "sub", "deep.md"), "deep content");
-  // symlink from inside the root pointing outside of it
-  symlinkSync(outside, join(root, "escape-link"));
-});
-
-afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
-  rmSync(outside, { recursive: true, force: true });
-});
-
-function fsConnector(
-  write: "auto" | "ask" | "deny" = "deny",
-): FilesystemConnector {
-  return new FilesystemConnector([root], "auto", write);
-}
+import type { EngineRegistry } from "../../src/connectors/engine.js";
 
 function expectConnectorError(
   promise: Promise<unknown>,
@@ -54,137 +30,56 @@ function expectConnectorError(
   );
 }
 
-describe("filesystem containment", () => {
-  it("reads a file inside the root", async () => {
-    const content = await fsConnector().run("fs_read", { path: "notes.txt" });
-    expect(content).toContain("hello connectors");
-  });
+/** Addon-style manifest for the fake engine registry (napi lib.rs shape). */
+function engineManifest(id: string, tools: string[]): Record<string, unknown> {
+  return {
+    id,
+    display_name: id === "bash" ? "Shell" : "Filesystem",
+    version: "1.0.0",
+    readiness: { state: "ready" },
+    status: { state: "ready" },
+    enabled: true,
+    tools: tools.map((name) => ({
+      name,
+      description: `${id} tool ${name}`,
+      input_schema: { type: "object", properties: {} },
+    })),
+  };
+}
 
-  it("reads by absolute path inside the root", async () => {
-    const content = await fsConnector().run("fs_read", {
-      path: join(root, "sub", "deep.md"),
-    });
-    expect(content).toBe("deep content");
-  });
-
-  it("rejects paths outside the roots", async () => {
-    await expectConnectorError(
-      fsConnector().run("fs_read", { path: join(outside, "x.txt") }),
-      "outside_roots",
-    );
-  });
-
-  it("rejects ../ traversal outside the root", async () => {
-    await expectConnectorError(
-      fsConnector().run("fs_read", { path: "../evil.txt" }),
-      "outside_roots",
-    );
-  });
-
-  it("rejects symlink escapes", async () => {
-    writeFileSync(join(outside, "secret.txt"), "top secret");
-    await expectConnectorError(
-      fsConnector().run("fs_read", { path: "escape-link/secret.txt" }),
-      "outside_roots",
-    );
-  });
-
-  it("rejects missing or non-string paths", async () => {
-    await expectConnectorError(
-      fsConnector().run("fs_read", { path: "" }),
-      "invalid_input",
-    );
-    await expectConnectorError(
-      fsConnector().run("fs_read", {}),
-      "invalid_input",
-    );
-  });
-});
-
-describe("filesystem search and writes", () => {
-  it("searches recursively and skips node_modules", async () => {
-    mkdirSync(join(root, "node_modules"));
-    writeFileSync(join(root, "node_modules", "dont-find-me.js"), "x");
-    const result = (await fsConnector().run("fs_search", {
-      query: ".txt",
-    })) as { matches: string[] };
-    expect(result.matches).toContain("notes.txt");
-    expect(result.matches.some((m) => m.includes("dont-find-me"))).toBe(false);
-  });
-
-  it("writes inside the root when policy allows", async () => {
-    const result = (await fsConnector("auto").run("fs_write", {
-      path: "new/created.txt",
-      content: "written",
-    })) as { bytes: number };
-    expect(result.bytes).toBe(7);
-    const readBack = await fsConnector().run("fs_read", {
-      path: "new/created.txt",
-    });
-    expect(readBack).toBe("written");
-  });
-
-  it("edits with exact unique match", async () => {
-    await fsConnector("auto").run("fs_edit", {
-      path: "notes.txt",
-      old: "hello",
-      new: "goodbye",
-    });
-    const content = await fsConnector().run("fs_read", { path: "notes.txt" });
-    expect(content).toContain("goodbye connectors");
-  });
-
-  it("refuses ambiguous edits", async () => {
-    writeFileSync(join(root, "twice.txt"), "abab");
-    await expectConnectorError(
-      fsConnector("auto").run("fs_edit", {
-        path: "twice.txt",
-        old: "ab",
-        new: "xy",
+/**
+ * Fake engine registry mirroring the addon's arming rules
+ * (crates/lumo-tools-core-napi/src/lib.rs): bash arms iff enabled,
+ * filesystem arms iff roots are non-empty. Invoke answers with a canned
+ * success envelope so registry semantics can be pinned in isolation.
+ */
+function fakeEngineRegistry(options: {
+  bashEnabled: boolean;
+  roots: string[];
+  writeEnabled?: boolean;
+}): EngineRegistry {
+  const writeTools =
+    options.writeEnabled === false ? [] : ["fs_write", "fs_edit"];
+  return {
+    manifests: () => [
+      ...(options.bashEnabled ? [engineManifest("bash", ["run"])] : []),
+      ...(options.roots.length > 0
+        ? [
+            engineManifest("filesystem", [
+              "fs_read",
+              "fs_search",
+              ...writeTools,
+            ]),
+          ]
+        : []),
+    ],
+    invoke: async (connectorId, toolName, input) =>
+      JSON.stringify({
+        ok: true,
+        value: { connectorId, toolName, input },
       }),
-      "execution",
-    );
-  });
-});
-
-describe("bash connector", () => {
-  it("runs code and reports the exit code", async () => {
-    const bash = new BashConnector({ bash: ["bash", "-c"] }, 10, "auto");
-    const result = (await bash.run("run", {
-      language: "bash",
-      code: "echo hi; echo err >&2",
-    })) as { exit_code: number | null; output: string };
-    expect(result.exit_code).toBe(0);
-    expect(result.output).toContain("hi");
-    expect(result.output).toContain("err");
-  });
-
-  it("captures non-zero exits", async () => {
-    const bash = new BashConnector({ bash: ["bash", "-c"] }, 10, "auto");
-    const result = (await bash.run("run", {
-      language: "bash",
-      code: "exit 3",
-    })) as { exit_code: number | null };
-    expect(result.exit_code).toBe(3);
-  });
-
-  it("kills long runs on timeout", async () => {
-    const bash = new BashConnector({ bash: ["bash", "-c"] }, 1, "auto");
-    const result = (await bash.run("run", {
-      language: "bash",
-      code: "sleep 30",
-    })) as { output: string };
-    expect(result.output).toContain("timeout");
-  }, 15000);
-
-  it("rejects unconfigured languages", async () => {
-    const bash = new BashConnector({ bash: ["bash", "-c"] }, 10, "auto");
-    await expectConnectorError(
-      bash.run("run", { language: "cobol", code: "x" }),
-      "invalid_input",
-    );
-  });
-});
+  };
+}
 
 describe("approval gate", () => {
   it("times out to denied when nobody answers", async () => {
@@ -217,24 +112,44 @@ describe("approval gate", () => {
 });
 
 describe("registry policy routing", () => {
-  function registry(onAsk?: (request: ApprovalRequest) => void) {
+  function registry(
+    onAsk?: (request: ApprovalRequest) => void,
+    overrides?: Partial<{
+      filesystemEnabled: boolean;
+      bashEnabled: boolean;
+      roots: string[];
+      write: "auto" | "ask" | "deny";
+      bashPolicy: "auto" | "ask" | "deny";
+    }>,
+  ) {
+    const filesystemEnabled = overrides?.filesystemEnabled ?? true;
+    const bashEnabled = overrides?.bashEnabled ?? true;
+    const roots = overrides?.roots ?? ["/fake-root"];
+    const write = overrides?.write ?? "deny";
     const config = {
       filesystem: {
-        enabled: true,
-        roots: [root],
+        enabled: filesystemEnabled,
+        roots,
         read: "auto",
-        write: "deny",
+        write,
       },
       bash: {
-        enabled: true,
-        policy: "ask",
-        executors: { bash: ["bash", "-c"] },
-        timeoutSec: 10,
+        enabled: bashEnabled,
+        policy: overrides?.bashPolicy ?? "ask",
       },
       browser: { enabled: false, policy: "auto" },
       approvals: { timeoutSec: 1 },
     } as unknown as WebappConfig["connectors"];
-    return new ConnectorRegistry(config, onAsk);
+    return new ConnectorRegistry(
+      config,
+      onAsk,
+      undefined,
+      fakeEngineRegistry({
+        bashEnabled,
+        roots,
+        writeEnabled: write !== "deny",
+      }),
+    );
   }
 
   it("serves manifests and namespaced tools", () => {
@@ -251,15 +166,16 @@ describe("registry policy routing", () => {
     expect(names).toContain("bash__run");
   });
 
-  it("runs auto-policy reads directly", async () => {
+  it("routes auto-policy reads straight to the engine", async () => {
     const reg = registry();
-    const content = await reg.invoke("filesystem", "fs_read", {
+    const result = (await reg.invoke("filesystem", "fs_read", {
       path: "notes.txt",
-    });
-    expect(content).toContain("connectors");
+    })) as { toolName: string; input: { path: string } };
+    expect(result.toolName).toBe("fs_read");
+    expect(result.input.path).toBe("notes.txt");
   });
 
-  it("blocks deny-policy writes", async () => {
+  it("blocks deny-policy writes before the engine sees them", async () => {
     const reg = registry();
     await expectConnectorError(
       reg.invoke("filesystem", "fs_write", { path: "x.txt", content: "x" }),
@@ -269,14 +185,13 @@ describe("registry policy routing", () => {
 
   it("holds ask-policy calls until approved", async () => {
     const reg = registry((request) => {
-      // deny asynchronously, like the SSE responder would
+      // approve asynchronously, like the SSE responder would
       setTimeout(() => reg.respondApproval(request.requestId, true), 10);
     });
     const result = (await reg.invoke("bash", "run", {
-      language: "bash",
-      code: "echo approved-run",
-    })) as { output: string };
-    expect(result.output).toContain("approved-run");
+      command: "echo approved-run",
+    })) as { input: { command: string } };
+    expect(result.input.command).toBe("echo approved-run");
   });
 
   it("denies ask-policy calls when the answer is no", async () => {
@@ -284,7 +199,7 @@ describe("registry policy routing", () => {
       setTimeout(() => reg.respondApproval(request.requestId, false), 10);
     });
     await expectConnectorError(
-      reg.invoke("bash", "run", { language: "bash", code: "echo x" }),
+      reg.invoke("bash", "run", { command: "echo x" }),
       "denied",
     );
   });
@@ -308,6 +223,76 @@ describe("registry policy routing", () => {
     await expectConnectorError(
       reg.invoke("filesystem", "not_a_tool", {}),
       "not_found",
+    );
+  });
+
+  it("routes the bridge's bash script dispatch through the bash policy", async () => {
+    // The vendored skill runtime calls ("bash", "script") — upstream folded
+    // it into run, so it must stay routable under the same policy gate.
+    const reg = registry(
+      (request) => {
+        setTimeout(() => reg.respondApproval(request.requestId, true), 10);
+      },
+      { bashPolicy: "ask" },
+    );
+    const result = (await reg.invoke("bash", "script", {
+      program: "bash",
+      args: ["-c", "echo skill"],
+    })) as { input: { script: unknown } };
+    expect(result.input.script).toMatchObject({ program: "bash" });
+  });
+
+  it("keeps deny-policy write tools routable but blocked", async () => {
+    // write=deny hides the tools from the manifest but the registry must
+    // answer "blocked by policy", not "unknown tool" — the retired ts
+    // backend behaved the same way.
+    const reg = registry(undefined, { write: "deny" });
+    const names = reg.namespacedTools().map((t) => t.name);
+    expect(names).not.toContain("filesystem__fs_write");
+    expect(
+      reg
+        .manifests()
+        .find((m) => m.id === "filesystem")!
+        .tools.map((t) => t.name),
+    ).not.toContain("fs_write");
+    await expectConnectorError(
+      reg.invoke("filesystem", "fs_write", { path: "x.txt", content: "x" }),
+      "denied",
+    );
+  });
+
+  it("shows disabled connectors as not enabled instead of hiding them", () => {
+    const config = {
+      filesystem: { enabled: false, roots: [], read: "auto", write: "deny" },
+      bash: {
+        enabled: false,
+        policy: "ask",
+      },
+      browser: { enabled: false, policy: "auto" },
+      approvals: { timeoutSec: 1 },
+    } as unknown as WebappConfig["connectors"];
+    const reg = new ConnectorRegistry(
+      config,
+      undefined,
+      undefined,
+      fakeEngineRegistry({ bashEnabled: false, roots: [] }),
+    );
+    // Desktop contract (tools.rs): the registry always holds filesystem +
+    // bash; disabled ones show as not connected and refuse invocation.
+    expect(
+      reg
+        .manifests()
+        .map((m) => m.id)
+        .sort(),
+    ).toEqual(["bash", "filesystem"]);
+    expect(reg.manifests().every((m) => m.enabled === false)).toBe(true);
+  });
+
+  it("disabled connectors refuse invocation even with a good tool name", async () => {
+    const reg = registry(undefined, { filesystemEnabled: false });
+    await expectConnectorError(
+      reg.invoke("filesystem", "fs_read", { path: "x" }),
+      "denied",
     );
   });
 });
@@ -359,28 +344,89 @@ describe("browser connector", () => {
   it("rejects missing urls", async () => {
     await expectConnectorError(browser().run("fetch", {}), "invalid_input");
   });
+});
 
-  it("shows disabled connectors as not enabled instead of hiding them", () => {
+describe("bash armament gate in deployed environments (audit F1 residual)", () => {
+  const ENV_KEYS = ["BOX_CONTAINER", "BOX_ALLOW_BASH"];
+
+  function withEnv(values: Record<string, string | undefined>): () => void {
+    const saved = ENV_KEYS.map((k) => [k, process.env[k]] as const);
+    for (const [k, v] of Object.entries(values)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    return () => {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    };
+  }
+
+  /** Same shape as the policy-routing harness: injected fake engine. */
+  function gatedRegistry(bashEnabled: boolean) {
     const config = {
-      filesystem: { enabled: false, roots: [], read: "auto", write: "deny" },
-      bash: {
-        enabled: false,
-        policy: "ask",
-        executors: {},
-        timeoutSec: 10,
+      filesystem: {
+        enabled: true,
+        roots: ["/fake-root"],
+        read: "auto",
+        write: "deny",
       },
+      bash: { enabled: bashEnabled, policy: "ask" },
       browser: { enabled: false, policy: "auto" },
       approvals: { timeoutSec: 1 },
     } as unknown as WebappConfig["connectors"];
-    const reg = new ConnectorRegistry(config);
-    // Desktop contract (tools.rs): the registry always holds filesystem +
-    // bash; disabled ones show as not connected and refuse invocation.
-    expect(
-      reg
-        .manifests()
-        .map((m) => m.id)
-        .sort(),
-    ).toEqual(["bash", "filesystem"]);
-    expect(reg.manifests().every((m) => m.enabled === false)).toBe(true);
+    return new ConnectorRegistry(config, undefined, undefined,
+      fakeEngineRegistry({
+        bashEnabled: true,
+        roots: ["/fake-root"],
+        writeEnabled: false,
+      }),
+    );
+  }
+
+  it("stays armed in a non-deployed (desktop/dev) environment", () => {
+    // /.dockerenv does not exist in the test environment; BOX_CONTAINER unset.
+    const restore = withEnv({ BOX_CONTAINER: undefined });
+    try {
+      expect(
+        gatedRegistry(true).namespacedTools().some((t) => t.name.startsWith("bash__")),
+      ).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it("disarms bash in a marked container without the explicit opt-in", () => {
+    const restore = withEnv({ BOX_CONTAINER: "1", BOX_ALLOW_BASH: undefined });
+    try {
+      expect(
+        gatedRegistry(true).namespacedTools().some((t) => t.name.startsWith("bash__")),
+      ).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("arms bash in a container with BOX_ALLOW_BASH=1 (operator consent)", () => {
+    const restore = withEnv({ BOX_CONTAINER: "1", BOX_ALLOW_BASH: "1" });
+    try {
+      expect(
+        gatedRegistry(true).namespacedTools().some((t) => t.name.startsWith("bash__")),
+      ).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it("never enables bash when config disables it anyway", () => {
+    const restore = withEnv({ BOX_CONTAINER: "1", BOX_ALLOW_BASH: "1" });
+    try {
+      expect(
+        gatedRegistry(false).namespacedTools().some((t) => t.name.startsWith("bash__")),
+      ).toBe(false);
+    } finally {
+      restore();
+    }
   });
 });

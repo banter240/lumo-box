@@ -22,6 +22,8 @@ import { createWebappSigninRouter } from "./routes/webapp-signin.js";
 import {
   createUiLoginRouter,
   setupAuthMiddleware,
+  setupBoxHeadersMiddleware,
+  setupPreAuthBodyGate,
   setupLoggingMiddleware,
   setupMetricsMiddleware,
   setupReadyMiddleware,
@@ -56,7 +58,7 @@ export class APIServer {
   private expressApp: express.Application;
   private httpServer?: Server;
   private serverConfig = getServerConfig();
-  private queue = new RequestQueue(1); // Process one request at a time
+  private queue = new RequestQueue(getServerConfig().queueConcurrency);
   private metrics: MetricsService | null = null;
   private deps: EndpointDependencies;
 
@@ -89,6 +91,9 @@ export class APIServer {
         if (isWebappRequestPath(req.path)) return next();
         parser(req, res, next);
       };
+    this.expressApp.use(setupBoxHeadersMiddleware());
+    // Header-only rejection before the parsers buffer anything (audit F10).
+    this.expressApp.use(setupPreAuthBodyGate(this.serverConfig.apiKey));
     this.expressApp.use(
       skipForWebapp(express.json({ limit: this.serverConfig.bodyLimit })),
     );

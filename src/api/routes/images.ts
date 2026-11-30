@@ -18,6 +18,7 @@ import {
   lumoImageMarker,
 } from "../../proton/image-encryption.js";
 import { nowEpoch } from "./shared.js";
+import { isQueueFullError } from "../error-handler.js";
 
 interface GenerationsRequestBody {
   prompt?: string;
@@ -50,7 +51,7 @@ async function runImageTool(
   deps: EndpointDependencies,
   turn: Turn,
   toolSet: "generate" | "edit",
-): Promise<{ images: string[] } | { error: string }> {
+): Promise<{ images: string[] } | { error: string; status?: number }> {
   if (!deps.lumoClient) return { error: "Lumo client unavailable" };
   try {
     // The persisted reply keeps only markers; the bytes arrive as
@@ -81,7 +82,11 @@ async function runImageTool(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn({ error: message }, "Image tool completion failed");
-    return { error: message };
+    return {
+      error: message,
+      // Queue saturation (audit F10) is overload, not an upstream failure.
+      ...(isQueueFullError(error) ? { status: 503 } : {}),
+    };
   }
 }
 
@@ -116,7 +121,7 @@ export function createImagesRouter(deps: EndpointDependencies): Router {
         "generate",
       );
       if ("error" in outcome) {
-        res.status(502).json({
+        res.status(outcome.status ?? 502).json({
           error: {
             message: outcome.error,
             type: "api_error",

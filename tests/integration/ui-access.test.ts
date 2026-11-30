@@ -1,52 +1,27 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import express from "express";
 import type { Server } from "http";
-import { request as httpRequest } from "http";
 import {
   createUiLoginRouter,
   setupAuthMiddleware,
 } from "../../src/api/middleware.js";
-import { UI_SESSION_COOKIE, uiSessionToken } from "../../src/api/access.js";
+import { UI_SESSION_COOKIE } from "../../src/api/access.js";
 import { listen, closeServer } from "../helpers/listen.js";
+import { rawCall as call, cookieFrom } from "../helpers/raw-http.js";
 
 const KEY = "test-key-that-is-long-enough-123";
 
-/** Raw request so the Host header can be set (fetch forbids it). */
-function call(
-  baseUrl: string,
-  path: string,
-  opts: {
-    method?: string;
-    headers?: Record<string, string>;
-    body?: string;
-  } = {},
-): Promise<{
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  body: string;
-}> {
-  const url = new URL(path, baseUrl);
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      {
-        hostname: url.hostname,
-        port: url.port,
-        path: url.pathname + url.search,
-        method: opts.method ?? "GET",
-        headers: opts.headers,
-      },
-      (res) => {
-        let body = "";
-        res.on("data", (c) => (body += c));
-        res.on("end", () =>
-          resolve({ status: res.statusCode ?? 0, headers: res.headers, body }),
-        );
-      },
-    );
-    req.on("error", reject);
-    if (opts.body) req.write(opts.body);
-    req.end();
+/** Unlock via the real login flow and return the raw session cookie. */
+async function unlock(baseUrl: string, key = KEY): Promise<string | undefined> {
+  const res = await call(baseUrl, "/ui-login", {
+    method: "POST",
+    headers: {
+      Host: "nas.lan",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: `key=${key}&next=%2Fconfig`,
   });
+  return cookieFrom(res, UI_SESSION_COOKIE);
 }
 
 describe("web UI access", () => {
@@ -109,7 +84,9 @@ describe("web UI access", () => {
         })
       ).status,
     ).toBe(200);
-    const cookie = `${UI_SESSION_COOKIE}=${uiSessionToken(KEY)}`;
+    const session = await unlock(baseUrl);
+    expect(session).toBeDefined();
+    const cookie = session!.split(";")[0]!;
     expect(
       (
         await call(baseUrl, "/config", {
@@ -121,6 +98,42 @@ describe("web UI access", () => {
       (
         await call(baseUrl, "/config", {
           headers: { Host: "nas.lan", Cookie: `${UI_SESSION_COOKIE}=forged` },
+        })
+      ).status,
+    ).toBe(401);
+  });
+
+  it("sessions are opaque and not derivable from the API key (audit F5)", async () => {
+    const session = await unlock(baseUrl);
+    const token = session!.split(";")[0]!.split("=")[1]!;
+    // Not an HMAC of the key under anything guessable: two unlocks produce
+    // independent tokens, and the key never appears in the cookie.
+    const second = await unlock(baseUrl);
+    const secondToken = second!.split(";")[0]!.split("=")[1]!;
+    expect(token).not.toBe(secondToken);
+    expect(session).not.toContain(KEY);
+    expect(token.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it("logout revokes the server-side session, not just the cookie", async () => {
+    const session = await unlock(baseUrl);
+    const cookie = session!.split(";")[0]!;
+    expect(
+      (
+        await call(baseUrl, "/config", {
+          headers: { Host: "nas.lan", Cookie: cookie },
+        })
+      ).status,
+    ).toBe(200);
+    await call(baseUrl, "/ui-logout", {
+      method: "POST",
+      headers: { Host: "nas.lan", Cookie: cookie },
+    });
+    // The same cookie value is dead afterwards — a copied cookie is useless.
+    expect(
+      (
+        await call(baseUrl, "/config", {
+          headers: { Host: "nas.lan", Cookie: cookie },
         })
       ).status,
     ).toBe(401);
@@ -170,7 +183,7 @@ describe("web UI access", () => {
     expect(ok.status).toBe(303);
     expect(ok.headers.location).toBe("/config");
     const setCookie = String(ok.headers["set-cookie"]);
-    expect(setCookie).toContain(`${UI_SESSION_COOKIE}=${uiSessionToken(KEY)}`);
+    expect(setCookie).toContain(`${UI_SESSION_COOKIE}=`);
     expect(setCookie).toContain("HttpOnly");
     expect(setCookie).toContain("SameSite=Strict");
     expect(setCookie).not.toContain(KEY);

@@ -261,8 +261,6 @@ export const connectorsConfigSchema = z.object({
   bash: z.object({
     enabled: z.boolean(),
     policy: toolPolicySchema,
-    executors: z.record(z.string(), z.array(z.string())),
-    timeoutSec: z.number().int().positive(),
   }),
   browser: z.object({
     enabled: z.boolean(),
@@ -279,6 +277,12 @@ export type ConnectorsConfig = z.infer<typeof connectorsConfigSchema>;
 const pacingConfigSchema = z
   .object({
     enabled: z.boolean(),
+    // How simultaneous callers are spaced: "staggered" queues them one
+    // minInterval apart (agent 3 of 3 waits 2 extra intervals); "parallel"
+    // anchors a batch of near-simultaneous arrivals at one slot and lets
+    // each pay only its own human pause, offset by a small epsilon so
+    // dispatches never collide on the same millisecond.
+    concurrency: z.enum(["staggered", "parallel"]),
     minIntervalMs: z.number().int().min(0),
     minJitterMs: z.number().int().min(0),
     maxJitterMs: z.number().int().min(0),
@@ -390,7 +394,13 @@ const serverMergedConfigSchema = z
     metrics: metricsConfigSchema,
     bodyLimit: byteSizeSchema,
     host: z.string().min(1),
+    /** Trust X-Forwarded-For for rate-limit identity (audit F4). Off = the
+     * socket address defines the client; on = the operator runs the box
+     * behind THEIR OWN reverse proxy that appends the real client. */
+    behindProxy: z.boolean(),
     port: z.number().int().positive(),
+    /** Max completions in flight across all request lanes (1 = fully serial). */
+    queueConcurrency: z.number().int().min(1).max(16),
     apiKey: z.string().min(1, "server.apiKey is required"),
     apiModelName: z.string().min(1),
     defaultModelTier: z.enum(LUMO_MODEL_TIERS),
