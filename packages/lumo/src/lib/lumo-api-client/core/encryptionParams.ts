@@ -1,7 +1,6 @@
-import { v4 as uuidv4 } from 'uuid';
-
 import { CryptoProxy } from '@proton/crypto/lib';
 import { exportKey, generateKey, importKey } from '@proton/crypto/lib/subtle/aesGcm';
+import { v4 as uuidv4 } from 'uuid';
 
 import { encryptUint8Array } from '../../../crypto';
 import { decryptString, decryptUint8Array, encryptString } from './encryption';

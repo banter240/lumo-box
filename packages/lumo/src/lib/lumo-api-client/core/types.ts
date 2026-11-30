@@ -1,5 +1,4 @@
 /* eslint-disable no-duplicate-imports */
-
 /* Types for the lumo-api-client library.
  *
  * This file contains:
@@ -9,17 +8,23 @@
  *
  * Most types are re-exported to avoid breaking existing imports within the library.
  */
-
 import type { AesGcmCryptoKey } from '../../../crypto/types';
 import type { Base64, RequestId, Status } from '../../../types';
 import {
+    type ChatCompletionsFeatureFlags,
+    type ChatCompletionsFunctionTool,
+    type ChatCompletionsRequest,
     type ChatEndpointGenerationRequest,
     type Decrypted,
     type DecryptedImageDataMessage,
+    type DecryptedServerToolCallMessage,
+    type DecryptedServerToolResultMessage,
     type DecryptedTokenDataMessage,
     type DoneMessage,
     type Encrypted,
     type EncryptedImageDataMessage,
+    type EncryptedServerToolCallMessage,
+    type EncryptedServerToolResultMessage,
     type EncryptedTokenDataMessage,
     type EncryptedWireTurn,
     type ErrorMessage,
@@ -27,29 +32,38 @@ import {
     type GenerationResponseMessageDecrypted,
     type GenerationTarget,
     type HarmfulMessage,
+    type ImageAspectRatio,
     type ImageDataMessage,
     type IngestingMessage,
     type LumoApiGenerationRequest,
+    type LumoClientType,
+    type LumoCompletionTarget,
+    type ModelMessage,
     type QueuedMessage,
     type RejectedMessage,
     type RequestableGenerationTarget,
+    type ResponseFormat,
     Role,
+    type ServerToolCallMessage,
+    type ServerToolResultMessage,
     type TimeoutMessage,
     type TokenDataMessage,
     type ToolName,
-    type UnencryptedWireTurn,
     type WireImage,
     type WireTurn,
 } from '../../../types-api';
 import {
     isDecrypted,
     isDecryptedImageDataMessage,
+    isDecryptedServerToolCallMessage,
+    isDecryptedServerToolResultMessage,
     isDecryptedTokenDataMessage,
     isDoneMessage,
     isEncrypted,
     isEncryptedImageDataMessage,
+    isEncryptedServerToolCallMessage,
+    isEncryptedServerToolResultMessage,
     isEncryptedTokenDataMessage,
-    isEncryptedWireTurn,
     isErrorMessage,
     isGenerationResponseMessage,
     isGenerationTarget,
@@ -58,51 +72,74 @@ import {
     isIngestingMessage,
     isQueuedMessage,
     isRejectedMessage,
+    isServerToolCallMessage,
+    isServerToolResultMessage,
     isTimeoutMessage,
     isTokenDataMessage,
-    isUnencryptedWireTurn,
-    isWireTurn,
 } from '../../../types-api';
+import type {
+    ClientToolExecutor,
+    ClientToolResult,
+    PendingClientToolCall,
+    ToolFileProcessor,
+    ToolImage,
+} from './client-tools';
+import type { GenerationRecovery, GenerationRecoveryState } from './recovery';
 
 // Re-export types with aliases
 export {
+    type ChatCompletionsFunctionTool,
+    type ChatCompletionsRequest,
     type ChatEndpointGenerationRequest,
     type Decrypted,
     type DecryptedImageDataMessage,
+    type DecryptedServerToolCallMessage,
+    type DecryptedServerToolResultMessage,
     type DecryptedTokenDataMessage,
     type DoneMessage,
     type Encrypted,
     type EncryptedImageDataMessage,
+    type EncryptedServerToolCallMessage,
+    type EncryptedServerToolResultMessage,
     type EncryptedTokenDataMessage,
     type ErrorMessage,
     type GenerationResponseMessage,
     type GenerationResponseMessageDecrypted,
     type GenerationTarget,
     type HarmfulMessage,
+    type ImageAspectRatio,
     type ImageDataMessage,
     type IngestingMessage,
     type LumoApiGenerationRequest,
+    type LumoCompletionTarget,
+    type ModelMessage,
     type QueuedMessage,
     type RejectedMessage,
     type RequestableGenerationTarget,
+    type ResponseFormat,
     Role,
+    type ServerToolCallMessage,
+    type ServerToolResultMessage,
     type TimeoutMessage,
     type TokenDataMessage,
     type ToolName,
     type WireImage,
 };
 export type EncryptedTurn = EncryptedWireTurn;
-export type UnencryptedTurn = UnencryptedWireTurn;
-export type Turn = WireTurn;
+export type Turn = WireTurn & { toolImages?: ToolImage[] };
 
 // Re-export functions with aliases
 export {
     isDecrypted,
     isDecryptedImageDataMessage,
+    isDecryptedServerToolCallMessage,
+    isDecryptedServerToolResultMessage,
     isDecryptedTokenDataMessage,
     isDoneMessage,
     isEncrypted,
     isEncryptedImageDataMessage,
+    isEncryptedServerToolCallMessage,
+    isEncryptedServerToolResultMessage,
     isEncryptedTokenDataMessage,
     isErrorMessage,
     isGenerationResponseMessage,
@@ -112,16 +149,17 @@ export {
     isIngestingMessage,
     isQueuedMessage,
     isRejectedMessage,
+    isServerToolCallMessage,
+    isServerToolResultMessage,
     isTimeoutMessage,
     isTokenDataMessage,
 };
-export const isEncryptedTurn = isEncryptedWireTurn;
-export const isUnencryptedTurn = isUnencryptedWireTurn;
-export const isTurn = isWireTurn;
 
 export type { Base64, RequestId, Status };
 
 export type { AesGcmCryptoKey };
+
+export type { ClientToolExecutor, ClientToolResult, PendingClientToolCall };
 
 // *** Library-internal types (lumo-api-client only) ***
 
@@ -132,8 +170,11 @@ export interface LumoApiClientConfig {
     endpoint: string;
     lumoPubKey: string;
     externalTools: ToolName[];
-    internalTools: ToolName[];
     imageTools: ToolName[];
+    /** When true and no `clientToolExecutor` is supplied, registers the Lumo Desktop bridge executor. */
+    enableDesktopTools: boolean;
+    /** Reuse the product's attachment conversions for tool-read files. */
+    processToolFile?: ToolFileProcessor;
     interceptors: {
         request?: RequestInterceptor[];
         response?: ResponseInterceptor[];
@@ -141,20 +182,74 @@ export interface LumoApiClientConfig {
 }
 
 // Callback types
-export type ChunkCallback = (message: GenerationResponseMessage) => Promise<void> | void;
+/** Emitted locally after client execution; not accepted by the server stream parser. */
+export type ClientToolResultMessage = { type: 'client_tool_result'; content: string; images?: ToolImage[] };
+export type ChunkCallback = (message: GenerationResponseMessage | ClientToolResultMessage) => Promise<void> | void;
 export type FinishCallback = (status: Status) => Promise<void> | void;
+export type RecordRequestCallback = (body: ChatCompletionsRequest) => void;
 
-// Options interface
+// Options interface -
 export interface AssistantCallOptions {
+    recovery?: GenerationRecovery;
+    resume?: GenerationRecoveryState;
     chunkCallback?: ChunkCallback;
     finishCallback?: FinishCallback;
     signal?: AbortSignal;
     enableExternalTools?: boolean;
-    enableImageTools?: boolean,
+    enableImageTools?: boolean;
+    enableReasoning?: boolean;
+    enableAnswerNow?: boolean;
+    modelTier?: 'auto' | 'lumo-lite' | 'lumo-max' | 'apertus-15' | 'lumo-preview';
+    enableSuggestedQuestions?: boolean;
+    /** Auto-register the Lumo Desktop bridge executor when no `clientToolExecutor` is supplied. Default: false. */
+    enableDesktopTools?: boolean;
     requestKey?: AesGcmCryptoKey;
     requestId?: RequestId;
     generateTitle?: boolean;
     autoGenerateEncryption?: boolean;
+    imageAspectRatio?: ImageAspectRatio;
+    /**
+     * OpenAI structured-outputs response format. When set, the model's streamed output for the
+     * main message is constrained to the given JSON schema (title/suggested-question generation
+     * is unaffected).
+     */
+    responseFormat?: ResponseFormat;
+    /**
+     * Client-defined function tools (OpenAI shape) advertised on the wire alongside any server
+     * tools. The model emits `delta.tool_calls` against these; a {@link ClientToolExecutor}
+     * runs them and feeds results back as tool turns. Omit execution by leaving
+     * `clientToolExecutor` unset — the stream still emits tool_call chunks for an external loop.
+     */
+    clientTools?: ChatCompletionsFunctionTool[];
+    /**
+     * Built-in server-side tools (e.g. `web_search`) to advertise alongside `clientTools`. The
+     * backend runs these worker-side and folds the result back into the same stream.
+     */
+    serverTools?: ToolName[];
+    /**
+     * Product-supplied executor for client-side tool calls. When set (or when `enableDesktopTools`
+     * auto-registers the desktop bridge), `callAssistant` runs a multi-round loop. Implement
+     * human-in-the-loop approval inside `execute()` before running mutation handlers.
+     */
+    clientToolExecutor?: ClientToolExecutor;
+    /**
+     * Receives the main message's request body in plaintext, before U2L encryption, once per round (client-tool
+     * loops send several). It never carries `request_key`/`request_id`. Title and suggested-question requests
+     * don't trigger it.
+     */
+    recordRequestCallback?: RecordRequestCallback;
+    /** Lumo Unleash toggles; forwarded on the wire as `lumo.feature_flags`. */
+    featureFlags?: ChatCompletionsFeatureFlags;
+    /** Sent as `lumo.client_type` on every generation of the call. Defaults to `LumoDesktop` inside the desktop shell, otherwise `Frontend`. */
+    clientType?: LumoClientType;
+}
+
+export interface AssistantCallResult {
+    status: Status;
+    /** The chain as sent on the last round, client-tool exchanges included; the closing answer is not in it. */
+    turns: Turn[];
+    /** Only what this call added: the closing answer included, blank assistant padding left out. */
+    producedTurns: Turn[];
 }
 
 /**

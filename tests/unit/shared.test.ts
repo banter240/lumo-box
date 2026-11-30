@@ -19,9 +19,23 @@ import {
   extractToolNameFromCallId,
   isSyntheticCallId,
   flattenClientToolItems,
+  flattenAndTrackClientTools,
 } from '../../src/api/tools/call-id.js';
 import { createAccumulatingToolProcessor } from '../../src/api/tools/streaming-processor.js';
 import type { EndpointDependencies } from '../../src/api/types.js';
+
+// Mode-under-test override for the flatten tests: undefined = config default (native).
+let mockToolMode: string | undefined;
+vi.mock('../../src/app/config.js', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../src/app/config.js')>();
+  return {
+    ...orig,
+    getCustomToolsConfig: () => ({
+      ...orig.getCustomToolsConfig(),
+      ...(mockToolMode ? { mode: mockToolMode } : {}),
+    }),
+  };
+});
 
 describe('ID generators', () => {
   it('generateResponseId returns resp-{uuid} format', () => {
@@ -63,7 +77,8 @@ describe('ID generators', () => {
     expect(isSyntheticCallId('call_abc123')).toBe(false);
   });
 
-  it('flattenClientToolItems flattens function_call_output into a user turn', () => {
+  it('flattenClientToolItems (legacy path) flattens function_call_output into user text turns', () => {
+    mockToolMode = 'legacy';
     const callId = generateCallId('read', true);
     const sanitized = flattenClientToolItems([
       { role: 'user', content: 'read the file' },
@@ -78,7 +93,8 @@ describe('ID generators', () => {
     ]);
   });
 
-  it('flattenClientToolItems flattens chat-completions role:tool', () => {
+  it('flattenClientToolItems (legacy path) flattens chat-completions role:tool', () => {
+    mockToolMode = 'legacy';
     const callId = generateCallId('search', true);
     const sanitized = flattenClientToolItems([
       { role: 'tool', tool_call_id: callId, content: 'hits' },
@@ -88,13 +104,50 @@ describe('ID generators', () => {
     ]);
   });
 
-  it('flattenClientToolItems also flattens OpenCode-style call_ ids', () => {
-    const sanitized = flattenClientToolItems([
+  it('flattenAndTrackClientTools passes items through untouched in native mode', () => {
+    mockToolMode = undefined;
+    const items = [
       { type: 'function_call_output', call_id: 'call_abc123', name: 'read', output: 'ok' },
-    ]);
-    expect(sanitized).toEqual([
-      { role: 'user', content: '[Tool Result: read]\nok' },
-    ]);
+      { role: 'tool', tool_call_id: 'call_def456', content: 'hits' },
+    ];
+    expect(flattenAndTrackClientTools(items)).toEqual(items);
+  });
+
+  it('nativeToolCallContent uses the upstream id-parity frame form', async () => {
+    // Parity pin: upstream lumo-api-client core/client.ts appendClientToolResults
+    // builds the canonical tool_call frame as {"id","name","arguments"}. Our
+    // facade must match that shape exactly - id present for real (client-issued)
+    // call ids, omitted for synthetic (lumo-box-minted) ones - so Proton's
+    // encoder (which only reads `arguments`) and the model both replay history
+    // faithfully.
+    const { nativeToolCallContent, nativeToolResultContent } = await import(
+      '../../src/api/tools/call-id.js'
+    );
+
+    // Real id: frame must carry id, name, arguments.
+    expect(nativeToolCallContent('search', '{"q":"x"}', 'call_real123')).toBe(
+      '{"id":"call_real123","name":"search","arguments":{"q":"x"}}',
+    );
+
+    // Synthetic id: omitted consistently, never echoed to Lumo.
+    expect(
+      nativeToolCallContent('read', '{"path":"a"}', 'read__synth__0123456789abcdef01234567'),
+    ).toBe('{"name":"read","arguments":{"path":"a"}}');
+
+    // No id at all: id-less frame.
+    expect(nativeToolCallContent('tool', undefined, undefined)).toBe(
+      '{"name":"tool","arguments":{}}',
+    );
+
+    // Arguments key (never `parameters`) - Proton's encoder drops `parameters`.
+    const frame = JSON.parse(
+      nativeToolCallContent('t', '{"a":1}', 'call_x'),
+    ) as Record<string, unknown>;
+    expect(Object.keys(frame).sort()).toEqual(['arguments', 'id', 'name']);
+    expect(frame).not.toHaveProperty('parameters');
+
+    // Result content is raw output passthrough (createToolResultTurn parity).
+    expect(nativeToolResultContent('raw output')).toBe('raw output');
   });
 
   it('generateChatCompletionId returns chatcmpl-{uuid} format', () => {

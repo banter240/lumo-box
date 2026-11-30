@@ -23,23 +23,31 @@ export class ApprovalGate {
     private timeoutMs: number,
     private onAsk: ApprovalResponder = () => {},
     private onSettled: (
-      requestId: string,
+      request: ApprovalRequest,
       outcome: "approved" | "denied" | "timeout",
     ) => void = () => {},
   ) {}
 
   /** Resolves true when approved, false on denial or timeout. */
-  ask(connectorId: string, toolName: string, input: unknown): Promise<boolean> {
+  ask(
+    connectorId: string,
+    toolName: string,
+    input: unknown,
+    conversationId?: string | null,
+  ): Promise<boolean> {
     return new Promise((resolve) => {
       const request: ApprovalRequest = {
         requestId: randomUUID(),
         connectorId,
         toolName,
         input,
+        ...(conversationId !== undefined
+          ? { conversationId }
+          : { conversationId: null }),
       };
       const timer = setTimeout(() => {
         this.pending.delete(request.requestId);
-        this.onSettled(request.requestId, "timeout");
+        this.onSettled(request, "timeout");
         resolve(false);
       }, this.timeoutMs);
       this.pending.set(request.requestId, { request, resolve, timer });
@@ -53,7 +61,7 @@ export class ApprovalGate {
     if (!entry) return false;
     this.pending.delete(requestId);
     clearTimeout(entry.timer);
-    this.onSettled(requestId, approved ? "approved" : "denied");
+    this.onSettled(entry.request, approved ? "approved" : "denied");
     entry.resolve(approved);
     return true;
   }

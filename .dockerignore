@@ -7,3 +7,6 @@ browser-data
 *.log
 .DS_Store
 README.md
+crates/*/target
+.cargo
+build

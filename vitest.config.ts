@@ -26,6 +26,14 @@ export default defineConfig({
       ),
       "@proton/crypto/lib": resolve(packages, "proton/src/crypto/index.ts"),
       "@proton/crypto": resolve(packages, "proton/src/crypto/index.ts"),
+      "@proton/shared/lib/api/helpers/apiErrorHelper": resolve(
+        packages,
+        "proton/src/shared/lib/api/helpers/apiErrorHelper.ts",
+      ),
+      "@proton/shared/lib/interfaces/Api": resolve(
+        packages,
+        "proton/src/shared/lib/interfaces/Api.ts",
+      ),
       "@proton/shared/lib/apps/helper": resolve(
         packages,
         "proton/src/shared/lib/apps/helper.ts",

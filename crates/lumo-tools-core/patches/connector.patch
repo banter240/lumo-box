@@ -1,0 +1,11 @@
+--- a/registry/connector.rs
++++ b/registry/connector.rs
+@@ -6,8 +6,6 @@
+ use super::super::connector_state::{ConnectorState, ToolPolicy};
+ use super::super::error::{AuthError, ToolError};
+ use super::super::exposure::{ApprovalReason, RequestUrl, ToolRisk};
+-#[cfg(doc)]
+-use super::ToolRegistry;
+ use async_trait::async_trait;
+ use serde::{Deserialize, Serialize};
+ use serde_json::Value;

@@ -1,5 +1,5 @@
-import { isTurn } from '../../types';
-import { type RequestId, Role, type Turn } from './index';
+import { type RequestId, type Turn, isTurn } from '../../types';
+import { Role } from '../../types-api';
 
 /**
  * Simple message interface for convenience
@@ -55,9 +55,19 @@ export function createToolResultTurn(content: string): Turn {
 }
 
 /**
+ * The text marker that names an image sent on a turn. The bytes travel in `turn.images`, which carry no
+ * id, so this marker is the only handle the model has to refer back to a picture: it must sit in the
+ * `content` of the same turn as the bytes.
+ */
+export function lumoImageMarker(id: string, source: 'user' | 'assistant', name?: string): string {
+    const nameAttr = name ? ` name="${encodeURIComponent(name)}"` : '';
+    return `<lumo-image id="${encodeURIComponent(id)}" source="${encodeURIComponent(source)}"${nameAttr} />`;
+}
+
+/**
  * Post-process generated titles (remove quotes, trim, etc.)
  */
-export function postProcessTitle(title: string): string {
+export function postProcessTitle(title: string, fallbackTitle = 'Untitled Conversation'): string {
     // Remove surrounding quotes if present
     let processed = title.replace(/^["']|["']$/g, '');
 
@@ -69,7 +79,7 @@ export function postProcessTitle(title: string): string {
         processed = processed.substring(0, 97) + '...';
     }
 
-    return processed || 'Untitled Conversation';
+    return processed || fallbackTitle;
 }
 
 /**

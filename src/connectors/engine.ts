@@ -1,0 +1,219 @@
+/**
+ * Connector engine: wraps the lumo-tools-core native addon (built from
+ * crates/lumo-tools-core-napi) behind the registry's ConnectorBackend
+ * contract. The registry keeps owning policy routing, enablement and the
+ * approval gate; this engine supplies execution and manifests.
+ *
+ * The addon is required for connector execution. A failed load degrades:
+ * both connectors surface blocked manifests ("npm run build:addon") and
+ * chat/API/CLI keep working — a fresh clone without the Rust toolchain
+ * must not lose the whole server over it.
+ */
+import { join } from "path";
+import { createRequire } from "module";
+import { logger } from "../app/logger.js";
+import { ConnectorError } from "./types";
+import type { ConnectorManifest } from "./types";
+
+export interface EngineBackendOptions {
+  filesystem: { enabled: boolean; roots: readonly string[]; write: boolean };
+  bash: { enabled: boolean };
+  /** Absolute paths the desktop's app_directories equivalent protects. */
+  protected: readonly string[];
+  addonDir?: string;
+}
+
+interface NapiInvokeOutcome {
+  ok: boolean;
+  value?: unknown;
+  error?: { code: string; message: string };
+}
+
+/** The addon's FacadeRegistry surface (JSON-string envelopes). */
+export interface EngineRegistry {
+  manifests(): unknown[];
+  invoke(
+    connectorId: string,
+    toolName: string,
+    input: unknown,
+  ): Promise<string>;
+}
+
+export interface EngineBackend {
+  id: string;
+  manifest: () => ConnectorManifest;
+  hasTool(toolName: string): boolean;
+  run(toolName: string, input: unknown): Promise<unknown>;
+}
+
+/**
+ * Routing-level tool names per connector. The manifest may expose fewer
+ * tools (write=deny filters fs_write/fs_edit out of the addon's list), but
+ * the registry answers "blocked by policy" for those, not "unknown tool" —
+ * same posture the retired TS backends had.
+ */
+const TOOL_NAMES: Record<"filesystem" | "bash", ReadonlySet<string>> = {
+  filesystem: new Set(["fs_read", "fs_search", "fs_write", "fs_edit"]),
+  bash: new Set(["run", "script"]),
+};
+
+function loadAddon(addonDir?: string): {
+  ctor: new (settings: unknown, protectedPaths: string[]) => EngineRegistry;
+} {
+  const dir = addonDir ?? join(process.cwd(), "build", "Release");
+  const bindingPath = join(dir, "lumo-tools-core-napi.node");
+  let raw: unknown;
+  try {
+    // ESM-safe dynamic load of the native binding (the compiled dist is ESM
+    // where bare `require` is undefined; createRequire works in both).
+    const require = createRequire(import.meta.url);
+    raw = require(bindingPath);
+  } catch (e) {
+    throw new ConnectorError(
+      `Native connector addon failed to load (${bindingPath}): ` +
+        `${(e as Error).message}. build the native addon first: ` +
+        `npm run build:addon`,
+      "not_found",
+    );
+  }
+  const ctor = (raw as Record<string, unknown>).FacadeRegistry;
+  if (typeof ctor !== "function") {
+    throw new ConnectorError(
+      `Native addon at ${bindingPath} does not export FacadeRegistry`,
+      "not_found",
+    );
+  }
+  return {
+    ctor: ctor as new (
+      settings: unknown,
+      protectedPaths: string[],
+    ) => EngineRegistry,
+  };
+}
+
+/**
+ * Blocked placeholder for connectors the addon did not arm (disabled bash,
+ * filesystem without roots). The desktop tools.rs always registers both,
+ * so the UI can show their not-connected state; these refuse every tool.
+ */
+function blockedManifest(
+  id: "filesystem" | "bash",
+  detail: string,
+): ConnectorManifest {
+  return {
+    id,
+    display_name: id === "bash" ? "Shell" : "Filesystem",
+    version: "1.0.0",
+    readiness: { state: "blocked", detail },
+    status: { state: "blocked", detail },
+    enabled: true,
+    tools: [],
+  };
+}
+
+/**
+ * Builds the connector backends. `registryInjection` substitutes the real
+ * addon-backed registry — used by the tests to pin the napi envelope and
+ * the registry semantics without a rust toolchain.
+ */
+export function createEngineBackends(
+  options: EngineBackendOptions,
+  registryInjection?: EngineRegistry,
+): EngineBackend[] {
+  const registry =
+    registryInjection ??
+    (() => {
+      let ctorResult: ReturnType<typeof loadAddon>;
+      try {
+        ctorResult = loadAddon(options.addonDir);
+      } catch (e) {
+        // Degraded boot: chat/API/CLI must stay usable without the Rust
+        // toolchain. Both connectors come up blocked with the remedy in the
+        // manifest; the CLI/webapp surfaces render that state like any other
+        // not-connected connector.
+        logger.warn(
+          { error: e },
+          "Native connector addon unavailable — connectors blocked (npm run build:addon)",
+        );
+        return undefined;
+      }
+      const settings = {
+        filesystem_allowed_roots: [...options.filesystem.roots],
+        filesystem_write_enabled: options.filesystem.write,
+        bash_enabled: options.bash.enabled,
+      };
+      return new ctorResult.ctor(settings, [...options.protected]);
+    })();
+  const byId = new Map(
+    ((registry?.manifests() as ConnectorManifest[] | undefined) ?? []).map(
+      (m) => [m.id, m],
+    ),
+  );
+
+  return (["filesystem", "bash"] as const).map((id) => {
+    const manifest =
+      byId.get(id) ??
+      blockedManifest(
+        id,
+        // No addon at all: both connectors land here with the real remedy.
+        // Without it the fallback texts would mislead ("add a folder" when
+        // the engine itself is missing).
+        registry
+          ? id === "bash"
+            ? "Enable shell access"
+            : "Add a folder to grant access"
+          : "Native addon missing — run npm run build:addon",
+      );
+    const armed = byId.has(id);
+    const toolNames = TOOL_NAMES[id];
+    return {
+      id,
+      manifest: () => manifest,
+      hasTool: (toolName: string) => toolNames.has(toolName),
+      run: async (toolName: string, input: unknown) => {
+        if (!armed) {
+          throw new ConnectorError(
+            `Connector "${id}" is not available (see manifest readiness)`,
+            "not_found",
+          );
+        }
+        // bash__script: the vendored bridge dispatches the skill runtime
+        // under this name; upstream folded script execution into run's
+        // undocumented script object (same permission gate, literal argv).
+        const wireTool =
+          id === "bash" && toolName === "script" ? "run" : toolName;
+        const wireInput =
+          id === "bash" && toolName === "script" ? { script: input } : input;
+        // Contract (single truth, see crates/lumo-tools-core-napi/src/lib.rs):
+        // invoke returns one JSON envelope string {ok, value?, error?} where
+        // value is the tool result as an embedded JSON value (never a string
+        // needing a second parse). Malformed envelopes throw loudly — masking
+        // them cost us a debugging round (unknown-rust-engine-error era).
+        const raw = await registry!.invoke(id, wireTool, wireInput);
+        if (typeof raw !== "string") {
+          throw new ConnectorError(
+            `engine: non-string invoke envelope (${typeof raw})`,
+            "execution",
+          );
+        }
+        let outcome: NapiInvokeOutcome;
+        try {
+          outcome = JSON.parse(raw);
+        } catch {
+          throw new ConnectorError(
+            `engine: unparseable invoke envelope: ${String(raw).slice(0, 200)}`,
+            "execution",
+          );
+        }
+        if (outcome.ok) {
+          return outcome.value ?? undefined;
+        }
+        const err = outcome.error ?? {
+          code: "execution",
+          message: "engine: ok=false without error payload",
+        };
+        throw new ConnectorError(err.message, err.code as never);
+      },
+    };
+  });
+}

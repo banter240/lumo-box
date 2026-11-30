@@ -1,12 +1,10 @@
-/* eslint-disable no-nested-ternary */
 import { getClientID } from '@proton/shared/lib/apps/helper';
 import { getAppVersionHeaders } from '@proton/shared/lib/fetch/headers';
 
 import config from '../config';
-import { ClientError, ConflictClientError } from '../redux/sagas';
+import { ClientError, ConflictClientError, LimitReachedError } from '../redux/sagas/sagaErrors';
 import type { Base64, MasterKey, MessageId, ProtonApiResponse } from '../types';
 import { LUMO_ELIGIBILITY, isProtonApiResponse, isRemoteId } from '../types';
-import { listify } from '../util/collections';
 import { dateToUnixTimestamp } from '../util/date';
 import { objectFilterV } from '../util/objects';
 import {
@@ -19,6 +17,14 @@ import {
     convertUserSettingsFromApi,
 } from './conversion';
 import { type Priority, RequestScheduler } from './scheduler';
+import {
+    type NewSkillFileToApi,
+    type NewSkillToApi,
+    type RemoteSkill,
+    type SkillToApi,
+    convertSkillFileContentFromApi,
+    convertSkillsFromApi,
+} from './skills';
 import type {
     ConversationTag,
     ConversationToApi,
@@ -45,19 +51,22 @@ import type {
     UserSettingsFromApi,
     UserSettingsToApi,
 } from './types';
-import { objectToPascalCaseKeys, oldestDateReducer } from './util';
+import { SpaceTypeInt } from './types';
+import { objectToPascalCaseKeys } from './util';
 
 export type RemoteStatus = 'ok' | 'deleted';
-export type ResourceName =
+type ResourceName =
     | 'masterkeys'
     | 'spaces'
     | 'conversations'
     | 'messages'
     | 'assets'
     | 'personalization'
-    | 'settings';
+    | 'settings'
+    | 'skills'
+    | 'skill-files';
 
-// prettier-ignore
+// oxfmt-ignore
 type PostableResource =
     | NewMessageToApi
     | NewConversationToApi
@@ -65,29 +74,69 @@ type PostableResource =
     | NewAssetToApi
     | MasterKeyFromApi
     | UserSettingsToApi
-    ;
+    | NewSkillToApi
+    | SkillToApi
+    | NewSkillFileToApi;
 
-// prettier-ignore
+// oxfmt-ignore
 type PuttableResource =
     | ConversationToApi
     | SpaceToApi
     | { ID: RemoteId; SpaceID: RemoteId; Encrypted?: Base64; AssetTag: string }; // AssetToApi
 
-export type ListSpacesParams = {
+type ListSpacesParams = {
     createTimeUntil?: number; // unix timestamp (seconds)
     createTimeSince?: number; // unix timestamp (seconds)
 };
+
+export enum AssetType {
+    // Generic = 0,
+    GeneratedImage = 1,
+    // GeneratedVideo = 2,
+    GeneratedDoc = 3,
+}
+
+type ListGeneratedAssetsParams = {
+    assetType?: AssetType;
+    // Max rows returned, newest first. The server defaults to 100 and has no cap.
+    pageSize?: number;
+    createTimeSince?: number; // unix timestamp (seconds)
+    createTimeUntil?: number; // unix timestamp (seconds)
+};
+
+export type GeneratedAssetFromApi = {
+    ID: string;
+    SpaceID: string;
+    AssetTag: string;
+    CreateTime: string;
+    Encrypted?: string | null;
+    DeleteTime?: string | null;
+};
+
+type LimitReachableResource = 'messages' | 'assets' | 'conversations' | 'spaces';
+
+function isLimitReachableResource(resourceName: ResourceName): resourceName is LimitReachableResource {
+    return (
+        resourceName === 'messages' ||
+        resourceName === 'assets' ||
+        resourceName === 'conversations' ||
+        resourceName === 'spaces'
+    );
+}
 
 const idExtractorMap: Record<ResourceName, (json: object) => RemoteId | undefined> = {
     messages: (json) => (json as any)?.Message?.ID,
     conversations: (json) => (json as any)?.Conversation?.ID,
     spaces: (json) => (json as any)?.Space?.ID,
     assets: (json) => (json as any)?.Asset?.ID,
+    skills: (json) => (json as any)?.Skill?.ID,
+    'skill-files': (json) => (json as any)?.SkillFile?.ID,
     masterkeys: () => undefined,
     personalization: () => undefined,
     settings: () => undefined,
 };
 
+// eslint-disable-next-line no-redeclare -- interface and class declaration merging
 export interface LumoApi {
     postSpace(spaceArgs: NewSpaceToApi, priority: Priority): Promise<RemoteId | null>;
     putSpace(spaceArgs: SpaceToApi, priority: Priority): Promise<RemoteStatus>;
@@ -159,6 +208,13 @@ export class LumoApi {
         if (!response.ok) {
             if (response.status === 409) {
                 throw new ConflictClientError(`Error during POST ${resourceName}: resource already exists`);
+            } else if (response.status === 422 && isLimitReachableResource(resourceName)) {
+                // The backend returns 422 when a per-resource limit is reached (e.g.
+                // MAX_MESSAGES_PER_CONVERSATION, MAX_ASSETS_PER_SPACE, etc.).
+                const code = isProtonApiResponse(json) ? json.Code : undefined;
+                const serverMessage =
+                    (json && typeof (json as any).Error === 'string' && (json as any).Error) || undefined;
+                throw new LimitReachedError(resourceName, { serverMessage, code });
             } else if (response.status >= 400 && response.status < 500) {
                 // 4xx don't retry
                 throw new ClientError(`Error during POST ${resourceName}: got ${response.status}`);
@@ -188,7 +244,7 @@ export class LumoApi {
     ): Promise<Response> {
         path = !path ? `/${resourceName}` : path.startsWith('/') ? path : `/${path}`;
         const url = `/api/lumo/v1${path}`;
-        console.log(`lumo api: http post ${url} <-`, resource);
+        console.log(`lumo api: http post ${url}`);
         const response = await fetch(url, {
             method: 'POST',
             headers: {
@@ -365,17 +421,22 @@ export class LumoApi {
     }
 
     // BE response dependent on FF
-    public async getMasterKey(): Promise<{ eligibility: number; key: Base64 | null }> {
+    public async getMasterKeys(): Promise<{ eligibility: number; keys: MasterKey[] }> {
         const data = await this.callListJson('masterkeys');
         const eligibility = data.Eligibility;
 
         if (eligibility !== LUMO_ELIGIBILITY.Eligible) {
-            return { eligibility, key: null };
+            return { eligibility, keys: [] };
         }
 
-        const keys = convertMasterKeysFromApi(data.MasterKeys);
+        return { eligibility, keys: convertMasterKeysFromApi(data.MasterKeys) };
+    }
 
-        if (keys.length === 0) {
+    /** @deprecated Prefer getMasterKeys — kept for callers that only need the latest envelope. */
+    public async getMasterKey(): Promise<{ eligibility: number; key: Base64 | null }> {
+        const { eligibility, keys } = await this.getMasterKeys();
+
+        if (eligibility !== LUMO_ELIGIBILITY.Eligible || keys.length === 0) {
             return { eligibility, key: null };
         }
 
@@ -383,9 +444,9 @@ export class LumoApi {
         return { eligibility, key: key.masterKey };
     }
 
-    private findBestKey(keys: []): undefined;
-    private findBestKey(keys: MasterKey[]): MasterKey;
-    private findBestKey(keys: MasterKey[]): MasterKey | undefined {
+    public findBestKey(keys: []): undefined;
+    public findBestKey(keys: MasterKey[]): MasterKey;
+    public findBestKey(keys: MasterKey[]): MasterKey | undefined {
         return keys.reduce((best: MasterKey | undefined, current: MasterKey) => {
             if (!best) return current;
             if (current.isLatest && !best.isLatest) {
@@ -425,19 +486,19 @@ export class LumoApi {
     }
 
     // User settings methods
-    public async getUserSettings(): Promise<SerializedUserSettings | null> {
-        try {
-            const data = await this.callListJson('settings');
-            const userSettingsFromApi = data?.UserSettings as UserSettingsFromApi;
 
-            if (!userSettingsFromApi) {
-                return null;
-            }
-            return convertUserSettingsFromApi(userSettingsFromApi);
-        } catch (error) {
-            console.warn('Failed to get user settings:', error);
+    /**
+     * Returns `null` when the user has no settings: Slim-API then answers 200 with a placeholder whose `Encrypted` is
+     * null. Any failed request throws, so callers never mistake it for an empty account and save over the settings.
+     */
+    public async getUserSettings(): Promise<SerializedUserSettings | null> {
+        const data = await this.callListJson('settings');
+        const userSettingsFromApi = data?.UserSettings as UserSettingsFromApi | undefined;
+
+        if (!userSettingsFromApi?.Encrypted) {
             return null;
         }
+        return convertUserSettingsFromApi(userSettingsFromApi);
     }
 
     public async postUserSettings(userSettingsArgs: UserSettingsToApi): Promise<RemoteStatus> {
@@ -537,10 +598,9 @@ export class LumoApi {
         while (true) {
             const createTimeUntil = lastTimestamp ? dateToUnixTimestamp(lastTimestamp) : undefined;
             const next = await this.listSpaces({ createTimeUntil });
-            const newLastTimestamp = listify({ ...next.spaces, ...next.deletedSpaces })
-                .map((s) => new Date(s.createdAt))
-                .reduce(oldestDateReducer, lastTimestamp);
-            if (!newLastTimestamp || (lastTimestamp && newLastTimestamp >= lastTimestamp)) break;
+            if (!next.oldestCreatedAt) break;
+            const newLastTimestamp = new Date(next.oldestCreatedAt);
+            if (lastTimestamp && newLastTimestamp >= lastTimestamp) break;
             lastTimestamp = newLastTimestamp;
             result = {
                 spaces: { ...result.spaces, ...next.spaces },
@@ -557,7 +617,17 @@ export class LumoApi {
     public async getSpace(spaceId: RemoteId): Promise<GetSpaceRemote | null> {
         const data = await this.callGetJson('spaces', spaceId);
         if (data === null) return null;
-        return convertSpaceFromApi(data.Space);
+        const space = data.Space;
+        // Code-session spaces are not supported by this client.
+        if (
+            space &&
+            typeof space === 'object' &&
+            'SpaceType' in space &&
+            space.SpaceType === SpaceTypeInt.CodeSession
+        ) {
+            return null;
+        }
+        return convertSpaceFromApi(space);
     }
 
     public async getConversation(id: RemoteId, spaceTag: SpaceTag): Promise<GetConversationRemote | null> {
@@ -597,5 +667,96 @@ export class LumoApi {
         spaceId: LocalId
     ): Promise<RemoteFilledAttachment | RemoteDeletedAttachment | null> {
         return this.getAsset(attachmentId, spaceId);
+    }
+
+    public async listSkills(): Promise<RemoteSkill[]> {
+        const data = await this.callListJson('skills');
+        return convertSkillsFromApi(data?.Skills);
+    }
+
+    /** Throws `ConflictClientError` when the tag was already used, including by a deleted skill. */
+    public postSkill(skill: NewSkillToApi, priority: Priority): Promise<RemoteId> {
+        const fn = () => this.callPostJson('skills', skill);
+        return this.scheduler.schedule(fn, priority);
+    }
+
+    public putSkill(remoteId: RemoteId, skill: SkillToApi, priority: Priority): Promise<RemoteStatus> {
+        const fn = async (): Promise<RemoteStatus> => {
+            const response = await this.sendPutJson('skills', skill, `/skills/${remoteId}`);
+            if (response.ok) {
+                return 'ok';
+            }
+            if (response.status === 422) {
+                const json = await response.json();
+                if (isProtonApiResponse(json) && json.Code === 2501) {
+                    return 'deleted';
+                }
+                throw new ClientError(
+                    `Error during PUT skills: got code ${isProtonApiResponse(json) ? json.Code : '?'}`
+                );
+            }
+            if (response.status >= 400 && response.status < 500) {
+                throw new ClientError(`Error during PUT skills: got ${response.status}`);
+            }
+            throw new Error(`Error during PUT skills: got ${response.status}`);
+        };
+        return this.scheduler.schedule(fn, priority);
+    }
+
+    public deleteSkill(remoteId: RemoteId, priority: Priority): Promise<RemoteStatus> {
+        const fn = () => this.callDelete('skills', remoteId);
+        return this.scheduler.schedule(fn, priority);
+    }
+
+    /** Throws `ConflictClientError` when a file with this tag was already uploaded. */
+    public postSkillFile(skillRemoteId: RemoteId, file: NewSkillFileToApi, priority: Priority): Promise<RemoteId> {
+        const fn = () => this.callPostJson('skill-files', file, `/skills/${skillRemoteId}/files`);
+        return this.scheduler.schedule(fn, priority);
+    }
+
+    /** The encrypted file, or null when the file or its skill is gone. */
+    public async getSkillFile(remoteId: RemoteId): Promise<Base64 | null> {
+        const data = await this.callGetJson('skill-files', remoteId);
+        if (data === null) return null;
+        return convertSkillFileContentFromApi((data as { SkillFile?: unknown }).SkillFile);
+    }
+
+    public deleteSkillFile(remoteId: RemoteId, priority: Priority): Promise<RemoteStatus> {
+        const fn = () => this.callDelete('skill-files', remoteId);
+        return this.scheduler.schedule(fn, priority);
+    }
+
+    public async listGeneratedAssets(params?: ListGeneratedAssetsParams): Promise<GeneratedAssetFromApi[]> {
+        const queryParams: Record<string, string> = {};
+        if (params?.assetType !== undefined) {
+            queryParams.AssetType = String(params.assetType);
+        }
+        if (params?.pageSize !== undefined) {
+            queryParams.PageSize = String(params.pageSize);
+        }
+        if (params?.createTimeSince !== undefined) {
+            queryParams.CreateTimeSince = String(params.createTimeSince);
+        }
+        if (params?.createTimeUntil !== undefined) {
+            queryParams.CreateTimeUntil = String(params.createTimeUntil);
+        }
+
+        let url = '/api/lumo/v1/assets/generated';
+        if (Object.keys(queryParams).length > 0) {
+            url += `?${new URLSearchParams(queryParams)}`;
+        }
+
+        console.log(`lumo api: http get ${url}`);
+        const response = await fetch(url, {
+            method: 'GET',
+            headers: this.protonHeaders(),
+        });
+
+        if (!response.ok) {
+            throw new Error(`HTTP error fetching generated assets: got ${response.status}`);
+        }
+
+        const json = await response.json();
+        return (json?.Assets ?? []) as GeneratedAssetFromApi[];
     }
 }

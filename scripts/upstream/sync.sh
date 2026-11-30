@@ -5,6 +5,12 @@
 #
 # Fetches files directly from GitHub without requiring a local clone.
 #
+# NOTE on upstream layout: Proton extracted the Lumo API client into the
+# packages/lumo-api-client/ directory. The former application files
+# (applications/lumo/src/app/lib/lumo-api-client/*, keys.ts) are gone.
+# Those files are now synced via the PKG_FILE_MAP below, with import
+# specifiers rewritten to our local tree (see transform_pkg_file).
+#
 
 set -e
 
@@ -22,6 +28,7 @@ PROTON_PACKAGES_DIR="packages/proton/src"
 PATCHES_DIR="packages/lumo/patches"
 SCRIPTS_DIR="scripts/upstream"
 UPSTREAM_BASE_URL="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${UPSTREAM_BRANCH}/applications/lumo/src/app"
+PKG_API_CLIENT_BASE="lumo-api-client"
 PACKAGES_BASE_URL="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${UPSTREAM_BRANCH}/packages"
 GITHUB_API="https://api.github.com/repos/${UPSTREAM_REPO}"
 
@@ -38,15 +45,7 @@ NC='\033[0m'
 
 # Files to sync (paths match upstream structure exactly)
 LUMO_FILES=(
-    # Core API client
-    lib/lumo-api-client/core/encryption.ts
-    lib/lumo-api-client/core/encryptionParams.ts
-    lib/lumo-api-client/core/streaming.ts
-    lib/lumo-api-client/core/types.ts
-    lib/lumo-api-client/utils.ts
-    keys.ts
-    crypto/index.ts
-    crypto/types.ts
+    # Core API client (moved upstream to packages/lumo-api-client/ - see PKG_FILE_MAP)
 
     # Remote API
     remote/api.ts
@@ -62,9 +61,10 @@ LUMO_FILES=(
     util/sorting.ts
     util/nullable.ts
 
-    # Types
-    types.ts
-    types-api.ts
+    # Types (app-wide types.ts upstream now imports app-only modules such as
+    # components/Conversation/artifact/parseArtifacts - it is tracked as a
+    # diverged shim in LUMO_SHIMS instead. Backend-aligned types-api.ts moved
+    # into packages/lumo-api-client/ - see PKG_FILE_MAP.)
 
     # Serialization
     serialization.ts
@@ -99,14 +99,71 @@ LUMO_FILES=(
     services/attachmentDataCache.ts
 
     lib/toolCall/types.ts
+
+    # Crypto (crypto/index.ts is a local shim - upstream switched to
+    # '@protontech/crypto' imports and a separate crypto/encryptedData module;
+    # tracked as a shim in LUMO_SHIMS. crypto/types.ts upstream lacks local
+    # additions (AesKwCryptoKey, MasterCryptoKey) - tracked as a shim too,
+    # merge manually on upstream change before syncing.)
 )
 
-# Shim files: local implementations, check upstream changes between syncs
+# Moved upstream files: packages/lumo-api-client/<key> -> local path under
+# packages/lumo/src/<value>. These are downloaded from the extracted package,
+# their import specifiers are rewritten to our local layout
+# (see transform_pkg_file), and both check and sync phases use the mapping.
+declare -A PKG_FILE_MAP=(
+    # Core API client package files
+    ["core/encryption.ts"]="lib/lumo-api-client/core/encryption.ts"
+    ["core/encryptionParams.ts"]="lib/lumo-api-client/core/encryptionParams.ts"
+    ["core/streaming.ts"]="lib/lumo-api-client/core/streaming.ts"
+    ["core/types.ts"]="lib/lumo-api-client/core/types.ts"
+    ["core/client-tools.ts"]="lib/lumo-api-client/core/client-tools.ts"
+    ["core/tool-files.ts"]="lib/lumo-api-client/core/tool-files.ts"
+    ["core/recovery.ts"]="lib/lumo-api-client/core/recovery.ts"
+    ["core/recovery-stream.ts"]="lib/lumo-api-client/core/recovery-stream.ts"
+    ["core/generation-terminal.ts"]="lib/lumo-api-client/core/generation-terminal.ts"
+    ["core/chat-completions.ts"]="lib/lumo-api-client/core/chat-completions.ts"
+    ["core/client.ts"]="lib/lumo-api-client/core/client.ts"
+    ["core/network.ts"]="lib/lumo-api-client/core/network.ts"
+    ["core/context-length.ts"]="lib/lumo-api-client/core/context-length.ts"
+    ["core/title-generation.ts"]="lib/lumo-api-client/core/title-generation.ts"
+    ["core/interceptors.ts"]="lib/lumo-api-client/core/interceptors.ts"
+    ["core/request-builder.ts"]="lib/lumo-api-client/core/request-builder.ts"
+    ["core/tool-result-images.ts"]="lib/lumo-api-client/core/tool-result-images.ts"
+    ["core/transforms/abort.ts"]="lib/lumo-api-client/core/transforms/abort.ts"
+    ["core/transforms/chunks.ts"]="lib/lumo-api-client/core/transforms/chunks.ts"
+    ["core/transforms/context.ts"]="lib/lumo-api-client/core/transforms/context.ts"
+    ["core/transforms/decrypt.ts"]="lib/lumo-api-client/core/transforms/decrypt.ts"
+    ["core/transforms/finish.ts"]="lib/lumo-api-client/core/transforms/finish.ts"
+    ["core/transforms/image-logger.ts"]="lib/lumo-api-client/core/transforms/image-logger.ts"
+    ["core/transforms/smoothing.ts"]="lib/lumo-api-client/core/transforms/smoothing.ts"
+    ["core/transforms/utf8.ts"]="lib/lumo-api-client/core/transforms/utf8.ts"
+    ["util/collections.ts"]="lib/lumo-api-client/util/collections.ts"
+    ["util/date.ts"]="lib/lumo-api-client/util/date.ts"
+    ["util/nullable.ts"]="lib/lumo-api-client/util/nullable.ts"
+    ["utils.ts"]="lib/lumo-api-client/utils.ts"
+
+    # Keys live at the package root upstream, at packages/lumo/src/keys.ts locally
+    ["keys.ts"]="keys.ts"
+
+    # Backend-aligned API types: the package version is the successor of our
+    # vendored applications/.../types-api.ts (upstream reduced that app file
+    # to a re-export of the package one). It stays at the local src root because
+    # local consumers import '@lumo/types-api' and '../types-api' from core/.
+    # Its only relative import ('./types') resolves to the local src-root
+    # types.ts at the same depth, so no rewrite is needed.
+    ["types-api.ts"]="types-api.ts"
+)
+
+# Shim files: local implementations, check upstream changes between syncs.
+# Shims whose upstream counterpart moved to packages/lumo-api-client/ are
+# listed in SHIM_MOVE_MAP (old app path -> new package-relative path).
 LUMO_SHIMS=(
     config.ts
-    lib/lumo-api-client/index.ts
-    mocks/handlers.ts
+    types.ts
     crypto/index.ts
+    crypto/types.ts
+    lib/lumo-api-client/index.ts
     redux/slices/index.ts
     redux/slices/lumoUserSettings.ts
     redux/slices/attachmentLoadingState.ts
@@ -116,24 +173,42 @@ LUMO_SHIMS=(
     services/search/searchService.ts
 )
 
+declare -A SHIM_MOVE_MAP=(
+    # Upstream deleted the app barrel; the package has no index.ts either.
+    ["lib/lumo-api-client/index.ts"]="index.ts"
+)
+
 # Proton-packages: files synced from packages/ (mirroring packages/ structure)
-# These files work unchanged with our polyfills and tsconfig aliases
-PROTON_FILES=(
+# These files work unchanged with our polyfills and tsconfig aliases.
+# NOTE: upstream removed packages/crypto and packages/utils (crypto now ships
+# as the @protontech/crypto npm package), so those files can no longer be
+# synced; they are tracked as frozen local shims in PROTON_FROZEN.
+PROTON_FILES=()
+
+# Proton-packages files that upstream no longer publishes (removed from the
+# monorepo in favor of the @protontech/crypto npm package). We keep our last
+# vendored copy as a local shim; no upstream change detection is possible.
+PROTON_FROZEN=(
     crypto/lib/subtle/aesGcm.ts
     crypto/lib/subtle/hash.ts
     utils/mergeUint8Arrays.ts
 )
 
 # Proton-packages shim files: local implementations, track upstream changes
-# These are partial reimplementations - we don't sync them but warn on changes
+# These are partial reimplementations - we don't sync them but warn on changes.
+# (crypto/lib/proxy/proxy.ts, crypto/lib/utils.ts and the PROTON_FROZEN files
+# can no longer be diffed: upstream removed packages/crypto entirely.)
 PROTON_SHIMS=(
-    crypto/lib/proxy/proxy.ts
-    crypto/lib/utils.ts
     shared/lib/apps/helper.ts
     shared/lib/fetch/headers.ts
 )
 
 echo -e "${BLUE}=== Proton WebClients Upstream Sync ===${NC}\n"
+echo -e "${YELLOW}Note:${NC} upstream removed packages/crypto and packages/utils (published as"
+echo "the @protontech/crypto npm package). Our vendored copies in packages/proton/src"
+echo "(aesGcm.ts, hash.ts, mergeUint8Arrays.ts, crypto shims) are now FROZEN -"
+echo "no upstream change detection. Monitor @protontech/crypto releases manually."
+echo ""
 
 # Get latest commit info
 echo -e "Fetching latest upstream commit..."
@@ -147,6 +222,57 @@ fi
 
 echo -e "Latest commit: ${GREEN}${LATEST_COMMIT:0:12}${NC}"
 
+# Upstream tree enumeration: list every .ts file upstream actually ships in
+# the synced subtrees and diff against our tracked lists. Without this, a
+# NEW upstream file silently never syncs (nobody adds it to LUMO_FILES)
+# while everything else looks green. Warn-only listing: a new upstream file
+# may be irrelevant (component markup, tests) — the human decides.
+UNTRACKED_UPSTREAM=0
+check_upstream_tree() {
+    python3 - "$LATEST_COMMIT" > "${TEMP_DIR}/upstream_tree.txt" <<'PYEOF'
+import json, urllib.request, sys
+
+sha = sys.argv[1]
+url = f"https://api.github.com/repos/ProtonMail/WebClients/git/trees/{sha}?recursive=1"
+req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+data = json.load(urllib.request.urlopen(req, timeout=30))
+app_files = [
+    item["path"] for item in data.get("tree", [])
+    if item.get("type") == "blob"
+    and item["path"].startswith("applications/lumo/src/app/")
+    and item["path"].endswith((".ts", ".tsx"))
+]
+for p in app_files:
+    print(p[len("applications/lumo/src/app/"):])
+PYEOF
+
+    local upstream_total unknown=0 known f
+    upstream_total=$(wc -l < "${TEMP_DIR}/upstream_tree.txt")
+    echo -e "\n${BLUE}Scanning upstream tree: ${upstream_total} .ts/.tsx files under applications/lumo/src/app/${NC}"
+
+    while IFS= read -r f; do
+        known=0
+        for list in "${LUMO_FILES[@]}" "${LUMO_SHIMS[@]}" "${SHIM_MOVE_MAP[@]}"; do
+            [ "$f" = "$list" ] && known=1 && break
+        done
+        # PKG_FILE_MAP keys are package-relative — also check values that
+        # land inside our tree under the src root.
+        case " ${PKG_FILE_MAP[*]} " in
+            *" $f "*) known=1 ;;
+        esac
+        if [ $known -eq 0 ]; then
+            echo -e "  ${YELLOW}?${NC} $f (upstream file not in any sync list)"
+            unknown=$((unknown + 1))
+        fi
+    done < "${TEMP_DIR}/upstream_tree.txt"
+    UNTRACKED_UPSTREAM=$unknown
+    if [ $unknown -gt 0 ]; then
+        echo -e "${YELLOW}$unknown upstream file(s) are not tracked by any sync list — review whether they should be added.${NC}"
+    fi
+}
+check_upstream_tree
+
+
 # Download a file from upstream (applications/lumo/src/app/)
 download_file() {
     local upstream_path="$1"
@@ -154,6 +280,15 @@ download_file() {
     local url="${UPSTREAM_BASE_URL}/${upstream_path}"
 
     # curl -f fails on HTTP errors (404 etc), -s is silent, -L follows redirects
+    curl -sfL -o "$output_file" "$url"
+}
+
+# Download a file from packages/lumo-api-client/
+download_pkg_file() {
+    local pkg_path="$1"
+    local output_file="$2"
+    local url="${PACKAGES_BASE_URL}/${PKG_API_CLIENT_BASE}/${pkg_path}"
+
     curl -sfL -o "$output_file" "$url"
 }
 
@@ -165,6 +300,178 @@ download_packages_file() {
 
     curl -sfL -o "$output_file" "$url"
 }
+
+# Number of directory levels in a relative path ("." -> 0)
+path_depth() {
+    local dir
+    dir=$(dirname "$1")
+    if [ "$dir" = "." ]; then
+        echo 0
+    else
+        printf %s "$dir" | awk -F/ '{print NF}'
+    fi
+}
+
+# Rewrite package/import aliases that exist upstream but not in our tree.
+# Applies to every downloaded file (application and packages/):
+#   '@protontech/crypto/...'   -> '@proton/crypto/lib/...'   (tsconfig alias)
+#                                 (trailing '.ts' specifier suffix stripped)
+#   '@proton/lumo-api-client/types-api' -> '@lumo/types-api'
+#   '@proton/lumo-api-client/<rest>'    -> '@lumo/lib/lumo-api-client/<rest>'
+# Without this, a synced serialization.ts or crypto file would fail tsc.
+rewrite_aliases() {
+    local file="$1"
+
+    sed -i -E "s|'@protontech/crypto(/[^']+)?'|'@proton/crypto/lib\1'|g" "$file"
+    sed -i -E "s|(@proton/crypto/lib/[A-Za-z0-9/._-]+)\.ts'|\1'|g" "$file"
+    sed -i -E "s|'@proton/lumo-api-client/types-api'|'@lumo/types-api'|g" "$file"
+    sed -i -E "s|'@proton/lumo-api-client/([^']+)'|'@lumo/lib/lumo-api-client/\1'|g" "$file"
+}
+
+# Rewrite import specifiers of a downloaded packages/lumo-api-client file so
+# they resolve against our local tree under packages/lumo/src/.
+#
+# Layout arithmetic:
+#   The local tree mirrors the upstream package layout, anchored 2 levels
+#   deeper: upstream packages/lumo-api-client/<rel> -> packages/lumo/src/
+#   lib/lumo-api-client/<rel>. Root files that moved elsewhere (keys.ts,
+#   types-api.ts -> packages/lumo/src) keep that anchor too, so every
+#   package-root-relative path translates by adding exactly 2 '../' segments.
+#
+# Rules:
+#   '../'<ref>  (n leading '../' climb n levels upstream) -> climb n+2 levels
+#              locally. Scales with the specifier's own climb count, so it
+#              works at every nesting depth ('../client-tools' from
+#              core/transforms/ -> '../../../client-tools' = core/ sibling).
+#   './'<ref>   from an upstream ROOT file -> ('../' x 2 + ref) locally
+#              (root file maps to lib/lumo-api-client/, its './' siblings
+#              likewise, so 2 climbs reach the src anchor for moved roots).
+#              './<ref>' inside subdirectories refers to same-dir siblings
+#              which map 1:1 - left untouched.
+#   '@protontech/crypto/...' -> '@proton/crypto/lib/...' (our tsconfig alias;
+#              trailing '.ts' specifier suffix stripped).
+transform_pkg_file() {
+    local up_rel="$1"
+    local local_rel="$2"
+    local file="$3"
+
+    rewrite_aliases "$file"
+
+    # Resolver-based rewrite: package-root targets hoisted to the src anchor
+    # (keys.ts, types-api.ts, crypto shims) gain +2 climbs; targets that live
+    # inside the mirrored lib/lumo-api-client/ subtree move together with the
+    # file and keep their specifier unchanged.
+    local mirror_list=""
+    local _k
+    for _k in "${!PKG_FILE_MAP[@]}"; do
+        case "${PKG_FILE_MAP[$_k]}" in
+            lib/lumo-api-client/*) mirror_list+="${_k}"$'\n' ;;
+        esac
+    done
+    # Local-only shims placed inside the mirrored subtree (not synced) count as
+    # mirror targets too: their relative specifiers must stay untouched.
+    MIRROR_LIST="$mirror_list
+core/desktop-tools.ts" LOCAL_REL="$local_rel" python3 - "$file" "$up_rel" <<'PYEOF'
+import os
+import posixpath
+import re
+import sys
+
+path, up_rel = sys.argv[1], sys.argv[2]
+local_rel = os.environ.get("LOCAL_REL", "")
+is_anchor_file = not local_rel.startswith("lib/lumo-api-client/")
+mirror = {l.strip() for l in os.environ.get("MIRROR_LIST", "").splitlines() if l.strip()}
+mirror |= {m[:-3] for m in mirror if m.endswith(".ts")}
+up_base = posixpath.dirname(up_rel)
+
+with open(path) as fh:
+    src = fh.read()
+
+def rewrite(match):
+    quote, spec = match.group(1), match.group(2)
+    climbs = 0
+    rest = spec
+    while rest.startswith("../"):
+        climbs += 1
+        rest = rest[3:]
+    had_dot = rest.startswith("./")
+    if had_dot:
+        rest = rest[2:]
+    base = up_base
+    for _ in range(climbs):
+        base = posixpath.dirname(base)
+    target = posixpath.normpath(posixpath.join(base, rest))
+    if is_anchor_file and climbs == 0 and had_dot:
+        # Hoisted root file (keys.ts, types-api.ts): './' siblings stayed at
+        # the src anchor, nothing to change.
+        return match.group(0)
+    if target in mirror or (target + ".ts") in mirror:
+        return match.group(0)
+    return quote + "../" * (climbs + 2) + rest + quote
+
+with open(path, "w") as fh:
+    fh.write(re.sub(r"(['\"])(\.{1,2}/[^'\"]*)\1", rewrite, src))
+PYEOF
+
+}
+
+# Sanity-check the rewritten file: every import specifier must resolve to an
+# existing local file (or one the sync plan will create). Warn-only (does not
+# fail the run) so a missing shim is surfaced before the sync, not at tsc time.
+verify_local_imports() {
+    local file="$1"
+    local local_rel="$2"
+    local local_dir spec target
+
+    local_dir=$(dirname "${UPSTREAM_DIR}/${local_rel}")
+
+    while IFS= read -r spec; do
+        case "$spec" in
+            ./* | ../*)
+                target=$(realpath -m "${local_dir}/${spec}")
+                ;;
+            @lumo/*)
+                target="${UPSTREAM_DIR}/${spec#@lumo/}"
+                ;;
+            @proton/crypto/lib)
+                target="${PROTON_PACKAGES_DIR}/crypto/index.ts"
+                ;;
+            @proton/crypto/lib/*)
+                target="${PROTON_PACKAGES_DIR}/crypto/lib/${spec#@proton/crypto/lib/}"
+                ;;
+            @proton/*)
+                target="${PROTON_PACKAGES_DIR}/${spec#@proton/}"
+                ;;
+            *)
+                continue ;;
+        esac
+        if [ ! -f "$target" ] && [ ! -f "${target}.ts" ] && [ ! -f "${target}/index.ts" ] && [ -z "${PLANNED_TARGETS[$target]:-}" ] && [ -z "${PLANNED_TARGETS[${target%.ts}]:-}" ]; then
+            echo -e "  ${YELLOW}!${NC} unresolved import '${spec}' in ${local_rel} (-> ${target})" >&2
+            VERIFY_WARNINGS=$((VERIFY_WARNINGS + 1))
+        fi
+    done < <(grep -oE "from ['\"][^'\"]+['\"]" "$file" | sed -E "s/from ['\"]([^'\"]+)['\"]/\1/")
+}
+
+VERIFY_WARNINGS=0
+
+# Targets the sync plan will create - imports resolving there are expected
+# to work after sync, so don't warn about them. Keys are absolute (realpath
+# -m) to match how verify_local_imports resolves relative specifiers.
+declare -A PLANNED_TARGETS=(
+    ["$(realpath -m "${UPSTREAM_DIR}/keys.ts")"]="1"
+    ["$(realpath -m "${UPSTREAM_DIR}/types-api.ts")"]="1"
+    ["$(realpath -m "${UPSTREAM_DIR}/types.ts")"]="1"
+)
+for up_rel in "${!PKG_FILE_MAP[@]}"; do
+    # Relative import specifiers may or may not carry a .ts extension; register
+    # both spellings of each planned target.
+    local_target=$(realpath -m "${UPSTREAM_DIR}/${PKG_FILE_MAP[$up_rel]}")
+    PLANNED_TARGETS["${local_target}"]="1"
+    PLANNED_TARGETS["${local_target%.ts}"]="1"
+done
+for file_path in "${LUMO_FILES[@]}"; do
+    PLANNED_TARGETS["$(realpath -m "${UPSTREAM_DIR}/${file_path%.ts}")"]="1"
+done
 
 # Download and compare upstream files
 echo -e "\n${BLUE}Checking upstream files...${NC}"
@@ -182,6 +489,8 @@ for file_path in "${LUMO_FILES[@]}"; do
         continue
     fi
 
+    rewrite_aliases "$temp_file"
+
     if [ -f "$local_file" ]; then
         if ! diff -q "$temp_file" "$local_file" >/dev/null 2>&1; then
             echo -e "  ${YELLOW}~${NC} $file_path"
@@ -195,6 +504,45 @@ done
 
 if [ ${#CHANGED_FILES[@]} -eq 0 ] && [ ${#FAILED_FILES[@]} -eq 0 ]; then
     echo -e "  ${GREEN}All ${#LUMO_FILES[@]} files up to date${NC}"
+fi
+
+# Download, rewrite and compare moved lumo-api-client package files
+echo -e "\n${BLUE}Checking lumo-api-client package files (packages/lumo-api-client/)...${NC}"
+declare -a CHANGED_PKG_FILES=()
+declare -a FAILED_PKG_FILES=()
+
+for up_rel in "${!PKG_FILE_MAP[@]}"; do
+    local_rel="${PKG_FILE_MAP[$up_rel]}"
+    local_file="${UPSTREAM_DIR}/${local_rel}"
+    temp_file="${TEMP_DIR}/pkg_${up_rel//\//_}"
+    mkdir -p "$(dirname "$temp_file")"
+
+    if ! download_pkg_file "$up_rel" "$temp_file"; then
+        echo -e "  ${RED}✗${NC} packages/lumo-api-client/$up_rel (download failed)"
+        FAILED_PKG_FILES+=("$up_rel")
+        continue
+    fi
+
+    transform_pkg_file "$up_rel" "$local_rel" "$temp_file"
+    verify_local_imports "$temp_file" "$local_rel"
+
+    if [ -f "$local_file" ]; then
+        if ! diff -q "$temp_file" "$local_file" >/dev/null 2>&1; then
+            echo -e "  ${YELLOW}~${NC} packages/lumo-api-client/$up_rel -> $local_rel"
+            CHANGED_PKG_FILES+=("$up_rel")
+        fi
+    else
+        echo -e "  ${RED}+${NC} packages/lumo-api-client/$up_rel -> $local_rel (missing locally)"
+        CHANGED_PKG_FILES+=("$up_rel")
+    fi
+done
+
+if [ ${#CHANGED_PKG_FILES[@]} -eq 0 ] && [ ${#FAILED_PKG_FILES[@]} -eq 0 ]; then
+    echo -e "  ${GREEN}All ${#PKG_FILE_MAP[@]} lumo-api-client files up to date${NC}"
+fi
+if [ "$VERIFY_WARNINGS" -gt 0 ]; then
+    echo -e "  ${YELLOW}!${NC} $VERIFY_WARNINGS rewritten import(s) did not resolve locally -"
+    echo -e "     a shim may be needed before 'tsc --noEmit' passes."
 fi
 
 # Download and compare proton-shims files (from packages/)
@@ -212,6 +560,8 @@ for file_path in "${PROTON_FILES[@]}"; do
         FAILED_SHIMS_FILES+=("$file_path")
         continue
     fi
+
+    rewrite_aliases "$temp_file"
 
     if [ -f "$local_file" ]; then
         if ! diff -q "$temp_file" "$local_file" >/dev/null 2>&1; then
@@ -254,6 +604,13 @@ commit_url() {
     echo "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${commit}/applications/lumo/src/app/${path}"
 }
 
+# Build URL for a specific commit (packages/lumo-api-client/)
+pkg_commit_url() {
+    local commit="$1"
+    local path="$2"
+    echo "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${commit}/${PKG_API_CLIENT_BASE}/${path}"
+}
+
 # Build URL for a specific commit (packages/)
 packages_commit_url() {
     local commit="$1"
@@ -290,13 +647,21 @@ check_source_changes() {
         local old_file="${TEMP_DIR}/_old_${file_path//\//_}"
         local new_file="${TEMP_DIR}/_new_${file_path//\//_}"
 
-        # Download from previous and current commits
+        # Shims whose upstream counterpart moved to packages/lumo-api-client/
+        # are diffed old-path@prev vs new-path@latest.
+        local new_rel="${SHIM_MOVE_MAP[$file_path]:-}"
         local got_old=false got_new=false
         if curl -sfL -o "$old_file" "$(commit_url "$PREV_COMMIT" "$file_path")" 2>/dev/null; then
             got_old=true
         fi
-        if curl -sfL -o "$new_file" "$(commit_url "$LATEST_COMMIT" "$file_path")" 2>/dev/null; then
-            got_new=true
+        if [ -n "$new_rel" ]; then
+            if curl -sfL -o "$new_file" "$(pkg_commit_url "$LATEST_COMMIT" "$new_rel")" 2>/dev/null; then
+                got_new=true
+            fi
+        else
+            if curl -sfL -o "$new_file" "$(commit_url "$LATEST_COMMIT" "$file_path")" 2>/dev/null; then
+                got_new=true
+            fi
         fi
 
         if $got_old && $got_new; then
@@ -312,7 +677,11 @@ check_source_changes() {
             echo -e "    $(github_file_diff_url "$file_path")"
             CHANGED_SOURCE_FILES+=("$file_path")
         elif $got_old && ! $got_new; then
-            echo -e "  ${RED}-${NC} $file_path (removed upstream)"
+            if [ -n "$new_rel" ]; then
+                echo -e "  ${RED}-${NC} $file_path (moved upstream; no counterpart at packages/lumo-api-client/${new_rel})"
+            else
+                echo -e "  ${RED}-${NC} $file_path (removed upstream)"
+            fi
         else
             echo -e "  ${RED}✗${NC} $file_path (download failed)"
         fi
@@ -455,6 +824,19 @@ sync_files() {
         fi
     done
 
+    # Sync moved lumo-api-client package files (temp files are already
+    # import-rewritten by transform_pkg_file during the check phase)
+    echo -e "\n${BLUE}Syncing ${#PKG_FILE_MAP[@]} lumo-api-client package files...${NC}"
+    for up_rel in "${!PKG_FILE_MAP[@]}"; do
+        local local_file="${UPSTREAM_DIR}/${PKG_FILE_MAP[$up_rel]}"
+        local temp_file="${TEMP_DIR}/pkg_${up_rel//\//_}"
+
+        if [ -f "$temp_file" ]; then
+            mkdir -p "$(dirname "$local_file")"
+            cp "$temp_file" "$local_file"
+        fi
+    done
+
     # Sync proton-shims files from packages/
     echo -e "\n${BLUE}Syncing ${#PROTON_FILES[@]} proton-packages files...${NC}"
     for file_path in "${PROTON_FILES[@]}"; do
@@ -471,10 +853,10 @@ sync_files() {
     echo "$LATEST_COMMIT" > "$COMMIT_FILE"
     echo -e "  Updated .last-sync-commit (${LATEST_COMMIT:0:12})"
 
-    # Also update docs/upstream.md for human reference
+    # Also update docs/upstream.md for human reference (Last sync line in
+    # the Source section; the authoritative pin lives in last-sync-commit).
     if [ -f "docs/upstream.md" ]; then
-        sed -i "s/\*\*Commit:\*\* [a-f0-9]*/\*\*Commit:\*\* ${LATEST_COMMIT}/" "docs/upstream.md"
-        sed -i "s/\*\*Sync Date:\*\* [0-9-]*/\*\*Sync Date:\*\* $(date +%Y-%m-%d)/" "docs/upstream.md"
+        sed -i "s/- \*\*Last sync:\*\* commit \`[a-f0-9]*\` — .*/- **Last sync:** commit \`${LATEST_COMMIT}\` — $(date +%Y-%m-%d) (updated by \`sync.sh\`; the authoritative pins are \`scripts\/upstream\/last-sync-commit\` and the per-package \`UPSTREAM\` files)/" "docs/upstream.md"
     fi
 
     # Apply patches after syncing pristine files
@@ -483,7 +865,7 @@ sync_files() {
 
 # Summary and prompt
 echo ""
-total_changes=$((${#CHANGED_FILES[@]} + ${#FAILED_FILES[@]} + ${#CHANGED_SOURCE_FILES[@]} + ${#CHANGED_SHIMS_FILES[@]} + ${#FAILED_SHIMS_FILES[@]}))
+total_changes=$((${#CHANGED_FILES[@]} + ${#FAILED_FILES[@]} + ${#CHANGED_PKG_FILES[@]} + ${#FAILED_PKG_FILES[@]} + ${#CHANGED_SOURCE_FILES[@]} + ${#CHANGED_SHIMS_FILES[@]} + ${#FAILED_SHIMS_FILES[@]}))
 
 if [ $total_changes -eq 0 ]; then
     echo -e "${GREEN}Everything up to date.${NC}"
@@ -492,14 +874,24 @@ fi
 
 echo -e "${YELLOW}Summary:${NC}"
 [ ${#CHANGED_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_FILES[@]} upstream file(s) changed"
+[ ${#CHANGED_PKG_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_PKG_FILES[@]} lumo-api-client package file(s) changed"
 [ ${#CHANGED_SHIMS_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_SHIMS_FILES[@]} proton-packages file(s) changed"
 [ ${#FAILED_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_FILES[@]} download failure(s)"
+[ ${#FAILED_PKG_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_PKG_FILES[@]} lumo-api-client download failure(s)"
 [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_SHIMS_FILES[@]} proton-packages download failure(s)"
 [ ${#CHANGED_SOURCE_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_SOURCE_FILES[@]} shim/adapted source(s) changed"
 
-if [ ${#FAILED_FILES[@]} -gt 0 ] || [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ]; then
+if [ ${#FAILED_FILES[@]} -gt 0 ] || [ ${#FAILED_PKG_FILES[@]} -gt 0 ] || [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ]; then
     echo -e "\n${RED}Cannot sync: file(s) failed to download.${NC}"
     echo "Fix the issue (check network, remove stale entries) and retry."
+    exit 1
+fi
+
+if [ "$VERIFY_WARNINGS" -gt 0 ]; then
+    echo -e "\n${RED}Blocking: $VERIFY_WARNINGS rewritten import(s) do not resolve in the local tree.${NC}"
+    echo "These usually need a shim (e.g. packages/proton/src/shared/lib/api/helpers/"
+    echo "apiErrorHelper.ts exporting getApiError) BEFORE syncing, or the build"
+    echo "will break. See the '!' lines above. Fix or extend PLANNED_TARGETS, then re-run."
     exit 1
 fi
 

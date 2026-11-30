@@ -10,12 +10,11 @@ import { decryptString, decryptUint8Array } from "@lumo/crypto/index.js";
 import {
   DEFAULT_LUMO_PUB_KEY,
   encryptTurns,
-} from "@lumo/lib/lumo-api-client/core/encryption.js";
-import {
   generateRequestId,
   generateRequestKey,
   RequestEncryptionParams,
-} from "@lumo/lib/lumo-api-client/core/encryptionParams.js";
+  postProcessTitle,
+} from "@lumo/lib/lumo-api-client/index.js";
 import { logger } from "../app/logger.js";
 import { getMetrics } from "../app/metrics.js";
 import {
@@ -74,7 +73,6 @@ import {
   NativeToolCallProcessor,
   type NativeToolCallResult,
 } from "../api/tools/native-tool-call-processor.js";
-import { postProcessTitle } from "@lumo/lib/lumo-api-client/utils.js";
 import {
   bytesToBase64,
   countImages,

@@ -28,3 +28,9 @@ AGENTS.md
 CLAUDE.md
 GEMINI.md
 GROK.md
+
+# Rust build artifacts (crates/)
+target/
+
+# Native addon build output (build:addon)
+build/

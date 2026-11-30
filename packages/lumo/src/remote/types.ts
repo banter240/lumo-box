@@ -4,7 +4,6 @@ import type {
     ConversationId,
     Deleted,
     Encrypted,
-    MessageId,
     NonDeleted,
     SerializedAttachment,
     SerializedConversation,
@@ -12,12 +11,13 @@ import type {
     SerializedSpace,
     Shallow,
     SpaceId,
+    SpaceType,
 } from '../types';
 
 // Type alias for backwards compatibility (assets are now attachments)
 type AssetId = AttachmentId;
 
-// prettier-ignore
+// oxfmt-ignore
 export type MessageFromApi = {
     ID?: unknown;              // Expecting type MessageId
     ConversationID?: unknown;  // Expecting type ConversationId
@@ -29,8 +29,9 @@ export type MessageFromApi = {
     MessageTag?: unknown;      // Expecting type MessageTag
 };
 
-// prettier-ignore
+// oxfmt-ignore
 export type SpaceFromApi = {
+    SpaceType?: unknown;     // Expecting SpaceTypeInt; absent on legacy records
     ID?: any;                // Expecting type SpaceId
     CreateTime?: any;        // Expecting a serialized Date
     UpdateTime?: any;        // Expecting a serialized Date
@@ -42,7 +43,7 @@ export type SpaceFromApi = {
     Assets?: any;            // Expecting type AssetFromApi[] | null
 };
 
-// prettier-ignore
+// oxfmt-ignore
 export type ConversationFromApi = {
     ID?: unknown;               // Expecting type ConversationId
     SpaceID?: unknown;          // Expecting type SpaceId
@@ -55,7 +56,7 @@ export type ConversationFromApi = {
     ConversationTag?: unknown;  // Expecting type ConversationTag
 };
 
-// prettier-ignore
+// oxfmt-ignore
 export type AssetFromApi = {
     ID?: unknown;              // Expecting type MessageId
     SpaceID?: unknown;         // Expecting type ConversationId
@@ -65,7 +66,7 @@ export type AssetFromApi = {
     Encrypted?: unknown;       // Expecting Base64-encoded data | undefined | null
 };
 
-// prettier-ignore
+// oxfmt-ignore
 export type MasterKeyFromApi = {
     ID?: unknown;            // Expecting type string
     IsLatest?: unknown,      // Expecting boolean
@@ -74,10 +75,7 @@ export type MasterKeyFromApi = {
     MasterKey?: unknown;     // Expecting string (PGP armor)
 };
 
-export type UserId = string;
-
-export const ResourceTypes = ['space', 'conversation', 'message', 'attachment', 'asset'] as const;
-export type ResourceType = (typeof ResourceTypes)[number];
+export type ResourceType = 'space' | 'conversation' | 'message' | 'attachment' | 'asset';
 
 export type LocalId = string;
 export type RemoteId = string;
@@ -89,15 +87,17 @@ export type IdMapEntry = { remoteId: RemoteId; localId: LocalId; type: ResourceT
 // It's nothing more than a terminology difference.
 export type SpaceTag = LocalId;
 export type ConversationTag = LocalId;
-export type MessageTag = LocalId;
-export type AssetTag = LocalId;
+type MessageTag = LocalId;
+type AssetTag = LocalId;
 
-export type RemoteSpaceBase = SerializedSpace & {
+type RemoteSpaceBase = Omit<SerializedSpace, 'spaceType'> & {
+    /** Legacy records may not have a public space type */
+    spaceType?: SpaceType;
     remoteId: RemoteId;
 };
-export type RemoteSpace = RemoteSpaceBase & NonDeleted;
+export type RemoteSpace = RemoteSpaceBase & NonDeleted & { wrappedSpaceKey: Base64 };
 export type RemoteDeletedSpace = Omit<RemoteSpaceBase, 'encrypted'> & Deleted;
-export type RemoteConversationBase = SerializedConversation & {
+type RemoteConversationBase = SerializedConversation & {
     remoteId: RemoteId;
     remoteSpaceId: RemoteId;
 };
@@ -108,17 +108,16 @@ export type RemoteMessage = SerializedMessage & {
     remoteConversationId: RemoteId;
     remoteParentId: RemoteId | undefined;
 };
-export type RemoteAssetBase = SerializedAttachment & {
+type RemoteAssetBase = SerializedAttachment & {
     remoteId: RemoteId;
     remoteSpaceId: RemoteId;
 };
 export type RemoteAsset = RemoteAssetBase & NonDeleted;
-export type RemoteShallowAsset = Omit<RemoteAssetBase, 'encrypted'> & NonDeleted & Shallow;
+type RemoteShallowAsset = Omit<RemoteAssetBase, 'encrypted'> & NonDeleted & Shallow;
 export type RemoteFilledAsset = Omit<RemoteAssetBase, 'encrypted'> & NonDeleted & Encrypted;
 export type RemoteDeletedAsset = Omit<RemoteAssetBase, 'encrypted'> & Deleted;
 
 // Aliases for consistent naming with other resources
-export type RemoteAttachment = RemoteAsset;
 export type RemoteShallowAttachment = RemoteShallowAsset;
 export type RemoteFilledAttachment = RemoteFilledAsset;
 export type RemoteDeletedAttachment = RemoteDeletedAsset;
@@ -150,10 +149,20 @@ export type MessageToApi = {
     Status: StatusInt | undefined;
     Encrypted?: Base64;
     MessageTag: MessageTag;
+    GenerationJobs?: { JobID: string; Token: string }[];
 };
+
+/** Public space discriminator used by Slim-API. */
+export enum SpaceTypeInt {
+    Default = 0,
+    Project = 1,
+    CodeSession = 2,
+    Schedule = 3,
+}
 
 export type SpaceToApi = {
     ID: RemoteId;
+    SpaceType: SpaceTypeInt;
     Encrypted?: Base64;
     SpaceKey: Base64;
     SpaceTag: SpaceTag;
@@ -167,18 +176,19 @@ export type ConversationToApi = {
     ConversationTag: ConversationTag;
 };
 
-export type AssetToApi = {
+type AssetToApi = {
     ID: RemoteId;
     SpaceID: RemoteId;
     Encrypted?: Base64;
     AssetTag: AssetTag;
+    AssetType?: number;
 };
 
 export type MasterKeyToApi = {
     MasterKey: Base64;
 };
 
-export type OmitId<T> = Omit<T, 'ID'>;
+type OmitId<T> = Omit<T, 'ID'>;
 export type NewMessageToApi = OmitId<MessageToApi>;
 export type NewConversationToApi = OmitId<ConversationToApi>;
 export type NewSpaceToApi = OmitId<SpaceToApi>;
@@ -198,6 +208,11 @@ export type ListSpacesRemote = {
     deletedSpaces: Record<SpaceId, RemoteDeletedSpace>;
     deletedConversations: Record<ConversationId, RemoteDeletedConversation>;
     deletedAssets: Record<AssetId, RemoteDeletedAsset>;
+    /**
+     * Oldest CreateTime in the raw API page, including spaces skipped during conversion (e.g. unsupported types).
+     * Pagination must use this: a page whose spaces were all skipped is not the end of the list.
+     */
+    oldestCreatedAt?: string;
 };
 export type PullSpacesRemote = ListSpacesRemote & {
     requestFull: boolean;
@@ -218,82 +233,6 @@ export type ListAssetsRemote = {
     assets: RemoteAsset[];
     deletedAssets: RemoteDeletedAsset[];
 };
-
-// Remote worker requests
-export type PostSpaceRequest = {
-    type: 'post_space';
-    space: SerializedSpace;
-};
-export type PostConversationRequest = {
-    type: 'post_conversation';
-    conversation: SerializedConversation;
-};
-export type PostMessageRequest = {
-    type: 'post_message';
-    message: SerializedMessage;
-};
-export type PutConversationRequest = {
-    type: 'put_conversation';
-    conversation: SerializedConversation;
-};
-export type PutMessageRequest = {
-    type: 'put_message';
-    message: SerializedMessage;
-};
-export type ListSpacesRequest = {
-    type: 'list_spaces';
-};
-export type ListSpacesResponse = {
-    type: 'list_spaces';
-    // listSpaces: ListSpaces;
-    needsReload: boolean;
-};
-export type GetConversationRequest = {
-    type: 'get_conversation';
-    conversationId: ConversationId; // local id
-};
-export type GetConversationResponse = {
-    type: 'get_conversation';
-    // getConversation: GetConversation;
-    needsReload: boolean;
-};
-export type DeleteConversationRequest = {
-    type: 'delete_conversation';
-    conversationId: ConversationId; // local id
-};
-export type GetMessageRequest = {
-    type: 'get_message';
-    messageId: MessageId; // local id
-};
-export type InitRequest = {
-    type: 'init';
-    masterKey: Base64;
-    origin: string;
-    uid: string;
-    userId: string | undefined;
-};
-export type InitResponse = {
-    type: 'init';
-};
-// prettier-ignore
-export type WorkerRequest =
-    | PostSpaceRequest
-    | PostConversationRequest
-    | PostMessageRequest
-    | PutConversationRequest
-    | PutMessageRequest
-    | ListSpacesRequest
-    | GetConversationRequest
-    | DeleteConversationRequest
-    | GetMessageRequest
-    | InitRequest
-    ;
-// prettier-ignore
-export type WorkerResponse =
-    | InitResponse
-    | ListSpacesResponse
-    | GetConversationResponse
-    ;
 
 export type UserSettingsFromApi = {
     UserSettingsTag?: string;

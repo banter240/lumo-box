@@ -9,6 +9,8 @@ export interface ConnectorTool {
   description: string;
   input_schema: unknown;
   read_only?: boolean;
+  /** Desktop tool titles (e.g. "Search Files"); used in approval cards. */
+  title?: string;
 }
 
 export interface ConnectorManifest {
@@ -33,6 +35,8 @@ export class ConnectorError extends Error {
       | "outside_roots"
       | "denied"
       | "invalid_input"
+      | "not_ready"
+      | "unreachable"
       | "execution" = "execution",
   ) {
     super(message);
@@ -44,6 +48,8 @@ export interface ApprovalRequest {
   connectorId: string;
   toolName: string;
   input: unknown;
+  /** Conversation the tool call belongs to (0.5.10 approval wire). */
+  conversationId?: string | null;
 }
 
 /** Async gate in front of tools with policy "ask". */

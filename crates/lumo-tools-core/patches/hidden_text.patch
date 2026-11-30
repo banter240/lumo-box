@@ -1,0 +1,8 @@
+--- a/hidden_text.rs
++++ b/hidden_text.rs
+@@ -134,3 +134,5 @@
+     }
+ }
+ 
++
++
