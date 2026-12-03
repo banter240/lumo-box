@@ -292,8 +292,20 @@ export function flattenClientToolItems<T>(items: T[]): T[] {
       continue;
     }
     for (const turn of Array.isArray(flat) ? flat : [flat]) {
-      if (turn.content !== "") {
-        result.push({ role: turn.role, content: turn.content } as T);
+      // Empty CONTENT on a tool_call/tool_result turn must NOT drop the
+      // turn: the model would see a call without its result (or a result
+      // without a call) and repeat the call — observed as tool-call loops
+      // after (no output) results. Empty turns are turned into a single
+      // space so the pairing survives; only a genuinely EMPTY FLATTENED
+      // ITEM (assistant text-only fragment, upstream flattenToolItem
+      // returning "" means "drop") loses nothing on the wire.
+      const content =
+        turn.content === "" &&
+        (turn.role === "tool_call" || turn.role === "tool_result")
+          ? " "
+          : turn.content;
+      if (content !== "") {
+        result.push({ role: turn.role, content } as T);
       }
     }
   }
