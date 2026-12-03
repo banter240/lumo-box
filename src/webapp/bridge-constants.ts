@@ -7,10 +7,12 @@ export const BRIDGE_PREFIX = "lumo-bridge";
 export const BRIDGE_INVOKE_PATH = `/${BRIDGE_PREFIX}/invoke`;
 export const BRIDGE_EVENTS_PATH = `/${BRIDGE_PREFIX}/events`;
 export const BRIDGE_INJECT_PATH = `/${BRIDGE_PREFIX}/inject.js`;
+export const BRIDGE_NAV_PATH = `/${BRIDGE_PREFIX}/nav.js`;
 export const BRIDGE_SETTINGS_PATH = `/${BRIDGE_PREFIX}/settings/`;
 export const BRIDGE_CLIENT_LOG_PATH = `/${BRIDGE_PREFIX}/client-log`;
 /** Route as registered inside the mounted bridge router. */
 export const BRIDGE_INJECT_ROUTE = "/inject.js";
+export const BRIDGE_NAV_ROUTE = "/nav.js";
 export const BRIDGE_SETTINGS_ROUTE = "/settings/";
 export const BRIDGE_CLIENT_LOG_ROUTE = "/client-log";
 

@@ -5,6 +5,7 @@ import {
   effectiveExtras,
 } from "../../lumo-client/model-tier.js";
 import { MODELS } from "../../app/const.js";
+import { contextWindowFor, refreshModelWindows } from "../model-windows.js";
 
 function modelCard(id: string) {
   return {
@@ -12,7 +13,9 @@ function modelCard(id: string) {
     object: "model" as const,
     created: MODELS.CREATED_EPOCH,
     owned_by: "proton",
-    context_window: MODELS.CONTEXT_WINDOW,
+    // Live per-model window when Proton reports one; the constant is only
+    // the calibrated fallback (mock mode, pre-login, endpoint down).
+    context_window: contextWindowFor(id, MODELS.CONTEXT_WINDOW),
     max_tokens: MODELS.MAX_OUTPUT_TOKENS,
   };
 }
@@ -29,7 +32,10 @@ export function createModelsRouter(): Router {
     ),
   );
 
-  router.get("/v1/models", (_req: Request, res: Response) => {
+  router.get("/v1/models", async (_req: Request, res: Response) => {
+    // Opportunistic refresh: one fetch per process/interval, then cached.
+    // Unavailable (mock, pre-login) leaves the fallback constants in place.
+    await refreshModelWindows();
     res.json({
       object: "list",
       data: advertised.map(modelCard),

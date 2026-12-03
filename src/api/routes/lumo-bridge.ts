@@ -24,6 +24,7 @@ import { readJsonFile, writeJsonFileAtomic } from "../../app/json-file.js";
 import { logger } from "../../app/logger.js";
 import { insertAfterHead } from "../../webapp/head-inject.js";
 import { resolveDataPath, resolveProjectPath } from "../../app/paths.js";
+import { NAV_MOUNT_JS } from "../../webapp/nav-shell.js";
 import { ConnectorRegistry } from "../../connectors/registry.js";
 import { SkillCache } from "../../skills/skill-cache.js";
 import type {
@@ -41,6 +42,7 @@ import type { ScheduleDefinition, ScheduleRun } from "../../schedules/types.js";
 export { BRIDGE_PREFIX } from "../../webapp/bridge-constants.js";
 import {
   BRIDGE_INJECT_ROUTE,
+  BRIDGE_NAV_ROUTE,
   BRIDGE_SETTINGS_PATH,
   EVT_APPROVAL_REQUEST,
   EVT_APPROVAL_RESOLVED,
@@ -779,6 +781,21 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
         .type("text/plain")
         .send("webapp injector missing — run npm run build");
     }
+  });
+
+  // The sidebar mount as an EXTERNAL script. It must not ride inside the
+  // proxied page as an inline <script> (nor as script text set from the
+  // injector): the app's retargeted CSP allows only 'self' (+ one upstream
+  // hash) for scripts, so inline mounts are silently blocked and the docked
+  // sidebar degrades to an empty host div — the "empty grey bar". Serving
+  // the SAME NAV_MOUNT_JS string the lumo_box pages embed inline keeps
+  // nav-shell.ts the SSOT; same origin/path family as inject.js means the
+  // identical policy entry that admits the injector admits the mount.
+  router.get(BRIDGE_NAV_ROUTE, (_req, res) => {
+    res
+      .setHeader("Cache-Control", "no-store")
+      .type("application/javascript")
+      .send(NAV_MOUNT_JS);
   });
 
   // Tauri event stream: upstream event names and payload shapes only.
