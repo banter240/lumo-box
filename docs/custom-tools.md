@@ -258,6 +258,45 @@ Native and custom tools work together per `customTools.routing.nativeTools` (see
 
 ---
 
+## Skills (Server-Executed)
+
+Your **Lumo skills** — the skill bundles behind the Lumo website's skills feature — can run on the lumo-box host through the API. A sync service pulls them from your Proton account (decrypting the same bundles the official clients sync), and the OpenAI routes gain two **server-executed** tools:
+
+| Tool         | Description                                                          |
+| ------------ | -------------------------------------------------------------------- |
+| `skill_list` | List your synced skills (id, name, description)                      |
+| `skill_run`  | Execute a skill's script locally (`skill_id`, `script_path`, `args`) |
+
+The model calls them like any client tool — but lumo-box executes them itself and feeds the result straight back to Lumo. The client never sees them, and nothing lands in the message history as text: the calls and results travel the same native wire roles (`tool_call` / `tool_result`) the official client uses. There is **no instruction injection** for skills in either transport mode; in `legacy` mode skills are not offered at all (there is no structured channel for them there).
+
+### Enable
+
+```yaml
+skills:
+  enabled: true
+  # How often the sync service polls Proton for skill changes (seconds).
+  syncIntervalSec: 60
+  # true = agent requests get the skill tools only when the latest user
+  # message plausibly asks for skill/plugin work (same intent gating as
+  # web search); false = offer on every request that carries tools[].
+  intentGated: true
+```
+
+Plain chat (no `tools[]` on the request) never sees skill tools; background traffic (title generation, compaction) sends no tools at all.
+
+### Execution safety
+
+- Skill scripts run through the **bash connector's policy and approval gate** — with `policy: "ask"` the web app dock prompts you per execution, exactly like the webapp's own skill bridge and the desktop app.
+- The plaintext bundle cache is the desktop-parity `skills.rs` contract: size- and path-limited, account-bound, wiped on sign-out.
+- Sync requires a signed-in session with `keyPassword` (conversation-sync-grade credentials); without it the sync service stays inert.
+
+### Upstream provenance
+
+- Decryption/serialization mirrors WebClients `applications/lumo/src/app/features/skills/skillSerialization.ts` (+ `skillRuntime.ts` revision) — see the header of `src/proton/skill-serialization.ts`.
+- Runtime cache + execution mirror ProtonLumo/lumo-desktop `src-tauri/src/skills.rs` — see `src/skills/skill-cache.ts`.
+
+---
+
 ## How Custom Tools Work
 
 1. **Tool definitions are prefixed** with `customTools.prefix` (e.g., `get_weather` becomes `user:get_weather`)

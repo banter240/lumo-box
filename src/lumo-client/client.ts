@@ -49,7 +49,7 @@ import {
   paceOutgoingRequest,
   type PacingPlan,
 } from "./pacer.js";
-import { asksForWeb } from "./web-intent.js";
+import { fromWireToolName } from "../api/tools/agent-skill-alias.js";
 import {
   getInstructionsConfig,
   getServerInstructionsConfig,
@@ -187,6 +187,10 @@ export class LumoClient {
       onReasoning?: (content: string) => void;
       suppressBounce: boolean;
       expectedToolNames?: ReadonlySet<string>;
+      /** Labels for Cloud-native tool activity (web_search & friends),
+       * delivered as self-contained "packets" (newline-delimited) through
+       * the same callback the routes wire into the thinking channel. */
+      onNativeActivity?: (label: string) => void;
     },
   ): Promise<CompletionResult> {
     const reader = stream.getReader();
@@ -195,6 +199,11 @@ export class LumoClient {
     const nativeToolProcessor = new NativeToolCallProcessor(
       opts.suppressBounce,
       opts.expectedToolNames,
+      // Wrap as a standalone packet: leading newline when reasoning text is
+      // mid-stream, trailing newline so subsequent reasoning starts fresh.
+      opts.onNativeActivity
+        ? (label) => opts.onNativeActivity?.(`\n[${label}]\n`)
+        : undefined,
     );
 
     let content = "";
@@ -567,8 +576,14 @@ export class LumoClient {
           onReasoning: params.onReasoning,
           suppressBounce: params.suppressBounce,
           expectedToolNames: new Set(
-            (params.clientTools ?? []).map((t) => t.function.name),
+            (params.clientTools ?? []).map((t) =>
+              fromWireToolName(t.function.name),
+            ),
           ),
+          // Cloud-native tool activity rides the reasoning channel: the
+          // routes wire onReasoning into the thinking/reasoning event stream,
+          // so web_search & co. render live (desktop ThinkingPath parity).
+          onNativeActivity: params.onReasoning,
         });
 
         if (params.target === "message")
@@ -754,11 +769,14 @@ export class LumoClient {
         "Offering image tools on this request",
       );
 
-    // Web tools: always in plain chat; in agent mode (client tools, useNativeTools
-    // false) only when the user asks for something online, never on bounces.
-    const offerWebTools =
-      getEnableWebSearch() &&
-      (useNativeTools || (!isBounce && asksForWeb(turns, instructions)));
+    // Web tools follow the upstream client contract (lumo-api-client
+    // getTools): externalTools ride EVERY request while the config toggle is
+    // on — no intent gating. The old asksForWeb heuristic starved skill-driven
+    // research: a loaded skill instructs the model to search, but the tool
+    // was only advertised when the user's message contained trigger words,
+    // so Lumo reported "web search toggle OFF" mid-research. The config
+    // toggle (enableWebSearch) remains the single budget control.
+    const offerWebTools = getEnableWebSearch();
     if (offerWebTools && !useNativeTools)
       logger.info("Offering web search tools on this agent request");
 

@@ -1,7 +1,10 @@
-import { RequestQueue } from './queue.js';
-import { LumoClient } from '../lumo-client/index.js';
-import type { ConversationStore, FallbackStore } from '../conversations/index.js';
-import type { AuthManager } from '../auth/index.js';
+import { RequestQueue } from "./queue.js";
+import { LumoClient } from "../lumo-client/index.js";
+import type {
+  ConversationStore,
+  FallbackStore,
+} from "../conversations/index.js";
+import type { AuthManager } from "../auth/index.js";
 
 export interface EndpointDependencies {
   queue: RequestQueue;
@@ -11,39 +14,39 @@ export interface EndpointDependencies {
   authManager?: AuthManager;
   vaultPath?: string;
   sessionNotice?: string | null;
+  /** Server-executed skill runtime (sync + cache); undefined = skills off. */
+  skillRuntime?: import("../skills/runtime.js").SkillRuntime;
 }
 
 // Chat Completions API types
 
 // Tool result message (role: 'tool') - sent by client after executing a tool
 export interface ToolResultMessage {
-  role: 'tool';
+  role: "tool";
   tool_call_id: string;
   content: string;
 }
 
 // Assistant message with tool_calls (no content, or null content)
 export interface AssistantMessageWithToolCalls {
-  role: 'assistant';
+  role: "assistant";
   content?: string | null;
   tool_calls: OpenAIToolCall[];
 }
 
 // Standard message with role and content
 export interface StandardChatMessage {
-  role: 'user' | 'assistant' | 'system';
+  role: "user" | "assistant" | "system";
   content: string | unknown;
 }
 
 // Union type for all possible chat messages in requests
 export type OpenAIChatMessage =
-  | StandardChatMessage
-  | AssistantMessageWithToolCalls
-  | ToolResultMessage;
+  StandardChatMessage | AssistantMessageWithToolCalls | ToolResultMessage;
 
 // OpenAI tool definition
 export interface OpenAITool {
-  type: 'function';
+  type: "function";
   function: {
     name: string;
     description?: string;
@@ -54,7 +57,7 @@ export interface OpenAITool {
 // Tool call in response
 export interface OpenAIToolCall {
   id: string;
-  type: 'function';
+  type: "function";
   function: {
     name: string;
     arguments: string;
@@ -69,9 +72,14 @@ export interface OpenAIChatRequest {
   max_tokens?: number;
   max_completion_tokens?: number;
   // Thinking mode: 'none' disables; 'low'/'medium'/'high' enable reasoning.
-  reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'default' | null;
+  reasoning_effort?:
+    "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "default" | null;
   tools?: OpenAITool[];
-  tool_choice?: 'none' | 'auto' | 'required' | { type: 'function'; function: { name: string } };
+  tool_choice?:
+    | "none"
+    | "auto"
+    | "required"
+    | { type: "function"; function: { name: string } };
   user?: string;
   // Custom extension for conversation persistence
   conversation_id?: string;
@@ -79,14 +87,19 @@ export interface OpenAIChatRequest {
   // we inject an instruction and strip fences from the reply.
   response_format?: {
     type?: string;
-    json_schema?: { name?: string; schema?: unknown; strict?: boolean; description?: string };
+    json_schema?: {
+      name?: string;
+      schema?: unknown;
+      strict?: boolean;
+      description?: string;
+    };
     schema?: unknown;
   };
 }
 
 // Extended chat message with optional tool calls (for responses)
 export interface ChatMessageWithTools {
-  role: 'assistant';
+  role: "assistant";
   content: string | null;
   tool_calls?: OpenAIToolCall[];
   // Thinking/reasoning text (when surfaceThinking is enabled).
@@ -95,7 +108,7 @@ export interface ChatMessageWithTools {
 
 export interface OpenAIChatResponse {
   id: string;
-  object: 'chat.completion';
+  object: "chat.completion";
   created: number;
   model: string;
   choices: Array<{
@@ -114,7 +127,7 @@ export interface OpenAIChatResponse {
 export interface StreamingToolCallDelta {
   index: number;
   id?: string;
-  type?: 'function';
+  type?: "function";
   function?: {
     name?: string;
     arguments?: string;
@@ -123,7 +136,7 @@ export interface StreamingToolCallDelta {
 
 // Delta in streaming chunks - can have content OR tool_calls
 export interface StreamingDelta {
-  role?: 'assistant';
+  role?: "assistant";
   content?: string;
   // Thinking/reasoning text (when surfaceThinking is enabled).
   reasoning_content?: string;
@@ -132,7 +145,7 @@ export interface StreamingDelta {
 
 export interface OpenAIStreamChunk {
   id: string;
-  object: 'chat.completion.chunk';
+  object: "chat.completion.chunk";
   created: number;
   model: string;
   choices: Array<{
@@ -149,15 +162,19 @@ export interface OpenAIStreamChunk {
 
 // Responses API types
 export interface FunctionCallOutput {
-  type: 'function_call_output';
+  type: "function_call_output";
   call_id: string;
   output: string;
 }
 
 /** Responses API content parts accepted on input messages (text + image input). */
 export type OpenAIResponseContentPart =
-  | { type: 'input_text' | 'output_text' | 'text'; text: string }
-  | { type: 'input_image'; image_url: string; detail?: 'low' | 'high' | 'auto' };
+  | { type: "input_text" | "output_text" | "text"; text: string }
+  | {
+      type: "input_image";
+      image_url: string;
+      detail?: "low" | "high" | "auto";
+    };
 
 export type OpenAIResponseMessage =
   | { role: string; content: string | OpenAIResponseContentPart[] }
@@ -168,7 +185,7 @@ export interface OpenAIResponseRequest {
   input?: string | Array<OpenAIResponseMessage>;
   instructions?: string;
   // Thinking mode (Responses API places effort under reasoning.effort).
-  reasoning?: { effort?: 'none' | 'low' | 'medium' | 'high' | null };
+  reasoning?: { effort?: "none" | "low" | "medium" | "high" | null };
   stream?: boolean;
   temperature?: number;
   max_output_tokens?: number;
@@ -177,7 +194,11 @@ export interface OpenAIResponseRequest {
   store?: boolean;
   metadata?: Record<string, string>;
   tools?: any[];
-  tool_choice?: 'none' | 'auto' | 'required' | { type: 'function'; function: { name: string } };
+  tool_choice?:
+    | "none"
+    | "auto"
+    | "required"
+    | { type: "function"; function: { name: string } };
   // Continuation from previous response (stateless mode)
   previous_response_id?: string;
   // Conversation identifier (per OpenAI spec: string ID or object)
@@ -187,44 +208,51 @@ export interface OpenAIResponseRequest {
 }
 
 // Output item types for OpenAI Response
-export type OutputItem = MessageOutputItem | FunctionCallOutputItem | ReasoningOutputItem;
+export type OutputItem =
+  MessageOutputItem | FunctionCallOutputItem | ReasoningOutputItem;
 
 export interface MessageOutputItem {
-  type: 'message';
+  type: "message";
   id: string;
-  status: 'completed' | 'in_progress';
-  role: 'assistant';
+  status: "completed" | "in_progress";
+  role: "assistant";
   content: Array<{
-    type: 'output_text';
+    type: "output_text";
     text: string;
     annotations: any[];
   }>;
 }
 
 export interface ReasoningOutputItem {
-  type: 'reasoning';
+  type: "reasoning";
   id: string;
-  status: 'completed' | 'in_progress';
+  status: "completed" | "in_progress";
   content: Array<{
-    type: 'reasoning_text';
+    type: "reasoning_text";
     text: string;
   }>;
 }
 
 export interface FunctionCallOutputItem {
-  type: 'function_call';
+  type: "function_call";
   id: string;
   call_id: string;
-  status: 'completed' | 'in_progress';
+  status: "completed" | "in_progress";
   name: string;
   arguments: string;
 }
 
 export interface OpenAIResponse {
   id: string;
-  object: 'response';
+  object: "response";
   created_at: number;
-  status: 'completed' | 'failed' | 'in_progress' | 'cancelled' | 'incomplete' | 'queued';
+  status:
+    | "completed"
+    | "failed"
+    | "in_progress"
+    | "cancelled"
+    | "incomplete"
+    | "queued";
   completed_at: number | null;
   error: { code: string; message: string } | null;
   incomplete_details: { reason: string } | null;
@@ -266,18 +294,105 @@ export interface OpenAIResponse {
 
 // Streaming event types for Responses API
 export type ResponseStreamEvent =
-  | { type: 'response.created'; response: Partial<OpenAIResponse>; sequence_number: number }
-  | { type: 'response.in_progress'; response: Partial<OpenAIResponse>; sequence_number: number }
-  | { type: 'response.completed'; response: OpenAIResponse; sequence_number: number }
-  | { type: 'response.failed'; response: Partial<OpenAIResponse>; sequence_number: number }
-  | { type: 'response.output_item.added'; item: any; output_index: number; sequence_number: number }
-  | { type: 'response.output_item.done'; item: any; output_index: number; sequence_number: number }
-  | { type: 'response.content_part.added'; item_id: string; output_index: number; content_index: number; part: any; sequence_number: number }
-  | { type: 'response.content_part.done'; item_id: string; output_index: number; content_index: number; part: any; sequence_number: number }
-  | { type: 'response.output_text.delta'; item_id: string; output_index: number; content_index: number; delta: string; sequence_number: number }
-  | { type: 'response.output_text.done'; item_id: string; output_index: number; content_index: number; text: string; sequence_number: number }
-  | { type: 'response.function_call_arguments.delta'; item_id: string; output_index: number; delta: string; sequence_number: number }
-  | { type: 'response.function_call_arguments.done'; item_id: string; output_index: number; arguments: string; name: string; sequence_number: number }
-  | { type: 'response.reasoning_text.delta'; item_id: string; output_index: number; content_index: number; delta: string; sequence_number: number }
-  | { type: 'response.reasoning_text.done'; item_id: string; output_index: number; content_index: number; text: string; sequence_number: number }
-  | { type: 'error'; code: string; message: string; param: string | null; sequence_number: number };
+  | {
+      type: "response.created";
+      response: Partial<OpenAIResponse>;
+      sequence_number: number;
+    }
+  | {
+      type: "response.in_progress";
+      response: Partial<OpenAIResponse>;
+      sequence_number: number;
+    }
+  | {
+      type: "response.completed";
+      response: OpenAIResponse;
+      sequence_number: number;
+    }
+  | {
+      type: "response.failed";
+      response: Partial<OpenAIResponse>;
+      sequence_number: number;
+    }
+  | {
+      type: "response.output_item.added";
+      item: any;
+      output_index: number;
+      sequence_number: number;
+    }
+  | {
+      type: "response.output_item.done";
+      item: any;
+      output_index: number;
+      sequence_number: number;
+    }
+  | {
+      type: "response.content_part.added";
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      part: any;
+      sequence_number: number;
+    }
+  | {
+      type: "response.content_part.done";
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      part: any;
+      sequence_number: number;
+    }
+  | {
+      type: "response.output_text.delta";
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      delta: string;
+      sequence_number: number;
+    }
+  | {
+      type: "response.output_text.done";
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      text: string;
+      sequence_number: number;
+    }
+  | {
+      type: "response.function_call_arguments.delta";
+      item_id: string;
+      output_index: number;
+      delta: string;
+      sequence_number: number;
+    }
+  | {
+      type: "response.function_call_arguments.done";
+      item_id: string;
+      output_index: number;
+      arguments: string;
+      name: string;
+      sequence_number: number;
+    }
+  | {
+      type: "response.reasoning_text.delta";
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      delta: string;
+      sequence_number: number;
+    }
+  | {
+      type: "response.reasoning_text.done";
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      text: string;
+      sequence_number: number;
+    }
+  | {
+      type: "error";
+      code: string;
+      message: string;
+      param: string | null;
+      sequence_number: number;
+    };

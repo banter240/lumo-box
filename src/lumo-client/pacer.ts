@@ -37,13 +37,19 @@ const triangular = () => Math.random() + Math.random() - 1;
 export type PacingPlan =
   { kind: "user"; typingChars: number } | { kind: "machine" } | { kind: "aux" };
 
-/** True when the last turn carries a proxy-fed tool result. Nobody types
- *  those; a length-proportional typing pause there would correlate wait
- *  time perfectly with tool-output size — a machine signature. */
+/** True when the last turn is a machine-fed continuation nobody typed:
+ *  - legacy mode: a user turn with the [Tool Result: prefix.
+ *  - native mode: ToolResult / ToolCall wire turns (the official client
+ *    roles; they never carry typed text). Length-proportional typing
+ *    pauses there would correlate wait time perfectly with tool-output
+ *    size — a machine signature (and minute-long "typing" farces). */
 export function isToolResultTurn(turns: Turn[]): boolean {
   const last = turns[turns.length - 1];
+  if (!last) return false;
+  if (last.role === Role.ToolResult || last.role === Role.ToolCall) {
+    return true;
+  }
   return (
-    !!last &&
     last.role === Role.User &&
     (last.content ?? "").trimStart().startsWith(TOOL_RESULT_PREFIX)
   );

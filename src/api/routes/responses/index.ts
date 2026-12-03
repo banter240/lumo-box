@@ -15,6 +15,7 @@ import {
   isUserishMessage,
   persistInboundTurns,
   tryPrepareTools,
+  augmentWithSkillTools,
 } from "../../request-prep.js";
 
 import type { ConversationId } from "../../../conversations/index.js";
@@ -125,8 +126,17 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
           "invalid_tool_choice",
         );
       }
-      request.tools = prepared.prepared.tools;
-      const { instructions, injectInto } = prepared.prepared;
+      // Server-executed skill tools: appended AFTER the client-tool prep so
+      // they also fire on client-less native requests. The schemas ride the
+      // clientTools wire channel; calls come back in result.clientToolCalls
+      // and are executed + looped inside handleRequest.
+      const augmented = augmentWithSkillTools(
+        prepared.prepared,
+        deps.skillRuntime,
+        request.instructions,
+      );
+      request.tools = augmented.tools;
+      const { instructions, injectInto } = augmented;
 
       persistInboundTurns(deps, conversationId, turns);
 
@@ -141,7 +151,7 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         request.stream ?? false,
         instructions,
         injectInto,
-        prepared.prepared.clientTools,
+        augmented.clientTools,
       );
     } catch (error) {
       respondToRouteError(res, error);

@@ -1,17 +1,20 @@
-import pino from 'pino';
-import type { LogConfig } from './config.js';
-import { resolveDataPath } from './paths.js';
-import { installConsoleShim } from '../shims/console.js';
-import { redactLogArgs } from './log-redact.js';
-import { broadcastEntry, levelNumToName } from './log-broadcast.js';
+import pino from "pino";
+import type { LogConfig } from "./config.js";
+import { resolveDataPath } from "./paths.js";
+import { installConsoleShim } from "../shims/console.js";
+import { redactLogArgs } from "./log-redact.js";
+import { broadcastEntry, levelNumToName } from "./log-broadcast.js";
 
 // Determine transport based on config
-function getTransport(config: LogConfig): pino.TransportSingleOptions | pino.TransportMultiOptions {
-  if (config.target === 'file') {
+function getTransport(
+  config: LogConfig,
+): pino.TransportSingleOptions | pino.TransportMultiOptions {
+  if (config.target === "file") {
     return {
       targets: [
         {
-          target: 'pino/file',
+          target: "pino/file",
+          level: config.level,
           options: {
             destination: resolveDataPath(config.filePath),
             mkdir: true,
@@ -19,14 +22,15 @@ function getTransport(config: LogConfig): pino.TransportSingleOptions | pino.Tra
         },
         // Always show warnings and errors in terminal (stderr), without stacks
         {
-          target: 'pino-pretty',
+          target: "pino-pretty",
           options: {
             colorize: true,
-            ignore: 'pid,hostname,time,stack,err,error',
-            messageFormat: '{if msg}{msg}{end}{if error.message}{if msg}: {end}{error.message}{end}',
+            ignore: "pid,hostname,time,stack,err,error",
+            messageFormat:
+              "{if msg}{msg}{end}{if error.message}{if msg}: {end}{error.message}{end}",
             destination: 2, // stderr
           },
-          level: 'warn',
+          level: "warn",
         },
       ],
     };
@@ -34,11 +38,11 @@ function getTransport(config: LogConfig): pino.TransportSingleOptions | pino.Tra
 
   // Default: stdout with pretty printing
   return {
-    target: 'pino-pretty',
+    target: "pino-pretty",
     options: {
       colorize: true,
-      translateTime: 'HH:MM:ss',
-      ignore: 'pid,hostname',
+      translateTime: "HH:MM:ss",
+      ignore: "pid,hostname",
       singleLine: true,
     },
   };
@@ -55,9 +59,14 @@ export function createLogger(config: LogConfig): pino.Logger {
     serializers: { error: pino.stdSerializers.err },
     hooks: {
       logMethod(inputArgs, method) {
-        const redacted = redactLogArgs(inputArgs as unknown[]) as Parameters<typeof method>;
+        const redacted = redactLogArgs(inputArgs as unknown[]) as Parameters<
+          typeof method
+        >;
         // Feed the live-log ring buffer (already-redacted entries only).
-        broadcastEntry(levelNumToName(Number(this.level)), redacted as unknown[]);
+        broadcastEntry(
+          levelNumToName(Number(this.level)),
+          redacted as unknown[],
+        );
         method.apply(this, redacted);
       },
     },
@@ -78,7 +87,7 @@ export function initLogger(config: LogConfig): void {
 // Get the global logger instance
 export function getLogger(): pino.Logger {
   if (!_logger) {
-    throw new Error('Logger not initialized. Call initLogger() first.');
+    throw new Error("Logger not initialized. Call initLogger() first.");
   }
   return _logger;
 }

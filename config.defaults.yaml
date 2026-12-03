@@ -160,6 +160,22 @@ connectors:
   approvals:
     timeoutSec: 120
 
+# Lumo skills (the Proton skill bundles behind the website's "skills"):
+# pulled from your account by the sync service, decrypted, and exposed to
+# API clients as a server-executed skill_run tool (desktop skills.rs
+# contract — executed through the bash connector's approval gate).
+skills:
+  # Off by default: turning this on pulls your skills from Proton and
+  # lets the model execute their scripts locally (subject to the bash
+  # policy above; "ask" prompts you in the web app dock).
+  enabled: false
+  # How often the sync service polls Proton for skill changes (seconds).
+  syncIntervalSec: 60
+  # true = offer the skill tool on agent requests only when the request
+  # plausibly wants a skill (mirrors the web-search intent gating, keeps
+  # plain coding sessions lean); false = always offer on tool requests.
+  intentGated: true
+
 # Server Configuration
 server:
   # Address to listen on. "127.0.0.1" = this machine only (default).
@@ -252,16 +268,16 @@ server:
     jitterSkew: 1.6
     # Chance that a request waits out a rare "got distracted" pause,
     # drawn uniformly from [longPauseMinMs, longPauseMaxMs]
-    longPauseChance: 0.05
-    longPauseMinMs: 15000
-    longPauseMaxMs: 60000
+    longPauseChance: 0.02
+    longPauseMinMs: 4000
+    longPauseMaxMs: 12000
     readingPause:
       # Wait as if skimming the previous reply before sending the next request
       enabled: true
       # Simulated reading speed (chars per second)
       charsPerSec: 120
       # Cap for the reading wait (ms)
-      maxMs: 8000
+      maxMs: 2500
     circadian:
       # Slow down during quiet hours (local time)
       enabled: true
@@ -270,12 +286,15 @@ server:
       startHour: 23
       endHour: 7
     typingPause:
-      # Wait as if typing the outgoing message before it is sent
+      # Wait as if typing the outgoing message before it is sent. Capped
+      # tight: the message usually arrives typed or pasted already, so the
+      # wait is short fixed noise with jitter — never length-proportional
+      # theater that turns a pasted 2000-char block into a 10s stall.
       enabled: true
       # Simulated typing speed (chars per second)
       charsPerSec: 200
       # Cap for the typing wait (ms)
-      maxMs: 10000
+      maxMs: 2500
     processingPause:
       # Machine-fed turns (bounces, tool-result continuations) get no typing
       # pause — nobody types those. They still pay a short uniform "glance at

@@ -14,7 +14,15 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, rename, rm, stat, realpath } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readFile as readFileFn,
+  rename,
+  rm,
+  stat,
+  realpath,
+} from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
@@ -26,6 +34,8 @@ const MAX_ID_LEN = 128;
 const MAX_PATH_LEN = 1024;
 const MAX_ARGS = 256;
 const MAX_ARG_BYTES = 128 * 1024;
+/** read_skill_file content cap (lumo-box bound; upstream reads via the UI). */
+const MAX_READ_FILE_BYTES = 512 * 1024;
 
 export interface CacheFile {
   path: string;
@@ -342,6 +352,42 @@ export class SkillCache {
     } catch (error) {
       lease.release();
       throw error;
+    }
+  }
+
+  /**
+   * Read one bundled file (read_skill_file path). Same validation and
+   * lease discipline as scriptInput, minus the interpreter check;
+   * content is size-capped so a pathological bundle cannot flood the
+   * model context.
+   */
+  async readFile(
+    account: string,
+    request: { skillId: string; revision: string; path: string },
+  ): Promise<string> {
+    this.authorize(account);
+    const lease = this.bundles.get(request.skillId);
+    if (!lease) throw new Error("Skill bundle is not synced");
+    if (lease.revision !== request.revision) {
+      throw new Error("Skill revision changed; retry execution");
+    }
+    validatePath(request.path);
+    lease.acquire();
+    try {
+      const root = await realpath(lease.path);
+      const file = await realpath(path.join(lease.path, request.path));
+      if (!file.startsWith(root + path.sep)) {
+        throw new Error("Invalid bundled file");
+      }
+      const st = await stat(file);
+      if (!st.isFile()) throw new Error("Invalid bundled file");
+      const data = await readFileFn(file);
+      if (data.byteLength > MAX_READ_FILE_BYTES) {
+        return data.subarray(0, MAX_READ_FILE_BYTES).toString("utf8") + "\n[truncated]";
+      }
+      return data.toString("utf8");
+    } finally {
+      lease.release();
     }
   }
 

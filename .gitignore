@@ -22,7 +22,7 @@ build-info.json
 # Local debug home (BOX_HOME=.local)
 .local/
 
-# AI Workspace (private, via ai-core)
+# AI workspace (private)
 dev
 AGENTS.md
 CLAUDE.md
@@ -34,3 +34,6 @@ target/
 
 # Native addon build output (build:addon)
 build/
+
+# AI workspace (not project source)
+opencode.jsonc

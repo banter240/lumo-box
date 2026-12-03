@@ -7,7 +7,8 @@
 import { describe, it, expect } from "vitest";
 import express from "express";
 import { request as httpRequest } from "http";
-import { writeFileSync } from "fs";
+import { writeFileSync, existsSync } from "fs";
+import { join } from "node:path";
 import {
   createLumoBridgeRouter,
   BRIDGE_PREFIX,
@@ -126,57 +127,82 @@ function sseUntil(
   });
 }
 
-describe("tauri command bridge", () => {
-  it("get_tool_registry serves manifests in upstream readiness vocabulary", async () => {
-    const { server, baseUrl } = await listen(router());
-    try {
-      const res = await invoke(baseUrl, "get_tool_registry");
-      expect(res.status).toBe(200);
-      const manifests = res.body as {
-        id: string;
-        readiness: { state: string; reason?: string };
-        status: { state: string };
-        enabled: boolean;
-        tools: { name: string; read_only?: boolean }[];
-      }[];
-      expect(manifests.map((m) => m.id).sort()).toEqual(["bash", "filesystem"]);
-      const fs = manifests.find((m) => m.id === "filesystem")!;
-      expect(fs.readiness.state).toBe("ready");
-      expect(fs.status.state).toBe("ready");
-      expect(fs.tools.some((t) => t.name === "fs_read" && t.read_only)).toBe(
-        true,
-      );
-      // Disabled connectors stay listed with the desktop's blocked reason.
-      const shell = manifests.find((m) => m.id === "bash")!;
-      expect(shell.readiness.state).toBe("blocked");
-      expect(shell.enabled).toBe(false);
-    } finally {
-      await closeServer(server);
-    }
-  });
+const ADDON = join(
+  process.cwd(),
+  "build",
+  "Release",
+  "lumo-tools-core-napi.node",
+);
+// Mirror of src/connectors/engine.ts loadAddon()'s cwd-relative lookup.
+// The two addon-dependent tests below assert actual connector OUTPUT
+// (manifest readiness/envelope content) and legitimately need the Rust
+// artifact; without it every connector boots blocked-by-design (degraded
+// boot, engine.ts) and those assertions are meaningless. skipIf keeps CI's
+// Node job (no rust build) meaningful instead of red-on-environment, while
+// a full local run (bash scripts/ci-local.sh) still exercises them — same
+// pattern as tests/unit/engine.test.ts's ADDON guard.
+const addonAvailable = existsSync(ADDON);
 
-  it("invoke_tool wraps the result in the native value envelope", async () => {
-    const { server, baseUrl } = await listen(router());
-    try {
-      const fixture = `/tmp/lumo-bridge-envelope-${process.pid}.txt`;
-      writeFileSync(fixture, "envelope");
-      const res = await invoke(baseUrl, "invoke_tool", {
-        connectorId: "filesystem",
-        toolName: "fs_read",
-        input: { path: fixture },
-      });
-      expect(res.status).toBe(200);
-      const envelope = res.body as {
-        value: { content: { encoding: string; content: string } };
-        file_transport: boolean;
-      };
-      expect(envelope.file_transport).toBe(false);
-      expect(envelope.value.content.encoding).toBe("utf-8");
-      expect(envelope.value.content.content).toBe("envelope");
-    } finally {
-      await closeServer(server);
-    }
-  });
+describe("tauri command bridge", () => {
+  it.skipIf(!addonAvailable)(
+    "get_tool_registry serves manifests in upstream readiness vocabulary",
+    async () => {
+      const { server, baseUrl } = await listen(router());
+      try {
+        const res = await invoke(baseUrl, "get_tool_registry");
+        expect(res.status).toBe(200);
+        const manifests = res.body as {
+          id: string;
+          readiness: { state: string; reason?: string };
+          status: { state: string };
+          enabled: boolean;
+          tools: { name: string; read_only?: boolean }[];
+        }[];
+        expect(manifests.map((m) => m.id).sort()).toEqual([
+          "bash",
+          "filesystem",
+        ]);
+        const fs = manifests.find((m) => m.id === "filesystem")!;
+        expect(fs.readiness.state).toBe("ready");
+        expect(fs.status.state).toBe("ready");
+        expect(fs.tools.some((t) => t.name === "fs_read" && t.read_only)).toBe(
+          true,
+        );
+        // Disabled connectors stay listed with the desktop's blocked reason.
+        const shell = manifests.find((m) => m.id === "bash")!;
+        expect(shell.readiness.state).toBe("blocked");
+        expect(shell.enabled).toBe(false);
+      } finally {
+        await closeServer(server);
+      }
+    },
+  );
+
+  it.skipIf(!addonAvailable)(
+    "invoke_tool wraps the result in the native value envelope",
+    async () => {
+      const { server, baseUrl } = await listen(router());
+      try {
+        const fixture = `/tmp/lumo-bridge-envelope-${process.pid}.txt`;
+        writeFileSync(fixture, "envelope");
+        const res = await invoke(baseUrl, "invoke_tool", {
+          connectorId: "filesystem",
+          toolName: "fs_read",
+          input: { path: fixture },
+        });
+        expect(res.status).toBe(200);
+        const envelope = res.body as {
+          value: { content: { encoding: string; content: string } };
+          file_transport: boolean;
+        };
+        expect(envelope.file_transport).toBe(false);
+        expect(envelope.value.content.encoding).toBe("utf-8");
+        expect(envelope.value.content.content).toBe("envelope");
+      } finally {
+        await closeServer(server);
+      }
+    },
+  );
 
   it("routes snake_case args from the vendored schedules bridge", async () => {
     const { server, baseUrl } = await listen(router());
