@@ -1,3 +1,212 @@
+## [1.1.0-dev.1](https://github.com/banter240/lumo-box/compare/v1.0.0...v1.1.0-dev.1) (2026-12-04)
+
+### Features
+
+* feat(api): keyed request queue with pacing-aware concurrency
+* feat(models): advertise live per-model context windows from Proton
+
+  GET /v1/models served one hardcoded CONTEXT_WINDOW (262144) for every
+  tier. Clients size their compaction budgets from the advertised window
+  (OpenCode trusts context_window from its model config), so every client
+  compacted against a phantom — the 'compacted at 150k / 58%' confusion
+  and too-late compaction both trace back to this.
+
+  model-windows.ts fetches GET ai/v1/models through the authenticated
+  fetch adapter (upstream fetchModels parity, provenance header) and caches
+  max_context_length per model id; routes/models.ts serves the live value
+  with the old constant as fallback (mock mode, pre-login, endpoint down).
+  One refresh per process with a 10-minute retry floor; never throws.
+
+  Also matters for tool-repeat loops: OpenCode compacting against the right
+  window loses less history, so post-compaction amnesia loops shrink.
+* feat(native): rust tool core as THE engine — vendor the Proton stack, desktop 0.5.10 connector contract, native tool-call facade, degraded boot without the addon; CI + barrel refactor folded in
+* feat(skills): server-side Lumo skills with native tool exposure
+
+  Sync skills from the Lumo account (skill-sync), expose them natively
+  as skill_list/skill_run, run the server tool loop with activity
+  packets, and alias agent_skill on the wire with human pacing defaults.
+
+  Includes the tool-transport-mode test matrix (legacy vs native
+  invariants), upstream-parity details (web search ungated, web_extract
+  advertised, cloud skill picker declined server-side), and loop
+  hardening: SSOT skill cache, post-login re-bind after a late /auth
+  login, exact-name guidance scoped to the Proton family, empty-id
+  bounce, and skill-loop truncation.
+
+  Ride-alongs from the same epoch: README ToS/enforcement disclaimer
+  plus collapsible config-editor categories, and .gitignore for the
+  ai-core workspace symlink.
+* feat(webapp): serve the Lumo app same-origin on localhost and LAN IPs
+
+  The proxied web app assumed Proton's subdomain deployment: it derived
+  sibling-app URLs by swapping the first hostname label, so on
+  127.0.0.1 it fabricated hosts like lumo.0.0.1 (invalid IPv4,
+  navigation fails) and logged users out on fresh sessions everywhere
+  except the pre-regression lumo.localhost origin.
+
+  Four coordinated pieces:
+
+  - Host gate (webapp.ts): serve only on hosts upstream can handle
+    same-origin (localhost, *.localhost, IPs); others get a clear 400
+    page. Replaces the old lumo.localhost canonical redirect, which
+    broke remote access.
+  - Server-side bundle patch (webapp.hostRewrite, default on): wrap the
+    compiled getAppHref's domain part in a ternary so sibling-app URLs
+    stay on our host; neutralize webpack SRI (empty sriHashes table,
+    strip script integrity attrs) so patched chunks load. Fail-open:
+    anchor drift means unpatched upstream behavior.
+  - URL-prototype clamp (url-clamp.ts, injected before app boot): keep
+    URL-object helpers from fabricating hosts via hostname/host setter
+    assignment. Navigation sinks cannot be wrapped client-side
+    (Location members are [LegacyUnforgeable]).
+  - Cookie sanitizer: strip Domain/Secure and downgrade SameSite=None to
+    Lax — None without Secure is invalid per spec and browsers silently
+    discard it, which was the fresh-login logout loop.
+
+  Also includes the prompt-token estimate recalibration to Proton's real
+  count (0.79; single-datapoint calibration, documented in const.ts) and
+  execution-based tests pinning every patch contract (patched module
+  bodies must parse and evaluate).
+
+### Bug Fixes
+
+* fix(auth): decrypt payloadVersion 3 persisted sessions
+
+  Port of upstream ZeroTricks/lumo-tamer 5ccf322 (their fix, verified
+  against Proton SSOT before adoption):
+
+  - Vendored @proton/crypto aesGcm.ts marks encryptDataWith16ByteIV as
+    DEPRECATED legacy; encryptData (12-byte IV) is the current format.
+  - Proton webclients signInWithAnotherDevice forks carry payloadVersion 3
+    (fork parameters typed ProduceForkParameters payloadVersion, tests
+    pin 3).
+  - Their reproduction: v3 blobs failed AES-GCM tag verification because
+    session-keys.ts always assumed the legacy 16-byte IV and only bound
+    AAD for version 2, so keyPassword was never recovered.
+
+  Fix: version-select IV length (16 for v1/v2, 12 for v3) and AAD
+  ('session' for v2 and v3, none for v1). Type widened to 1 | 2 | 3.
+
+  Tests ported with the fix: v3 happy path, v2/v1 legacy regression,
+  negative case (v3-tagged legacy-format blob must fail). 4 green,
+  suite + tsc clean.
+* fix(call-id): preserve empty tool_call/tool_result turns in legacy flatten
+
+  flattenClientToolItems dropped flattened turns with empty content. For
+  tool_call/tool_result pairs that means call-without-result (or worse:
+  result-without-call) reaching Lumo — the model then repeats the call,
+  observed as tool-call loops after '(no output)' results (subagent shell
+  Exit-127 loops, repeated web_search bursts in long sessions). Empty
+  tool turns now become a single space so the pairing always survives the
+  legacy path. Native mode was already safe (passthrough).
+* fix(deps+docker): clear the tar criticals and zod high; make the musl rust-builder actually build cdylibs
+
+  Dependabot/Audit:
+  - The tar advisory pile (14 open alerts incl. the critical DoS
+    CVE-2026-59873, needs >=7.5.19; hardlink traversal series, needs
+    >=7.5.7) all sat on tar@6.2.1, reached only through
+    indexeddbshim@16 -> websql-configurable@3 -> sqlite3@5 -> node-gyp@8 ->
+    cacache -> tar@^6. tar 6.x is EOL (no fix ever). indexeddbshim@19 wires
+    websql-configurable@4 (better-sqlite3) so the whole tar@6 subtree is
+    gone; everything else already resolved to tar@7.5.22 (patched).
+  - zod <4.6.6: memory exhaustion validating oversized constrained
+    collections (high) - direct dep, floor raised to ^4.6.7.
+  - Result: 0 critical/high on prod deps. Full suite 1045 green, tsc clean.
+
+  Docker rust-builder (first CI run of the rust stage caught it - the
+  stage had never built in CI before this branch):
+  - cargo refused the napi cdylib on x86_64-unknown-linux-musl with
+    "target does not support these crate types". Root cause (per
+* fix(security): audit hardening — host-only settings gate, container hardening, frame/CSP exposure, fs_search pruning, rate-limit identity, revocable UI sessions, pre-auth body gate (F3-F10, M2, S1-S5, K2-K4)
+* fix(tokens): use Proton's real prompt_tokens, estimate only as fallback
+
+  The usage SSE chunk carries Proton's real prompt_tokens (and
+  total_tokens with prompt_tokens_details.cached_tokens) — visible in
+  production logs. Until now client.ts overwrote the real value with the
+  byte-based estimate, discarding the only ground-truth signal Proton
+  sends. Now the real value passes through; the estimate fills the gap
+  only when the chunk carries none. While both exist, a debug log line
+  records real vs estimated with the ratio, giving the calibration a
+  measurement series from real traffic instead of overflow datapoints.
+
+  toOpenAIChatUsage prefers the backend's total_tokens when present and
+  only sums itself for estimated values. Fallback calibration constant
+  (0.79) kept, now marked as fallback-only.
+* fix(webapp): serve nav mount as external script — CSP blocks inline
+
+  The docked sidebar in the proxied Lumo app rendered as an empty grey
+  bar. Root cause: nav-rail.ts injected the mount as an INLINE
+  <script> (textContent = NAV_MOUNT_JS), but the proxied app's CSP
+  (script-src 'self' + one upstream hash, kept and retargeted per audit
+  F6) forbids inline scripts — the mount never executed, so
+
+### Documentation
+
+* docs(config+skills+models): audit sweep — fix wrong facts, remove dead intentGated key, desktop-parity web search default
+
+  Findings from a full docs-vs-code audit (README, docs/, config comments,
+  editor copy) executed before the dev release; fixes verified against source:
+
+  Wrong facts fixed:
+  - Skill tools were documented as skill_list/skill_run; the real family
+    (upstream skillTool.ts contract) is use_skill / read_skill_file /
+    execute_skill_script. README, custom-tools.md, opencode.md, config
+    comment and the skillsConfigSchema doc-comment updated; the catalogue
+    (system-turn injection, names private) is now described accurately.
+  - "Image tools were removed from this fork" — false; they exist behind
+    server.enableImageTools. Sentence replaced with a pointer to images.md.
+  - Token estimation docs claimed "Proton doesn't report input tokens" and
+    a 0.435 calibration. Since the real-prompt_tokens fix the estimate is
+    fallback-only and calibrated 0.79 (~5.06 bytes/token). Fixed in
+    config.defaults.yaml, const.ts, config.ts, token-estimate.ts and the
+    /config editor copy.
+  - KNOWN_NATIVE_TOOLS list in custom-tools.md missed web_extract and the
+    image tools; web_extract also added to the native-tools table.
+  - UPSTREAM.md pin annotation said "release 0.5.10, 2026-11-26" while
+    the pin is 8009991 = 0.5.11 (2026-12-01, verified via GitHub). Fixed,
+    and sync-tools-core.sh now rewrites hash AND version/date annotation
+    from the cloned repo so they can't strand again.
+
+  Dead config key removed: skills.intentGated promised intent-gated skill
+  offering in schema/editor copy/docs, but augmentWithSkillTools never read
+  it. Removed everywhere (schema, defaults, editor copy, tests, docs) —
+  same deliberate call as the earlier web-search intent-gate removal, which
+  starved skill-driven research. Docs now state: skills ride every
+  native-mode request carrying tools[].
+
+  Desktop-parity default: server.enableWebSearch flips to true (API
+  matches the desktop app's default-on search; the toggle stays the single
+  budget control, no intent gating). CLI stays false. README/custom-tools
+  sections rewritten to describe the actual always-offer behavior.
+
+  Stale docs refreshed:
+  - Context window: /v1/models advertises LIVE per-model windows from
+    Proton (262144/26214 fallback); README/models/opencode/openclaw/api
+    updated, hardcoding advice softened.
+  - tool_choice instruction enforcement marked legacy-only (native mode
+    passes the wire field, none drops tools[]).
+  - "How Custom Tools Work" + "Instructions Template" sections marked as
+    the legacy transport's protocol.
+  - development.md project tree: crates/ (rust engine + napi), src/
+    connectors|skills|proton|schedules|webapp, model-windows.ts, session
+    -keys.ts, rclone restored (dir still exists); token-estimate.ts
+    described as fallback. Release examples made generic (v1.0.0 era).
+  - api.md endpoint table: images endpoints, auth sign-in flow, ui-login,
+    webapp-signin mount, restart/shutdown added; sign-in params corrected
+    against the router (POST start, GET status ?id=, /webapp-signin/
+    start|auto|handoff).
+  - Mock scenario lists completed (nativeClientToolCall, skillToolCall,
+    mixedClientSkillCall, imageGeneration).
+  - upstream.md map: crates/lumo-tools-core row added (the authoritative
+    "where does Proton code live" table now covers the Rust sync surface).
+  - Webapp host-gate noted in README's web-app bullet; cloud skill-picker
+    declines documented in custom-tools.md execution safety.
+
+  Verification: tsc clean, 1044 tests green (4 new session-keys tests from
+  the prior commit included). config.defaults.yaml stays schema-identical
+  minus the removed key (validated by the config tests).
+* docs(readme): install-first restructure with reference outsourcing to docs/; api key guidance, security warnings, getting-started & client sandbox
+
 ## [1.0.0](https://github.com/banter240/lumo-box/compare/v0.10.1...v1.0.0) (2026-11-23)
 
 ### ⚠ BREAKING CHANGES
