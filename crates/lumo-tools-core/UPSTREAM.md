@@ -4,7 +4,7 @@ Copyright (C) 2024-2026 Proton AG. Extracted source carries the upstream
 GNU GENERAL PUBLIC LICENSE v3 (see LICENSE); this crate is distributed under
 the same license.
 
-Extracted from ProtonLumo/lumo-desktop, commit b977c17705964b51d31d1ae384b068b105dd9f2d
+Extracted from ProtonLumo/lumo-desktop, commit 8009991dd07446206fbd65e101406c4b9d1a22b7
 (release 0.5.10, 2026-11-26). Reference clone: dev/workspace/filebox/lumo-desktop.
 
 Source map (upstream src-tauri/src/tools/ → crates/lumo-tools-core/src/,

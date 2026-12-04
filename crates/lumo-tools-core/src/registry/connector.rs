@@ -166,6 +166,15 @@ pub trait Connector: Send + Sync {
         ToolRisk::default()
     }
 
+    /// Whether this call only reads, judged from its input by a list the app ships rather than
+    /// by anything the connector's server says. What it sends still reaches the service, but
+    /// only the user's own account there, so it isn't gated on untrusted content (hidden
+    /// characters still are), and it runs without asking unless the user chose a policy for the
+    /// tool.
+    fn reads_only(&self, _tool_name: &str, _input: &Value) -> bool {
+        false
+    }
+
     /// The URL a call requests, for connectors that fetch pages.
     fn request_url(&self, _tool_name: &str, _input: &Value) -> Option<RequestUrl> {
         None
