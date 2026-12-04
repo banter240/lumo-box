@@ -50,9 +50,9 @@ Further highlights (kept short — details in [docs/](docs/)):
 - **Human-like request pacing** spaces outgoing Proton requests so agent tool loops don't hammer the API back-to-back. On by default. See [docs/pacing.md](docs/pacing.md).
 - **Images inbound and outbound**: vision input plus native generate / edit / describe tools. See [docs/images.md](docs/images.md).
 - **Model tiers and thinking mode** (Lumo 2.0 Lite / Max) selectable per request via the OpenAI `model` and `reasoning_effort` fields. See [docs/models.md](docs/models.md).
-- **Proxied Lumo web app** (`webapp.enabled`): the official web app served through this server with single sign-in, plus the `/config` web editor and the `/logs` live log viewer.
+- **Proxied Lumo web app** (`webapp.enabled`): the official web app served same-origin through this server on localhost/LAN-IP hosts (foreign DNS names get a 400 — the host gate keeps cookies and sign-in same-origin safe), with single sign-in, plus the `/config` web editor and the `/logs` live log viewer.
 - **Desktop-parity skills bridge**: skill bundles synced by the web app execute through the shell connector's approval gate, using the same IPC contract as the official desktop app. Upstream provenance: [docs/upstream.md](docs/upstream.md).
-- **Skills on the API** (`skills.enabled`): the same Lumo skills, pulled from your account by a sync service and offered to API clients (OpenCode, Home Assistant, …) as server-executed `skill_list` / `skill_run` tools — native tool-call transport, executed through the bash connector's approval gate. See [docs/custom-tools.md](docs/custom-tools.md#skills-server-executed).
+- **Skills on the API** (`skills.enabled`): the same Lumo skills, pulled from your account by a sync service and offered to API clients (OpenCode, Home Assistant, …) as server-executed `use_skill` / `read_skill_file` / `execute_skill_script` tools — native tool-call transport, executed through the bash connector's approval gate. See [docs/custom-tools.md](docs/custom-tools.md#skills-server-executed).
 - **Optional conversation sync** to https://lumo.proton.me. See [docs/conversations.md](docs/conversations.md).
 - **U2L encryption on every real completion** (mock mode excepted); tokens in an AES-256-GCM vault. See [docs/security.md](docs/security.md).
 
@@ -224,21 +224,11 @@ Field mappings, config example and known limitations: [docs/models.md](docs/mode
 
 ### Context window
 
-The window is **256.0K tokens** — what the Lumo app shows as "context use for this conversation", and what `/v1/models` advertises per entry as `context_window` (262144) and `max_tokens` (26214). When the bar is full, Lumo summarizes older messages itself; lumo-box does not run that summarizer. Use the integer forms as OpenCode `limit.context` / `limit.output` or OpenClaw `contextWindow` / `maxTokens` — see [OpenCode](docs/opencode.md) and [OpenClaw](docs/openclaw.md).
+Each `/v1/models` entry advertises `context_window` and `max_tokens` **live from Proton** (per-model `max_context_length` from Proton's own models endpoint; 262144/26214 as fallback if the fetch fails) — what the Lumo app shows as "context use for this conversation". When the bar is full, Lumo summarizes older messages itself; lumo-box does not run that summarizer. Use the advertised integers as OpenCode `limit.context` / `limit.output` or OpenClaw `contextWindow` / `maxTokens` — see [OpenCode](docs/opencode.md) and [OpenClaw](docs/openclaw.md).
 
 ### Web Search
 
-Native web search (plus weather, stock, cryptocurrency) is off so Lumo does not hit the open web unless you want that (HA-only setups, fewer native/custom mix-ups):
-
-```yaml
-server:
-  enableWebSearch: true
-
-cli:
-  enableWebSearch: true
-```
-
-In plain chat these tools are always offered. On agent requests (the client sends its own tools, e.g. OpenCode), they are only offered when the latest user message asks for something online ("search the web", "latest version of…", news, weather, stock prices, bitcoin). They are never offered on title/compaction requests or bounces, so tool-loop steps don't trigger off-topic searches. Each agent request that offers them logs `Offering web search tools on this agent request`.
+Native web search (plus weather, stock, cryptocurrency) — **on by default for the API** (`server.enableWebSearch: true`), matching the desktop app; set it to `false` to keep Lumo off the open web (HA-only setups, fewer native/custom tool mix-ups). The CLI stays off by default. When enabled, the tools are offered on every request; the toggle is the single budget control (there is no per-message intent gating).
 
 ### Instructions
 
@@ -248,7 +238,7 @@ Customize the system instructions with `server.instructions.template` and `cli.i
 
 ### Custom Tools (Server)
 
-Let Lumo use tools provided by your OpenAI-compatible client (on by default, `server.customTools.enabled`). `tool_choice` (`auto` / `none` / `required` / named function) is honored via extra instructions.
+Let Lumo use tools provided by your OpenAI-compatible client (on by default, `server.customTools.enabled`). Transport default is `customTools.mode: native` — tools ride the request as real function schemas (upstream clientTools support); `legacy` is the JSON-fence fallback. `tool_choice` `auto` / `required` / named is honored via extra instructions in **legacy** mode; `none` drops `tools[]` in both modes.
 
 > **Warning:** Custom tool support is experimental and can fail in various ways.
 
@@ -256,7 +246,7 @@ Setup and troubleshooting: [docs/custom-tools.md](docs/custom-tools.md).
 
 ### Skills (Server-Executed)
 
-Pull your Lumo skills (Proton skill bundles) from your account and expose them to API clients as server-executed `skill_list` / `skill_run` tools (`skills.enabled: true`). The model lists your skills and runs their scripts locally — every execution goes through the bash connector's policy and approval gate ("ask" prompts you in the web app dock). Off by default.
+Pull your Lumo skills (Proton skill bundles) from your account and expose them to API clients as server-executed `use_skill` / `read_skill_file` / `execute_skill_script` tools (`skills.enabled: true`). The model loads a skill's full instructions, reads bundled reference files, and runs their scripts locally — every execution goes through the bash connector's policy and approval gate ("ask" prompts you in the web app dock). Off by default.
 
 Details: [docs/custom-tools.md](docs/custom-tools.md#skills-server-executed).
 

@@ -138,8 +138,8 @@ const metricsConfigSchema = z.object({
   prefix: z.string(),
 });
 
-// Prompt token estimation: Proton doesn't report input tokens; we estimate
-// them so clients like OpenCode can make compaction decisions.
+// Prompt token estimation — fallback for usage chunks without real
+// prompt_tokens (clients like OpenCode use them for compaction).
 const promptTokenEstimationSchema = z.union([
   z.literal("auto"),
   z.literal("off"),
@@ -286,14 +286,10 @@ export type ConnectorsConfig = z.infer<typeof connectorsConfigSchema>;
  * out) — nothing is injected into message history. Execution goes through
  * the desktop-parity SkillCache + bash connector approval gate. */
 export const skillsConfigSchema = z.object({
-  /** Sync skill bundles + offer skill_list/skill_run on the OpenAI routes. */
+  /** Sync skill bundles + offer the skill tool family on the OpenAI routes. */
   enabled: z.boolean(),
   /** Skill sync poll interval in seconds. */
   syncIntervalSec: z.number().int().positive(),
-  /** On agent requests, offer skill tools only when the latest user message
-   * plausibly asks for skill/plugin work (same intent gate as web search).
-   * false = offer whenever the client sends tools[]. */
-  intentGated: z.boolean(),
 });
 export type SkillsConfig = z.infer<typeof skillsConfigSchema>;
 

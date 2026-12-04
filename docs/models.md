@@ -5,6 +5,8 @@ lumo-box maps standard OpenAI request fields to Lumo 2.0's model tier and answer
 - `model`: `lumo` (Proton auto-routes), `lumo-lite`, `lumo-max`, or `apertus-15`. `apertus` and `apertus-1.5` map to `apertus-15`. These are advertised on `/v1/models`; an unknown model returns HTTP 400.
 - `reasoning_effort`: accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `default`. `high`/`xhigh` turn thinking on, `none`/`minimal` turn it off (aliases exist for client compatibility, e.g. OpenCode's per-model toggle), `default` uses the configured default. In the Responses API, use `reasoning.effort` instead.
 
+**Context windows are live:** each `/v1/models` entry advertises `context_window` and `max_tokens` from Proton's own per-model `max_context_length` (262144/26214 as fallback if the fetch fails) — see [README: Context window](../README.md#context-window).
+
 Defaults and surfacing are configurable:
 
 ```yaml

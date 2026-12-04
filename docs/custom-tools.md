@@ -129,7 +129,7 @@ The module toggle renders in the config editor with the other prompt fields (sor
 
 ### Instructions Template
 
-The instructions sent to Lumo are assembled from a template:
+The instructions sent to Lumo are assembled from a template (**legacy transport only** — in native mode no protocol template runs; see [Transport modes](#transport-modes)):
 
 ```yaml
 server:
@@ -196,7 +196,7 @@ server:
 
 The default pattern rewrites standalone prose mentions of "tool(s)" to "custom tool(s)" so Lumo separates client tools from its native ones. Identifiers (`ha_call_read_tool`, `tools.browser.back`, `tool_name`) and qualified phrases (native/custom/internal/external tool) are left untouched.
 
-`tool_choice` (`auto` / `none` / `required` / named function) is honored via the instructions above. `none` drops `tools[]` from the request.
+In the default `native` mode none of this instruction machinery runs — the `instructions` section above is the **legacy** transport's protocol. In native mode `tool_choice` is limited to `none` (drops `tools[]` from the request); `auto` / `required` / named are passed as the OpenAI wire field, with no forced enforcement. In legacy mode, `tool_choice` (`auto` / `none` / `required` / named function) is honored via the instructions above; `none` drops `tools[]` from the request.
 
 ## Troubleshooting
 
@@ -241,17 +241,18 @@ Lumo has built-in tools executed server-side by Proton:
 | ---------------- | ------------------------------------------- |
 | `proton_info`    | Proton product information (always enabled) |
 | `web_search`     | Web search via Proton's backend             |
+| `web_extract`    | Read a web page found by search             |
 | `weather`        | Weather data                                |
 | `stock`          | Stock prices                                |
 | `cryptocurrency` | Cryptocurrency prices                       |
 
-Image tools were removed from this fork (the upstream image infrastructure no longer exists).
+Image tools (`generate_image`, `describe_image`, `edit_image`) exist and are controlled by `server.enableImageTools` (off by default) — see [docs/images.md](images.md).
 
-Web search stays off until you turn it on:
+Web search ships ON for the API (`server.enableWebSearch: true`) and stays OFF for the CLI — turn it off if Lumo should not hit the open web:
 
 ```yaml
 server:
-  enableWebSearch: true
+  enableWebSearch: false
 ```
 
 Native and custom tools work together per `customTools.routing.nativeTools` (see above).
@@ -260,14 +261,15 @@ Native and custom tools work together per `customTools.routing.nativeTools` (see
 
 ## Skills (Server-Executed)
 
-Your **Lumo skills** — the skill bundles behind the Lumo website's skills feature — can run on the lumo-box host through the API. A sync service pulls them from your Proton account (decrypting the same bundles the official clients sync), and the OpenAI routes gain two **server-executed** tools:
+Your **Lumo skills** — the skill bundles behind the Lumo website's skills feature — can run on the lumo-box host through the API. A sync service pulls them from your Proton account (decrypting the same bundles the official clients sync), and the OpenAI routes gain three **server-executed** tools (upstream `skillTool.ts` contract):
 
-| Tool         | Description                                                          |
-| ------------ | -------------------------------------------------------------------- |
-| `skill_list` | List your synced skills (id, name, description)                      |
-| `skill_run`  | Execute a skill's script locally (`skill_id`, `script_path`, `args`) |
+| Tool                   | Description                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------------- |
+| `use_skill`            | Load a skill's full instructions (`name` — as listed in the catalogue)                  |
+| `read_skill_file`      | Read a bundled reference file (`skill`, `path`)                                         |
+| `execute_skill_script` | Execute a bundled skill script (`skill`, `path`, `args[]` — through the bash connector) |
 
-The model calls them like any client tool — but lumo-box executes them itself and feeds the result straight back to Lumo. The client never sees them, and nothing lands in the message history as text: the calls and results travel the same native wire roles (`tool_call` / `tool_result`) the official client uses. There is **no instruction injection** for skills in either transport mode; in `legacy` mode skills are not offered at all (there is no structured channel for them there).
+The model calls them like any client tool — but lumo-box executes them itself and feeds the result straight back to Lumo. The client never sees them, and nothing lands in the message history as text: the calls and results travel the same native wire roles (`tool_call` / `tool_result`) the official client uses. Skill names stay private — the schemas never list them; the model learns them from the skill catalogue injected into the encrypted system turn. In `legacy` mode skills are not offered at all (there is no structured channel for them there).
 
 ### Enable
 
@@ -276,19 +278,16 @@ skills:
   enabled: true
   # How often the sync service polls Proton for skill changes (seconds).
   syncIntervalSec: 60
-  # true = agent requests get the skill tools only when the latest user
-  # message plausibly asks for skill/plugin work (same intent gating as
-  # web search); false = offer on every request that carries tools[].
-  intentGated: true
 ```
 
-Plain chat (no `tools[]` on the request) never sees skill tools; background traffic (title generation, compaction) sends no tools at all.
+Skill tools ride every native-mode request that carries `tools[]` — plain chat (no client tools) never sees them, background traffic (title generation, compaction) sends no tools at all.
 
 ### Execution safety
 
 - Skill scripts run through the **bash connector's policy and approval gate** — with `policy: "ask"` the web app dock prompts you per execution, exactly like the webapp's own skill bridge and the desktop app.
 - The plaintext bundle cache is the desktop-parity `skills.rs` contract: size- and path-limited, account-bound, wiped on sign-out.
 - Sync requires a signed-in session with `keyPassword` (conversation-sync-grade credentials); without it the sync service stays inert.
+- Cloud **skill-picker calls are declined server-side**: when Lumo tries the website's skill_* picker channel instead of the `use_skill` family, lumo-box answers with a structured error bouncing it back to the proper tools (the picker assumes Proton's cloud skill runtime, which a self-hosted box does not run).
 
 ### Upstream provenance
 
@@ -297,7 +296,9 @@ Plain chat (no `tools[]` on the request) never sees skill tools; background traf
 
 ---
 
-## How Custom Tools Work
+## How Custom Tools Work (legacy transport)
+
+> **Legacy transport only.** The default `native` mode needs none of this — the tools ride the wire as function schemas and the answers come back as structured `tool_calls`. This section documents the `legacy` JSON-fence protocol (rollback / offline debugging).
 
 1. **Tool definitions are prefixed** with `customTools.prefix` (e.g., `get_weather` becomes `user:get_weather`)
 2. **Instructions are assembled** from `instructions.template` with tool definitions as JSON, plus any enabled module prompts appended
@@ -347,7 +348,7 @@ Sometimes Lumo routes a custom tool through its native SSE pipeline instead of o
 
 ### What Happens
 
-1. lumo-box detects the misrouted call (tool name not in `KNOWN_NATIVE_TOOLS`: `proton_info`, `web_search`, `weather`, `stock`, `cryptocurrency`)
+1. lumo-box detects the misrouted call (tool name not in `KNOWN_NATIVE_TOOLS`: `proton_info`, `web_search`, `web_extract`, `weather`, `stock`, `cryptocurrency`, plus the image tools when `enableImageTools` is on)
 2. Suppresses Lumo's error response ("I don't have access to that tool...")
 3. Bounces the call back with `instructions.forToolBounce`
 4. Lumo re-outputs the tool call as JSON text

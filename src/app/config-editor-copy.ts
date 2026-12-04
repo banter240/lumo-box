@@ -639,11 +639,6 @@ const COPY: Record<string, FieldCopy> = {
     label: "Sync interval (seconds)",
     hint: "How often the sync service polls Proton for skill changes.",
   },
-  "skills.intentGated": {
-    label: "Intent-gated skills",
-    hint: "Offer skill tools on agent requests only when the latest message plausibly wants skill work.",
-    more: "true mirrors the web-search intent gating and keeps plain coding sessions lean; false offers the tools whenever the client sends tools[].",
-  },
   "webapp.schedules.enabled": {
     label: "Scheduled tasks",
     hint: "Run schedules server-side via this server's Lumo session, even when the app is closed.",
@@ -970,8 +965,8 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.promptTokenEstimation": {
     label: "Token estimation (Beta)",
-    hint: "Estimates input tokens for OpenCode compaction. Proton does not report them. Experimental — may be inaccurate.",
-    more: `auto is ${TOKEN_ESTIMATE.NAIVE_BYTES_PER_TOKEN} bytes/token scaled by ${TOKEN_ESTIMATE.AUTO_CALIBRATION} (the calibrated Lumo baseline; 1.0 here equals the previously recommended 0.3 on the old scale). Factor 1.0 is that value. off: prompt_tokens=0. A number is a raw chars-per-token divisor without ${TOKEN_ESTIMATE.AUTO_CALIBRATION}.`,
+    hint: "Falls back to an estimate for OpenCode compaction when a usage chunk carries no real prompt_tokens. Proton usually reports them now.",
+    more: `auto is ${TOKEN_ESTIMATE.NAIVE_BYTES_PER_TOKEN} bytes/token scaled by ${TOKEN_ESTIMATE.AUTO_CALIBRATION} (the calibrated Lumo baseline; 1.0 here equals the previously recommended 0.3 on the old scale). Factor 1.0 is that value. off: prompt_tokens=0 when no real value exists. A number is a raw chars-per-token divisor without ${TOKEN_ESTIMATE.AUTO_CALIBRATION}.`,
     choices: ["auto", "off"],
   },
   "server.promptTokenEstimationFactor": {
@@ -1276,10 +1271,6 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     showValues: [true],
   },
   "skills.syncIntervalSec": {
-    parent: "skills.enabled",
-    showValues: [true],
-  },
-  "skills.intentGated": {
     parent: "skills.enabled",
     showValues: [true],
   },
