@@ -18,6 +18,19 @@ describe("sanitizeCookie", () => {
       "p=a; Path=/; SameSite=Lax",
     );
   });
+
+  it("downgrades SameSite=None to Lax (None requires Secure, which we strip)", () => {
+    // None without Secure is invalid per spec: the browser discards the
+    // cookie, the next API call carries no AUTH cookie -> 401 -> logout
+    // event -> session-expired redirect.
+    expect(
+      sanitizeCookie(
+        "AUTH-x=y; expires=Sat, 04 Dec 2027 15:31:37 GMT; Max-Age=31536000; path=/api/; httponly; samesite=none",
+      ),
+    ).toBe(
+      "AUTH-x=y; expires=Sat, 04 Dec 2027 15:31:37 GMT; Max-Age=31536000; path=/api/; httponly; SameSite=Lax",
+    );
+  });
 });
 
 describe("accountUrlForUpstream", () => {

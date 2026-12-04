@@ -241,6 +241,14 @@ const webappConfigSchema = z.object({
   // Host-only in practice: changing it would tunnel the browser's Proton
   // session to a third party. Listed in HOST_ONLY_PATHS.
   upstream: z.string().url(),
+  // Patch served JS so getAppHref builds same-origin URLs instead of
+  // fabricated subdomain hosts (lumo.0.0.1 etc.), plus the paired SRI
+  // neutralization so patched chunks load. Kill switch for the rare case
+  // an upstream bundle update drifts from the pinned patch shapes
+  // (fail-open: no shape match = no patch, behavior = upstream).
+  // Defaults to true in config.defaults.yaml; optional here only so
+  // pre-existing config.yaml files keep parsing.
+  hostRewrite: z.boolean().optional(),
   schedules: z.object({
     enabled: z.boolean(),
     maxConcurrency: z.number().int().positive(),

@@ -374,7 +374,7 @@ const COPY: Record<string, FieldCopy> = {
   "server.customTools.mode": {
     label: "Tool transport",
     hint: "legacy = tool JSON in a prompt code block (proven). native = real function calling via the request tools array.",
-    more: "Legacy teaches the model the JSON-block protocol by injecting instructions and parses calls back out of the reply — battle-tested, works everywhere. Native sends the client tools as structured function tools on the chat request (upstream clientTools support) and receives structured tool_calls back: no protocol prompt, no heuristics. Requires the Lumo backend to accept client function tools; flip back to legacy if Proton changes the wire format.",
+    more: "Legacy teaches the model the JSON-block protocol by injecting instructions and parses calls back out of the reply — works everywhere. Native sends the client tools as structured function tools on the chat request (upstream clientTools support) and receives structured tool_calls back: no protocol prompt, no heuristics. Requires the Lumo backend to accept client function tools; flip back to legacy if Proton changes the wire format.",
     choices: ["native", "legacy"],
   },
   "server.customTools.native.instructions.modules": {
@@ -578,6 +578,11 @@ const COPY: Record<string, FieldCopy> = {
     label: "Web app upstream",
     hint: "Where web app traffic is proxied to. Change only in config.yaml on the host.",
     more: "Host-only on purpose: raising this to a third-party URL would tunnel the browser's Proton login through that third party.",
+  },
+  "webapp.hostRewrite": {
+    label: "Host rewrite",
+    hint: "Patch the served web app so its links stay on your host instead of fabricated Proton subdomains.",
+    more: "The Lumo web app derives sibling-app URLs by swapping the first hostname label — correct on proton.me, broken on localhost or LAN IPs (it builds hosts like lumo.0.0.1 that cannot exist). On: the proxy patches the served JavaScript so every link stays same-origin, and neutralizes the bundle's integrity hashes so the patched code loads. Off: serve upstream code untouched — only useful to isolate a suspected patch problem after a Proton bundle update.",
   },
   "connectors.filesystem.enabled": {
     label: "Filesystem connector",
