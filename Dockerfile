@@ -58,7 +58,14 @@ RUN set -eu; \
 FROM rust:1-alpine AS rust-builder
 
 WORKDIR /build
-RUN apk add --no-cache musl-dev
+# musl-dev alone is NOT enough for a cdylib: linking a shared object needs a
+# working cc driver. And rustup toolchains default the musl target to
+# +crt-static, which makes rustc refuse cdylib outright ("target ... does not
+# support these crate types" — the CI failure). Dynamic CRT is what alpine
+# ships anyway, so -crt-static both unblocks the build and matches the
+# runtime. Same flag cargo-c / vite+ musl CI use.
+RUN apk add --no-cache musl-dev gcc
+ENV RUSTFLAGS="-C target-feature=-crt-static"
 
 COPY crates/lumo-tools-core ./crates/lumo-tools-core
 COPY crates/lumo-tools-core-napi ./crates/lumo-tools-core-napi
