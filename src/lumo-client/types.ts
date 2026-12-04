@@ -124,14 +124,20 @@ export type { LumoModelTier };
 
 /**
  * Usage/limit info from the chat/completions `usage` SSE chunk.
- * Proton reports completion tokens + limit metadata, but NOT prompt or
- * reasoning token counts. We estimate prompt_tokens from the request
- * body size so clients (OpenCode) can make compaction decisions.
+ * Proton reports completion tokens + limit metadata + the real prompt
+ * token count (with prompt_tokens_details carrying cached_tokens). It is
+ * cached_tokens). It is used as-is; only when a chunk carries no
+ * prompt_tokens does the byte-based estimate from the request body fill
+ * the gap (clients like OpenCode make compaction decisions off it).
  */
 export interface LumoUsage {
   completion_tokens?: number;
-  /** Estimated input token count (not reported by Proton). */
+  /** Real prompt size when the usage chunk carries one; else the estimate. */
   prompt_tokens?: number;
+  /** Sum as reported by the backend when present. */
+  total_tokens?: number;
+  /** Cached input tokens reported alongside prompt_tokens when present. */
+  prompt_tokens_details?: { cached_tokens?: number } | null;
   /** Which tier bucket the request was billed against ('lite' | 'max'). */
   applied_limit_category?: string;
   /** Remaining per-bucket limits (lite/max/images), or null on unlimited plans. */

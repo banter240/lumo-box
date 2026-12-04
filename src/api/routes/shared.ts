@@ -72,17 +72,23 @@ export interface RequestContext {
   commandContext: CommandContext;
   requestTitle: boolean;
 }
-/** Proton reports completion_tokens; prompt_tokens is estimated from request body. */
+/** OpenAI-style usage passthrough; prompt_tokens is the estimate fallback
+ * when Proton's usage chunk carried none. */
 export function toOpenAIChatUsage(
   usage?: LumoUsage,
 ): OpenAIChatResponse["usage"] | undefined {
   if (usage?.completion_tokens == null) return undefined;
 
   const promptTokens = usage.prompt_tokens ?? 0;
+  // Prefer Proton's own total when present: with a real prompt_tokens it is
+  // authoritative; the sum is only a fallback for estimated values.
   return {
     prompt_tokens: promptTokens,
     completion_tokens: usage.completion_tokens,
-    total_tokens: promptTokens + usage.completion_tokens,
+    total_tokens:
+      typeof usage.total_tokens === "number" && promptTokens > 0
+        ? usage.total_tokens
+        : promptTokens + usage.completion_tokens,
   };
 }
 

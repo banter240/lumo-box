@@ -125,7 +125,32 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     expect(res.message.content).toContain("done");
   });
 
-  it("captures usage (tier category + serving model)", async () => {
+  it("keeps Proton's real prompt_tokens; estimate only fills the gap", async () => {
+    let sentBody: unknown;
+    const { client } = makeClient((opts) => {
+      sentBody = opts.data;
+      return [
+        cc({ content: "x" }),
+        {
+          object: "CompletionChunk",
+          model: "lumo-max",
+          choices: [],
+          usage: {
+            completion_tokens: 2,
+            prompt_tokens: 12345,
+            total_tokens: 12347,
+          },
+        },
+      ];
+    });
+    const res = await client.chatWithHistory([
+      { role: Role.User, content: "hi" },
+    ]);
+    expect(res.usage?.prompt_tokens).toBe(12345);
+    expect(res.usage?.total_tokens).toBe(12347);
+  });
+
+  it("falls back to the byte estimate when the chunk carries no prompt_tokens", async () => {
     let sentBody: unknown;
     const { client } = makeClient((opts) => {
       sentBody = opts.data;

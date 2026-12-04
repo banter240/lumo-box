@@ -4,7 +4,7 @@
  * Tests ID generators, accumulating tool processor, and persistence helpers.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi } from "vitest";
 import {
   generateResponseId,
   generateItemId,
@@ -13,21 +13,21 @@ import {
   persistAssistantTurn,
   toOpenAIChatUsage,
   resolveInjectInto,
-} from '../../src/api/routes/shared.js';
+} from "../../src/api/routes/shared.js";
 import {
   generateCallId,
   extractToolNameFromCallId,
   isSyntheticCallId,
   flattenClientToolItems,
   flattenAndTrackClientTools,
-} from '../../src/api/tools/call-id.js';
-import { createAccumulatingToolProcessor } from '../../src/api/tools/streaming-processor.js';
-import type { EndpointDependencies } from '../../src/api/types.js';
+} from "../../src/api/tools/call-id.js";
+import { createAccumulatingToolProcessor } from "../../src/api/tools/streaming-processor.js";
+import type { EndpointDependencies } from "../../src/api/types.js";
 
 // Mode-under-test override for the flatten tests: undefined = config default (native).
 let mockToolMode: string | undefined;
-vi.mock('../../src/app/config.js', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('../../src/app/config.js')>();
+vi.mock("../../src/app/config.js", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("../../src/app/config.js")>();
   return {
     ...orig,
     getCustomToolsConfig: () => ({
@@ -37,169 +37,206 @@ vi.mock('../../src/app/config.js', async (importOriginal) => {
   };
 });
 
-describe('ID generators', () => {
-  it('generateResponseId returns resp-{uuid} format', () => {
+describe("ID generators", () => {
+  it("generateResponseId returns resp-{uuid} format", () => {
     const id = generateResponseId();
     expect(id).toMatch(/^resp-[0-9a-f-]{36}$/);
   });
 
-  it('generateItemId returns item-{uuid} format', () => {
+  it("generateItemId returns item-{uuid} format", () => {
     const id = generateItemId();
     expect(id).toMatch(/^item-[0-9a-f-]{36}$/);
   });
 
-  it('generateFunctionCallId returns fc-{uuid} format', () => {
+  it("generateFunctionCallId returns fc-{uuid} format", () => {
     const id = generateFunctionCallId();
     expect(id).toMatch(/^fc-[0-9a-f-]{36}$/);
   });
 
-  it('generateCallId returns toolname__{24-char-hex} format', () => {
-    const id = generateCallId('my_tool');
+  it("generateCallId returns toolname__{24-char-hex} format", () => {
+    const id = generateCallId("my_tool");
     expect(id).toMatch(/^my_tool__[0-9a-f]{24}$/);
   });
 
-  it('generateCallId marks text-extracted ids as synthetic', () => {
-    const id = generateCallId('read', true);
+  it("generateCallId marks text-extracted ids as synthetic", () => {
+    const id = generateCallId("read", true);
     expect(id).toMatch(/^read__synth__[0-9a-f]{24}$/);
   });
 
-  it('extractToolNameFromCallId extracts tool name from call_id', () => {
-    expect(extractToolNameFromCallId('my_tool__abc123def456789012345678')).toBe('my_tool');
-    expect(extractToolNameFromCallId('search__0123456789abcdef01234567')).toBe('search');
-    expect(extractToolNameFromCallId('read__synth__0123456789abcdef01234567')).toBe('read');
-    expect(extractToolNameFromCallId('invalid_format')).toBeUndefined();
-    expect(extractToolNameFromCallId('call_abc123')).toBeUndefined();
+  it("extractToolNameFromCallId extracts tool name from call_id", () => {
+    expect(extractToolNameFromCallId("my_tool__abc123def456789012345678")).toBe(
+      "my_tool",
+    );
+    expect(extractToolNameFromCallId("search__0123456789abcdef01234567")).toBe(
+      "search",
+    );
+    expect(
+      extractToolNameFromCallId("read__synth__0123456789abcdef01234567"),
+    ).toBe("read");
+    expect(extractToolNameFromCallId("invalid_format")).toBeUndefined();
+    expect(extractToolNameFromCallId("call_abc123")).toBeUndefined();
   });
 
-  it('isSyntheticCallId only matches minted text-extracted ids', () => {
-    expect(isSyntheticCallId(generateCallId('read', true))).toBe(true);
-    expect(isSyntheticCallId(generateCallId('read'))).toBe(false);
-    expect(isSyntheticCallId('call_abc123')).toBe(false);
+  it("isSyntheticCallId only matches minted text-extracted ids", () => {
+    expect(isSyntheticCallId(generateCallId("read", true))).toBe(true);
+    expect(isSyntheticCallId(generateCallId("read"))).toBe(false);
+    expect(isSyntheticCallId("call_abc123")).toBe(false);
   });
 
-  it('flattenClientToolItems (legacy path) flattens function_call_output into user text turns', () => {
-    mockToolMode = 'legacy';
-    const callId = generateCallId('read', true);
+  it("flattenClientToolItems (legacy path) flattens function_call_output into user text turns", () => {
+    mockToolMode = "legacy";
+    const callId = generateCallId("read", true);
     const sanitized = flattenClientToolItems([
-      { role: 'user', content: 'read the file' },
-      { type: 'function_call', call_id: callId, name: 'read', arguments: '{"path":"a"}' },
-      { type: 'function_call_output', call_id: callId, output: 'file contents' },
+      { role: "user", content: "read the file" },
+      {
+        type: "function_call",
+        call_id: callId,
+        name: "read",
+        arguments: '{"path":"a"}',
+      },
+      {
+        type: "function_call_output",
+        call_id: callId,
+        output: "file contents",
+      },
     ]);
 
     expect(sanitized).toEqual([
-      { role: 'user', content: 'read the file' },
-      { role: 'assistant', content: '```json\n{"name":"user:read","arguments":{"path":"a"}}\n```' },
-      { role: 'user', content: '[Tool Result: read]\nfile contents' },
+      { role: "user", content: "read the file" },
+      {
+        role: "assistant",
+        content: '```json\n{"name":"user:read","arguments":{"path":"a"}}\n```',
+      },
+      { role: "user", content: "[Tool Result: read]\nfile contents" },
     ]);
   });
 
-  it('flattenClientToolItems (legacy path) flattens chat-completions role:tool', () => {
-    mockToolMode = 'legacy';
-    const callId = generateCallId('search', true);
+  it("flattenClientToolItems (legacy path) flattens chat-completions role:tool", () => {
+    mockToolMode = "legacy";
+    const callId = generateCallId("search", true);
     const sanitized = flattenClientToolItems([
-      { role: 'tool', tool_call_id: callId, content: 'hits' },
+      { role: "tool", tool_call_id: callId, content: "hits" },
     ]);
     expect(sanitized).toEqual([
-      { role: 'user', content: '[Tool Result: search]\nhits' },
+      { role: "user", content: "[Tool Result: search]\nhits" },
     ]);
   });
 
-  it('flattenAndTrackClientTools passes items through untouched in native mode', () => {
+  it("flattenAndTrackClientTools passes items through untouched in native mode", () => {
     mockToolMode = undefined;
     const items = [
-      { type: 'function_call_output', call_id: 'call_abc123', name: 'read', output: 'ok' },
-      { role: 'tool', tool_call_id: 'call_def456', content: 'hits' },
+      {
+        type: "function_call_output",
+        call_id: "call_abc123",
+        name: "read",
+        output: "ok",
+      },
+      { role: "tool", tool_call_id: "call_def456", content: "hits" },
     ];
     expect(flattenAndTrackClientTools(items)).toEqual(items);
   });
 
-  it('nativeToolCallContent uses the upstream id-parity frame form', async () => {
+  it("nativeToolCallContent uses the upstream id-parity frame form", async () => {
     // Parity pin: upstream lumo-api-client core/client.ts appendClientToolResults
     // builds the canonical tool_call frame as {"id","name","arguments"}. Our
     // facade must match that shape exactly - id present for real (client-issued)
     // call ids, omitted for synthetic (lumo-box-minted) ones - so Proton's
     // encoder (which only reads `arguments`) and the model both replay history
     // faithfully.
-    const { nativeToolCallContent, nativeToolResultContent } = await import(
-      '../../src/api/tools/call-id.js'
-    );
+    const { nativeToolCallContent, nativeToolResultContent } =
+      await import("../../src/api/tools/call-id.js");
 
     // Real id: frame must carry id, name, arguments.
-    expect(nativeToolCallContent('search', '{"q":"x"}', 'call_real123')).toBe(
+    expect(nativeToolCallContent("search", '{"q":"x"}', "call_real123")).toBe(
       '{"id":"call_real123","name":"search","arguments":{"q":"x"}}',
     );
 
     // Synthetic id: omitted consistently, never echoed to Lumo.
     expect(
-      nativeToolCallContent('read', '{"path":"a"}', 'read__synth__0123456789abcdef01234567'),
+      nativeToolCallContent(
+        "read",
+        '{"path":"a"}',
+        "read__synth__0123456789abcdef01234567",
+      ),
     ).toBe('{"name":"read","arguments":{"path":"a"}}');
 
     // No id at all: id-less frame.
-    expect(nativeToolCallContent('tool', undefined, undefined)).toBe(
+    expect(nativeToolCallContent("tool", undefined, undefined)).toBe(
       '{"name":"tool","arguments":{}}',
     );
 
     // Arguments key (never `parameters`) - Proton's encoder drops `parameters`.
     const frame = JSON.parse(
-      nativeToolCallContent('t', '{"a":1}', 'call_x'),
+      nativeToolCallContent("t", '{"a":1}', "call_x"),
     ) as Record<string, unknown>;
-    expect(Object.keys(frame).sort()).toEqual(['arguments', 'id', 'name']);
-    expect(frame).not.toHaveProperty('parameters');
+    expect(Object.keys(frame).sort()).toEqual(["arguments", "id", "name"]);
+    expect(frame).not.toHaveProperty("parameters");
 
     // Result content is raw output passthrough (createToolResultTurn parity).
-    expect(nativeToolResultContent('raw output')).toBe('raw output');
+    expect(nativeToolResultContent("raw output")).toBe("raw output");
   });
 
-  it('generateChatCompletionId returns chatcmpl-{uuid} format', () => {
+  it("generateChatCompletionId returns chatcmpl-{uuid} format", () => {
     const id = generateChatCompletionId();
     expect(id).toMatch(/^chatcmpl-[0-9a-f-]{36}$/);
   });
 
-  it('generates unique IDs', () => {
-    const ids = new Set(Array.from({ length: 100 }, () => generateResponseId()));
+  it("generates unique IDs", () => {
+    const ids = new Set(
+      Array.from({ length: 100 }, () => generateResponseId()),
+    );
     expect(ids.size).toBe(100);
   });
 });
 
-describe('createAccumulatingToolProcessor', () => {
-  it('accumulates text when hasCustomTools is false', () => {
-    const { processor, getAccumulatedText } = createAccumulatingToolProcessor(false);
+describe("createAccumulatingToolProcessor", () => {
+  it("accumulates text when hasCustomTools is false", () => {
+    const { processor, getAccumulatedText } =
+      createAccumulatingToolProcessor(false);
 
-    processor.onChunk('Hello ');
-    processor.onChunk('world');
+    processor.onChunk("Hello ");
+    processor.onChunk("world");
     processor.finalize();
 
-    expect(getAccumulatedText()).toBe('Hello world');
+    expect(getAccumulatedText()).toBe("Hello world");
     expect(processor.toolCallsEmitted).toEqual([]);
   });
 
-  it('extracts and strips tool calls when hasCustomTools is true', () => {
-    const { processor, getAccumulatedText } = createAccumulatingToolProcessor(true);
+  it("extracts and strips tool calls when hasCustomTools is true", () => {
+    const { processor, getAccumulatedText } =
+      createAccumulatingToolProcessor(true);
 
-    processor.onChunk('Result:\n```json\n{"name":"search","arguments":{"q":"test"}}\n```\nDone.');
+    processor.onChunk(
+      'Result:\n```json\n{"name":"search","arguments":{"q":"test"}}\n```\nDone.',
+    );
     processor.finalize();
 
     expect(processor.toolCallsEmitted.length).toBe(1);
-    expect(processor.toolCallsEmitted[0].function.name).toBe('search');
-    expect(processor.toolCallsEmitted[0].function.arguments).toBe('{"q":"test"}');
-    expect(processor.toolCallsEmitted[0].id).toMatch(/^search__synth__[0-9a-f]{24}$/);
-    expect(getAccumulatedText()).toContain('Result:');
-    expect(getAccumulatedText()).toContain('Done.');
-    expect(getAccumulatedText()).not.toContain('```json');
+    expect(processor.toolCallsEmitted[0].function.name).toBe("search");
+    expect(processor.toolCallsEmitted[0].function.arguments).toBe(
+      '{"q":"test"}',
+    );
+    expect(processor.toolCallsEmitted[0].id).toMatch(
+      /^search__synth__[0-9a-f]{24}$/,
+    );
+    expect(getAccumulatedText()).toContain("Result:");
+    expect(getAccumulatedText()).toContain("Done.");
+    expect(getAccumulatedText()).not.toContain("```json");
   });
 
-  it('returns empty toolCallsEmitted when no tools found', () => {
-    const { processor, getAccumulatedText } = createAccumulatingToolProcessor(true);
+  it("returns empty toolCallsEmitted when no tools found", () => {
+    const { processor, getAccumulatedText } =
+      createAccumulatingToolProcessor(true);
 
-    processor.onChunk('Just plain text');
+    processor.onChunk("Just plain text");
     processor.finalize();
 
     expect(processor.toolCallsEmitted).toEqual([]);
-    expect(getAccumulatedText()).toBe('Just plain text');
+    expect(getAccumulatedText()).toBe("Just plain text");
   });
 });
 
-describe('persistAssistantTurn', () => {
+describe("persistAssistantTurn", () => {
   interface PersistedMessage {
     content: string;
     toolCall?: string;
@@ -216,103 +253,130 @@ describe('persistAssistantTurn', () => {
       lumoClient: {} as any,
       conversationStore: {
         appendAssistantResponse: vi.fn(
-          (_id: string, messageData: { content: string; toolCall?: string; toolResult?: string }) => {
+          (
+            _id: string,
+            messageData: {
+              content: string;
+              toolCall?: string;
+              toolResult?: string;
+            },
+          ) => {
             persistedMessages.push(messageData);
-          }
+          },
         ),
       } as any,
     };
   }
 
-  it('persists content when no tool calls', () => {
+  it("persists content when no tool calls", () => {
     const deps = createMockDeps();
-    persistAssistantTurn(deps, 'conv-123', { content: 'Hello world' }, undefined);
+    persistAssistantTurn(
+      deps,
+      "conv-123",
+      { content: "Hello world" },
+      undefined,
+    );
 
     expect(deps.persistedMessages).toHaveLength(1);
-    expect(deps.persistedMessages[0].content).toBe('Hello world');
+    expect(deps.persistedMessages[0].content).toBe("Hello world");
     expect(deps.persistedMessages[0].toolCall).toBeUndefined();
   });
 
-  it('skips persistence when custom tool calls are present', () => {
+  it("skips persistence when custom tool calls are present", () => {
     const deps = createMockDeps();
     const toolCalls = [
-      { name: 'search', arguments: '{}', call_id: 'call-123' },
+      { name: "search", arguments: "{}", call_id: "call-123" },
     ];
 
-    persistAssistantTurn(deps, 'conv-123', { content: 'Some text' }, toolCalls);
+    persistAssistantTurn(deps, "conv-123", { content: "Some text" }, toolCalls);
 
     // Should NOT persist anything - client will send it back
     expect(deps.persistedMessages).toEqual([]);
   });
 
-  it('skips persistence when multiple custom tool calls are present', () => {
+  it("skips persistence when multiple custom tool calls are present", () => {
     const deps = createMockDeps();
     const toolCalls = [
-      { name: 'search', arguments: '{"q":"test"}', call_id: 'call-1' },
-      { name: 'weather', arguments: '{"loc":"Paris"}', call_id: 'call-2' },
+      { name: "search", arguments: '{"q":"test"}', call_id: "call-1" },
+      { name: "weather", arguments: '{"loc":"Paris"}', call_id: "call-2" },
     ];
 
-    persistAssistantTurn(deps, 'conv-123', { content: 'Let me check that' }, toolCalls);
+    persistAssistantTurn(
+      deps,
+      "conv-123",
+      { content: "Let me check that" },
+      toolCalls,
+    );
 
     expect(deps.persistedMessages).toEqual([]);
   });
 
-  it('does nothing for stateless requests (no conversationId)', () => {
+  it("does nothing for stateless requests (no conversationId)", () => {
     const deps = createMockDeps();
-    persistAssistantTurn(deps, undefined, { content: 'Hello' }, undefined);
+    persistAssistantTurn(deps, undefined, { content: "Hello" }, undefined);
 
     expect(deps.persistedMessages).toEqual([]);
   });
 
-  it('persists native tool call with tool data', () => {
+  it("persists native tool call with tool data", () => {
     const deps = createMockDeps();
     const message = {
-      content: 'Based on search results...',
+      content: "Based on search results...",
       toolCall: '{"name":"web_search","arguments":{"query":"test search"}}',
       toolResult: '{"results":[{"title":"Result"}]}',
     };
 
-    persistAssistantTurn(deps, 'conv-123', message, undefined);
+    persistAssistantTurn(deps, "conv-123", message, undefined);
 
     expect(deps.persistedMessages).toHaveLength(1);
-    expect(deps.persistedMessages[0].content).toBe('Based on search results...');
-    expect(deps.persistedMessages[0].toolCall).toBe('{"name":"web_search","arguments":{"query":"test search"}}');
-    expect(deps.persistedMessages[0].toolResult).toBe('{"results":[{"title":"Result"}]}');
+    expect(deps.persistedMessages[0].content).toBe(
+      "Based on search results...",
+    );
+    expect(deps.persistedMessages[0].toolCall).toBe(
+      '{"name":"web_search","arguments":{"query":"test search"}}',
+    );
+    expect(deps.persistedMessages[0].toolResult).toBe(
+      '{"results":[{"title":"Result"}]}',
+    );
   });
 
-  it('persists native tool call without tool result', () => {
+  it("persists native tool call without tool result", () => {
     const deps = createMockDeps();
     const message = {
-      content: 'Weather info...',
+      content: "Weather info...",
       toolCall: '{"name":"weather","arguments":{"location":{"city":"Paris"}}}',
       toolResult: undefined,
     };
 
-    persistAssistantTurn(deps, 'conv-123', message, undefined);
+    persistAssistantTurn(deps, "conv-123", message, undefined);
 
     expect(deps.persistedMessages).toHaveLength(1);
-    expect(deps.persistedMessages[0].toolCall).toBe('{"name":"weather","arguments":{"location":{"city":"Paris"}}}');
+    expect(deps.persistedMessages[0].toolCall).toBe(
+      '{"name":"weather","arguments":{"location":{"city":"Paris"}}}',
+    );
     expect(deps.persistedMessages[0].toolResult).toBeUndefined();
   });
 
-  it('prioritizes custom tool calls over native tool calls', () => {
+  it("prioritizes custom tool calls over native tool calls", () => {
     const deps = createMockDeps();
-    const customToolCalls = [{ name: 'custom_tool', arguments: '{}', call_id: 'call-1' }];
+    const customToolCalls = [
+      { name: "custom_tool", arguments: "{}", call_id: "call-1" },
+    ];
     const message = {
-      content: 'Text',
+      content: "Text",
       toolCall: '{"name":"web_search","arguments":{"query":"test"}}',
-      toolResult: '{}',
+      toolResult: "{}",
     };
 
     // Both custom and native present - custom takes precedence (skip persistence)
-    persistAssistantTurn(deps, 'conv-123', message, customToolCalls);
+    persistAssistantTurn(deps, "conv-123", message, customToolCalls);
 
     expect(deps.persistedMessages).toEqual([]);
   });
 });
 
-describe('toOpenAIChatUsage', () => {
-  it('maps completion tokens and leaves prompt unknown as 0', () => {
+describe("toOpenAIChatUsage", () => {
+  it("maps completion tokens and leaves prompt unknown as 0", () => {
     expect(toOpenAIChatUsage({ completion_tokens: 12 })).toEqual({
       prompt_tokens: 0,
       completion_tokens: 12,
@@ -320,16 +384,43 @@ describe('toOpenAIChatUsage', () => {
     });
   });
 
-  it('omits usage when Proton sent none', () => {
+  it("passes through real prompt_tokens and prefers the backend total", () => {
+    // Shape observed on the wire (slot-3040 log): prompt_tokens real,
+    // total = prompt + completion, prompt_tokens_details.cached_tokens set.
+    expect(
+      toOpenAIChatUsage({
+        prompt_tokens: 4522,
+        completion_tokens: 78,
+        total_tokens: 7976,
+        prompt_tokens_details: { cached_tokens: 0 },
+      }),
+    ).toEqual({
+      prompt_tokens: 4522,
+      completion_tokens: 78,
+      total_tokens: 7976,
+    });
+  });
+
+  it("sums total itself when only the estimate fallback is present", () => {
+    expect(
+      toOpenAIChatUsage({ prompt_tokens: 500, completion_tokens: 12 }),
+    ).toEqual({
+      prompt_tokens: 500,
+      completion_tokens: 12,
+      total_tokens: 512,
+    });
+  });
+
+  it("omits usage when Proton sent none", () => {
     expect(toOpenAIChatUsage(undefined)).toBeUndefined();
     expect(toOpenAIChatUsage({})).toBeUndefined();
   });
 });
 
-describe('resolveInjectInto', () => {
-  it('forces last when tools are present to keep protocol fresh', () => {
+describe("resolveInjectInto", () => {
+  it("forces last when tools are present to keep protocol fresh", () => {
     // When custom tools are enabled, force 'last' so the protocol
     // stays near the response and doesn't fall out of attention window.
-    expect(resolveInjectInto(3)).toBe('last');
+    expect(resolveInjectInto(3)).toBe("last");
   });
 });
