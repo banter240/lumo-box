@@ -125,6 +125,9 @@ const customToolsConfigSchema = z.object({
     danglingColonMaxLength: z.number().int().positive(),
     danglingColonLastLineMaxLength: z.number().int().positive(),
     holdWindowChars: z.number().int().nonnegative(),
+    // Identical tool call rounds (name+args) before the stuck-loop warning;
+    // 0 disables. Waits (poll/sleep/watch) never count.
+    repeatWarnThreshold: z.number().int().nonnegative().default(3),
   }),
   routing: z.object({
     nativeTools: z.enum(["auto", "always", "never"]),

@@ -89,6 +89,7 @@ import {
 import { compactTurns } from "./compaction.js";
 import { persistGeneratedImage } from "../app/generated-images.js";
 import { dropCollidingClientTools } from "./native-tools.js";
+import { detectRepeatedToolCall, buildStuckWarning } from "./repeat-guard.js";
 
 /** Native image tool arguments (describe/edit take an image_id) written as text. */
 const IMAGE_ARGS_AS_TEXT_RE = /"image_id"\s*:\s*"/;
@@ -724,6 +725,25 @@ export class LumoClient {
     const activeClientTools = nativeMode ? clientTools : undefined;
     const coachAnnounce = coachAnnounceWithoutTool && !isBounce && !nativeMode;
 
+    // Repeat guard: agent tool loops close OUTSIDE the proxy, so a stuck
+    // model re-issues identical calls across requests. Detected here — the
+    // one funnel for every route — and warned via instructions (never
+    // persisted as history). Waits (poll/sleep/watch) are exempt by design.
+    const repeatThreshold =
+      serverConfig?.customTools.recovery.repeatWarnThreshold ?? 3;
+    const stuckCall =
+      repeatThreshold > 0 && !isBounce
+        ? detectRepeatedToolCall(turns, repeatThreshold)
+        : null;
+    let stuckInstruction: string | undefined;
+    if (stuckCall) {
+      logger.warn(
+        { tool: stuckCall.name, count: stuckCall.count },
+        "Detected stuck tool-call loop; warning the model",
+      );
+      stuckInstruction = buildStuckWarning(stuckCall);
+    }
+
     // Routing config. Desktop parity (lumo-api-client chat-completions.ts):
     // server-side native tools and client function tools ride ONE request —
     // `[...serverTools, ...clientTools]`, server tools first. The old "auto"
@@ -833,10 +853,14 @@ export class LumoClient {
     });
 
     // Inject instructions at the last moment (kept out of persisted turns).
-    const turnsWithInstructions = instructions
+    // The stuck-loop warning rides the same non-persisted channel.
+    const effectiveInstructions = [instructions, stuckInstruction]
+      .filter(Boolean)
+      .join("\n\n");
+    const turnsWithInstructions = effectiveInstructions
       ? injectInstructionsIntoTurns(
           compactTurns(turns),
-          instructions,
+          effectiveInstructions,
           injectInstructionsInto,
         )
       : compactTurns(turns);

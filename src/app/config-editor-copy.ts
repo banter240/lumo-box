@@ -371,6 +371,12 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Chars of a coached reply held back before streaming resumes. 0 streams everything live; bounce-worthy openings may reach the client first.",
     examples: sample("2000"),
   },
+  "server.customTools.recovery.repeatWarnThreshold": {
+    label: "Stuck-loop warning (rounds)",
+    hint: "Identical tool-call rounds (same tool + arguments) at the tail of the history before a stuck-loop warning is injected. Default 3.",
+    more: "Agent tool loops close outside the proxy; a confused model can re-issue the exact same call for dozens of rounds. When the trailing history shows this many identical rounds, a warning rides the non-persisted instruction channel telling the model to change approach. Waiting calls (sleep/poll/watch idioms) never count. 0 disables.",
+    examples: sample("3"),
+  },
   "server.customTools.mode": {
     label: "Tool transport",
     hint: "legacy = tool JSON in a prompt code block (proven). native = real function calling via the request tools array.",

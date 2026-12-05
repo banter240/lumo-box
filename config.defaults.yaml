@@ -465,6 +465,11 @@ server:
       # Chars a coached reply is held back before streaming resumes; 0 streams
       # everything live (bounce-worthy openings may reach the client first).
       holdWindowChars: 2000
+      # Identical tool-call rounds (same tool + arguments) at the tail of the
+      # history before the model gets a stuck-loop warning over the
+      # non-persisted instruction channel. Waits (sleep/poll/watch) never
+      # count. 0 disables the guard.
+      repeatWarnThreshold: 3
 
     # Tool routing: how native Proton tools and custom (client) tools coexist.
     routing:
