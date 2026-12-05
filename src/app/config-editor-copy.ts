@@ -672,8 +672,9 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.tls.enabled": {
     label: "TLS (https)",
-    hint: "Serve https instead of http, so the web app works from other devices.",
-    more: "The web app encrypts end-to-end in the browser with WebCrypto, which only exists in secure contexts (https or localhost): plain http on a LAN IP shows its Unsupported-browser page on every remote device. With no cert files configured, a self-signed certificate is generated on first start — browsers ask once to proceed. Needs a restart.",
+    hint: "auto = https when other devices can reach the box; on/off force it.",
+    choices: ["auto", "on", "off"],
+    more: "The web app encrypts end-to-end in the browser with WebCrypto, which only exists in secure contexts (https or localhost): plain http on a LAN IP shows its Unsupported-browser page on every remote device. auto (default) serves https only when the listen host is not loopback, so local CLI/API clients keep using http://localhost. With no cert files configured, a self-signed certificate is generated on first start — browsers ask once to proceed. Needs a restart.",
   },
   "server.tls.certFile": {
     label: "TLS certificate file",

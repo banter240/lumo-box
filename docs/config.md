@@ -51,7 +51,7 @@ The proxied web app encrypts end-to-end in the browser with WebCrypto, which bro
 
 Fixes, in order of preference:
 
-1. `server.tls.enabled: true` — the box itself serves https on the same port. With `certFile`/`keyFile` empty it generates a self-signed certificate (SANs: loopbacks + `server.host`, 825 days) next to its data on first start; each browser asks once to proceed. Point both fields at real CA files (step-ca, Caddy, pfSense, …) to serve those instead. Restart required.
+1. `server.tls.enabled: "auto"` (default) — the box itself serves https on the same port whenever it listens on a non-loopback host (LAN/Docker); `"on"` forces it, `"off"` disables it. With `certFile`/`keyFile` empty it generates a self-signed certificate (SANs: loopbacks + `server.host`, 825 days) next to its data on first start; each browser asks once to proceed. Point both fields at real CA files (step-ca, Caddy, pfSense, …) to serve those instead. Restart required.
 2. An SSH tunnel: `ssh -L 3003:localhost:3003 <host>` — then browse `http://localhost:3003`.
 3. Your own reverse proxy doing TLS in front of the box.
 

@@ -269,10 +269,6 @@ function renderAuthPage(state: {
           if (fail) fail.open = true;
           return;
         }
-        if (data.webappAuto) {
-          location.href = '/webapp-signin/auto';
-          return;
-        }
         location.reload();
       } catch (err) {
         msg.textContent = 'Network error';
@@ -303,10 +299,6 @@ function renderAuthPage(state: {
           const res = await fetch('/auth/sign-in/status?id=' + encodeURIComponent(id));
           const data = await res.json();
           if (data.ready) {
-            if (data.webappAuto) {
-              location.href = '/webapp-signin/auto';
-              return;
-            }
             location.reload();
           }
           if (data.expired) {
@@ -512,7 +504,6 @@ export function createAuthRouter(
         method: login.method,
         message: copy.message,
         detail: copy.detail,
-        webappAuto: getWebappConfig().enabled,
       });
     } catch (error) {
       if (

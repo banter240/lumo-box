@@ -255,14 +255,16 @@ server:
   # TLS termination on the box itself. The proxied web app encrypts
   # end-to-end in the browser with WebCrypto, which only exists in secure
   # contexts (https or localhost): plain http on a LAN IP shows the app's
-  # "Unsupported browser" page on every remote device. Enabling this serves
-  # https on the same port, making the app usable from other machines.
+  # "Unsupported browser" page on every remote device.
+  # auto (default): https when listening on a non-loopback host (LAN/Docker,
+  #   where remote devices need it), plain http on localhost so local API
+  #   clients keep working unchanged. on: always https. off: never.
   # With empty certFile/keyFile a self-signed cert (CN/SANs = host +
   # loopbacks, 825 days) is generated on first start next to the config;
   # browsers ask once to proceed. Point both at real CA files
   # (step-ca, Caddy, pfSense, ...) to serve those unchanged. Needs a restart.
   tls:
-    enabled: false
+    enabled: "auto"
     certFile: ""
     keyFile: ""
 

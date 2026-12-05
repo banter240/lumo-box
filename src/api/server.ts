@@ -403,19 +403,35 @@ export class APIServer {
 
 /**
  * Resolve TLS options for server.tls: off -> undefined (plain http);
- * on with certFile/keyFile -> read those; on with empty paths ->
+ * on/auto with certFile/keyFile -> read those; on/auto with empty paths ->
  * generate/load a self-signed cert pair next to the config (SANs =
  * loopbacks + the configured host) so the web app gets a secure context
  * on every device. WebCrypto (the app's browser-side encryption) only
  * exists in secure contexts — see src/api/tls-cert.ts.
+ *
+ * auto (default) enables TLS only when the listen host is reachable from
+ * other machines: a LAN/Docker box serves https, a loopback-only box
+ * stays plain http so local CLI/API tooling keeps talking http://localhost.
  */
 async function resolveTlsOptions(
   config: ReturnType<typeof getServerConfig>,
 ): Promise<TlsOptions | undefined> {
   const tls = (
-    config as { tls?: { enabled: boolean; certFile: string; keyFile: string } }
+    config as {
+      tls?: {
+        enabled: "auto" | "on" | "off";
+        certFile: string;
+        keyFile: string;
+      };
+    }
   ).tls;
-  if (!tls?.enabled) return undefined;
+  const exposed = !isLoopbackHostname(
+    config.host.startsWith("[") || !config.host.includes(":")
+      ? config.host
+      : `[${config.host}]`,
+  );
+  const wanted = tls?.enabled === "on" || (tls?.enabled === "auto" && exposed);
+  if (!wanted) return undefined;
 
   if (tls.certFile && tls.keyFile) {
     return {
