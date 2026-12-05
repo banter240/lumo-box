@@ -18,7 +18,8 @@
  * Users with a real CA (step-ca, Caddy, pfSense, an bought cert) set
  * tls.certFile/tls.keyFile to their files and we serve those unchanged.
  */
-import { pki, md, random, util } from "node-forge";
+import pkg from "node-forge";
+const { pki, md, random, util } = pkg;
 
 export interface TlsCertOptions {
   /** Host name/address the server listens on (for SAN entries). */
