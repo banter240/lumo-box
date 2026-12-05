@@ -15,6 +15,31 @@
   operator-provided CA files unchanged. Warns in the log when reachable
   without TLS.
 
+### Bug Fixes
+
+* fix(tls+vault): default-import node-forge for plain Node ESM; stop masking vault key errors
+
+  node-forge is CommonJS: named ESM imports work under vitest/tsc transforms but crash at startup in the Docker runtime (SyntaxError: Named export md). Import the default and destructure - verified against dist/ in plain node.
+
+  ensureVaultKey swallowed every getVaultKey failure and reported a misleading 'Key file exists but is invalid' when the key file merely existed - permission/mount failures looked like bad key material. Pass the real error through; only fall through to generation when no key material exists anywhere.
+
+## [1.1.0-dev.2](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.1...v1.1.0-dev.2) (2026-12-05)
+
+### Features
+
+* feat(tls): serve https so the web app works from remote devices
+
+  The proxied web app encrypts end-to-end in the browser with WebCrypto,
+  which only exists in secure contexts (https or localhost): plain http on
+  a LAN IP shows its Unsupported-browser page on every remote device.
+
+  server.tls.enabled switches the listener to https on the same port.
+  Empty certFile/keyFile generate a self-signed cert on first start
+  (SANs = loopbacks + server.host, 825 days, SHA-256, node-forge IP SANs
+  via the ip field so they decode as real addresses); setting both serves
+  operator-provided CA files unchanged. Warns in the log when reachable
+  without TLS.
+
 ## [1.1.0-dev.1](https://github.com/banter240/lumo-box/compare/v1.0.0...v1.1.0-dev.1) (2026-12-04)
 
 ### Features
