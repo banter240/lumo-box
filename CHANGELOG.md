@@ -1,3 +1,15 @@
+## [1.1.0-dev.3](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.2...v1.1.0-dev.3) (2026-12-05)
+
+### Features
+
+* feat(ux): tls auto default, force-rebuild shortcut, no forced webapp redirect
+
+  server.tls.enabled becomes auto/on/off, default auto: https whenever the listen host is not loopback (LAN/Docker), plain http on localhost so local API clients keep working. Docker boxes now serve the web app over https out of the box.
+
+  Shift-click on an up-to-date update chip now force-re-pulls and recreates the container (POST /v1/update?force=1), restoring the force-rebuild shortcut; shift-click with an update pending still just refreshes the check.
+
+  Successful /auth login no longer redirects into the proxied web app (which over plain http lands on the Unsupported-browser page); it stays on /auth and reloads. The webappAuto field and its consumers are gone.
+
 ## [1.1.0-dev.2](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.1...v1.1.0-dev.2) (2026-12-05)
 
 ### Features
