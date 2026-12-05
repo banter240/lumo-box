@@ -1,6 +1,15 @@
 import { spawn } from "child_process";
 import type { Server } from "http";
-import { readFileSync, utimesSync, watch } from "fs";
+import { createServer as createHttpsServer } from "https";
+import type { TlsOptions } from "tls";
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  utimesSync,
+  watch,
+} from "fs";
 import express from "express";
 import { parseDocument } from "yaml";
 import {
@@ -48,6 +57,7 @@ import { RequestQueue } from "./queue.js";
 import { initMetrics, type MetricsService } from "../app/metrics.js";
 import { createMetricsRouter } from "./routes/metrics.js";
 import type { Application } from "../app/index.js";
+import { generateSelfSignedCert } from "./tls-cert.js";
 import {
   getSkillRuntime,
   resetSkillRuntime as stopSkillRuntime,
@@ -318,60 +328,120 @@ export class APIServer {
     // Skill sync + cache lifecycle (no-op when skills.enabled is false).
     this.skillRuntime.start();
 
+    const tlsOpts = await resolveTlsOptions(this.serverConfig);
+
     return new Promise((resolve) => {
       const host = this.serverConfig.host;
-      this.httpServer = this.expressApp.listen(
-        this.serverConfig.port,
-        host,
-        () => {
-          logger.info("========================================");
-          logger.info(`lumo-box v${VERSION} is ready!`);
-          logger.info(
-            `  base_url: http://localhost:${this.serverConfig.port}/v1`,
-          );
-          logger.info(
-            `  auth:     http://localhost:${this.serverConfig.port}/auth`,
-          );
-          logger.info(
-            `  config:   http://localhost:${this.serverConfig.port}/config`,
-          );
-          logger.info(
-            `  api_key:  ${this.serverConfig.apiKey.substring(0, 3)}...`,
-          );
-          const exposed = !isLoopbackHostname(
-            host.startsWith("[") || !host.includes(":") ? host : `[${host}]`,
-          );
-          logger.info(
-            exposed
-              ? `  listen:   ${host} (reachable from other devices; web UI needs the API key there)`
-              : `  listen:   ${host} (this machine only)`,
-          );
-          if (exposed && isWeakApiKey(this.serverConfig.apiKey)) {
-            logger.warn(
-              "server.apiKey is the example value or shorter than 24 characters while the server is reachable from other devices. Anyone on the network can use your Lumo account: set a long random key.",
+      const scheme = tlsOpts ? "https" : "http";
+      this.httpServer =
+        tlsOpts === undefined
+          ? this.expressApp.listen(this.serverConfig.port, host, () => {})
+          : createHttpsServer(tlsOpts, this.expressApp).listen(
+              this.serverConfig.port,
+              host,
+              () => {},
             );
-          }
-          if (!this.app.isAuthenticated()) {
-            logger.warn("Not logged in yet. Open /auth and sign in to Proton.");
-          }
-          logger.info("========================================\n");
-          startUpdateChecker();
-          watchConfigForReload(() => {
-            // Skills toggling must not need a restart: start() is idempotent
-            // (timer guard) and reads skills.enabled/syncIntervalSec fresh, so
-            // re-arming here turns the sync on when it was off at boot (the
-            // trap: box starts skills-disabled, the user flips the flag via
-            // the config editor afterwards — the runtime never re-checked).
-            // stop() first also re-reads the interval after a change; cache
-            // lifetimes follow the account via activate (no-op if unchanged).
-            this.skillRuntime.stop();
-            this.skillRuntime.start();
-          });
-          resolve();
-        },
-      );
+      this.httpServer.once("listening", () => {
+        logger.info("========================================");
+        logger.info(`lumo-box v${VERSION} is ready!`);
+        logger.info(
+          `  base_url: ${scheme}://localhost:${this.serverConfig.port}/v1`,
+        );
+        logger.info(
+          `  auth:     ${scheme}://localhost:${this.serverConfig.port}/auth`,
+        );
+        logger.info(
+          `  config:   ${scheme}://localhost:${this.serverConfig.port}/config`,
+        );
+        logger.info(
+          `  api_key:  ${this.serverConfig.apiKey.substring(0, 3)}...`,
+        );
+        const exposed = !isLoopbackHostname(
+          host.startsWith("[") || !host.includes(":") ? host : `[${host}]`,
+        );
+        logger.info(
+          exposed
+            ? `  listen:   ${host} (reachable from other devices; web UI needs the API key there)`
+            : `  listen:   ${host} (this machine only)`,
+        );
+        if (tlsOpts !== undefined && exposed) {
+          logger.info(
+            "  tls:      on (web app works from remote devices — browsers accept the self-signed cert once)",
+          );
+        }
+        if (tlsOpts === undefined && exposed) {
+          logger.warn(
+            "server.tls is off while the server is reachable from other devices: the web app needs a secure context (https or localhost) for its browser-side encryption and shows its Unsupported-browser page over plain http.",
+          );
+        }
+        if (exposed && isWeakApiKey(this.serverConfig.apiKey)) {
+          logger.warn(
+            "server.apiKey is the example value or shorter than 24 characters while the server is reachable from other devices. Anyone on the network can use your Lumo account: set a long random key.",
+          );
+        }
+        if (!this.app.isAuthenticated()) {
+          logger.warn("Not logged in yet. Open /auth and sign in to Proton.");
+        }
+        logger.info("========================================\n");
+        startUpdateChecker();
+        watchConfigForReload(() => {
+          // Skills toggling must not need a restart: start() is idempotent
+          // (timer guard) and reads skills.enabled/syncIntervalSec fresh, so
+          // re-arming here turns the sync on when it was off at boot (the
+          // trap: box starts skills-disabled, the user flips the flag via
+          // the config editor afterwards — the runtime never re-checked).
+          // stop() first also re-reads the interval after a change; cache
+          // lifetimes follow the account via activate (no-op if unchanged).
+          this.skillRuntime.stop();
+          this.skillRuntime.start();
+        });
+        resolve();
+      });
     });
   }
+}
+
+/**
+ * Resolve TLS options for server.tls: off -> undefined (plain http);
+ * on with certFile/keyFile -> read those; on with empty paths ->
+ * generate/load a self-signed cert pair next to the config (SANs =
+ * loopbacks + the configured host) so the web app gets a secure context
+ * on every device. WebCrypto (the app's browser-side encryption) only
+ * exists in secure contexts — see src/api/tls-cert.ts.
+ */
+async function resolveTlsOptions(
+  config: ReturnType<typeof getServerConfig>,
+): Promise<TlsOptions | undefined> {
+  const tls = (
+    config as { tls?: { enabled: boolean; certFile: string; keyFile: string } }
+  ).tls;
+  if (!tls?.enabled) return undefined;
+
+  if (tls.certFile && tls.keyFile) {
+    return {
+      cert: readFileSync(tls.certFile, "utf8"),
+      key: readFileSync(tls.keyFile, "utf8"),
+    };
+  }
+
+  const dir = resolveDataPath("tls");
+  const certPath = resolveDataPath("tls/cert.pem");
+  const keyPath = resolveDataPath("tls/key.pem");
+  if (existsSync(certPath) && existsSync(keyPath)) {
+    return {
+      cert: readFileSync(certPath, "utf8"),
+      key: readFileSync(keyPath, "utf8"),
+    };
+  }
+
+  const { cert, key } = generateSelfSignedCert({ host: config.host });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(certPath, cert, { mode: 0o644 });
+  writeFileSync(keyPath, key, { mode: 0o600 });
+  logger.info(
+    `generated self-signed TLS certificate (${certPath}) — browsers ask once to proceed`,
+  );
+  return { cert, key };
 }
 
 /**

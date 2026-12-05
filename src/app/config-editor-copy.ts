@@ -670,6 +670,21 @@ const COPY: Record<string, FieldCopy> = {
     hint: "TCP port this process listens on. Changing this does not update docker-compose.yml.",
     more: "The published Docker port is set in compose, not here. If you change this, also change the host mapping or the process will listen on a port nothing forwards.",
   },
+  "server.tls.enabled": {
+    label: "TLS (https)",
+    hint: "Serve https instead of http, so the web app works from other devices.",
+    more: "The web app encrypts end-to-end in the browser with WebCrypto, which only exists in secure contexts (https or localhost): plain http on a LAN IP shows its Unsupported-browser page on every remote device. With no cert files configured, a self-signed certificate is generated on first start — browsers ask once to proceed. Needs a restart.",
+  },
+  "server.tls.certFile": {
+    label: "TLS certificate file",
+    hint: "PEM certificate to serve. Empty = self-signed.",
+    more: "Point at your own CA-issued certificate (step-ca, Caddy, pfSense, ...) together with the key file; both empty = a self-signed certificate is generated and kept next to the box's data. Needs a restart.",
+  },
+  "server.tls.keyFile": {
+    label: "TLS key file",
+    hint: "PEM private key matching the certificate. Empty = self-signed.",
+    more: "Must match the certificate file. Needs a restart.",
+  },
   "server.apiKey": {
     label: "API key",
     hint: "Bearer token your clients send. Never shown here; leave blank to keep the current key.",

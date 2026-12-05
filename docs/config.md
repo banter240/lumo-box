@@ -44,3 +44,15 @@ server:
 ```
 
 Common sections: `auth`, `server`, `cli`, `log`, `conversations`, `commands`, `updates`. See the defaults file for every key.
+
+## Remote devices and TLS
+
+The proxied web app encrypts end-to-end in the browser with WebCrypto, which browsers only provide in **secure contexts**: `https://` or `localhost`. Opening `http://<lan-ip>:3003` from another device therefore shows the app's "Unsupported browser" page — the browser is fine, the origin is not.
+
+Fixes, in order of preference:
+
+1. `server.tls.enabled: true` — the box itself serves https on the same port. With `certFile`/`keyFile` empty it generates a self-signed certificate (SANs: loopbacks + `server.host`, 825 days) next to its data on first start; each browser asks once to proceed. Point both fields at real CA files (step-ca, Caddy, pfSense, …) to serve those instead. Restart required.
+2. An SSH tunnel: `ssh -L 3003:localhost:3003 <host>` — then browse `http://localhost:3003`.
+3. Your own reverse proxy doing TLS in front of the box.
+
+The unlock gate and API keep working identically over https; only the scheme changes.
