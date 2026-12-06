@@ -1,3 +1,18 @@
+## [1.1.0-dev.8](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.7...v1.1.0-dev.8) (2026-12-06)
+
+### Features
+
+* feat(server): server.apiPort — plain-HTTP listener alongside TLS
+
+  The web app needs https (WebCrypto secure context); API clients like
+  Home Assistant validate certificates and reject the self-signed one —
+  so one TLS listener could never serve both. server.apiPort (default 0,
+  needs a restart) opens a second, plain-HTTP listener bound to the same
+  host while the main listener serves https: browsers keep the secure
+  context, HA-class clients talk to the plain port. Only protect that
+  port at the network layer: the API key travels unencrypted to whoever
+  can reach it. Restart and shutdown paths close both listeners.
+
 ## [1.1.0-dev.7](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.6...v1.1.0-dev.7) (2026-12-06)
 
 ### Features
