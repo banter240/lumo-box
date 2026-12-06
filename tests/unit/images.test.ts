@@ -13,7 +13,10 @@ import {
   shouldOfferImageTools,
   selectImageTools,
 } from "../../src/proton/image-encryption.js";
-import { selectNativeTools } from "../../src/lumo-client/native-tools.js";
+import {
+  selectNativeTools,
+  dropCollidingClientTools,
+} from "../../src/lumo-client/native-tools.js";
 import { Role, type Turn } from "../../src/lumo-client/types.js";
 import { decryptUint8Array } from "@lumo/crypto/index.js";
 import {
@@ -105,17 +108,7 @@ describe("generated images", () => {
 });
 
 describe("selectNativeTools", () => {
-  it("adds image tools independently of internal tools", () => {
-    expect(
-      selectNativeTools({
-        includeInternal: false,
-        webSearch: false,
-        imageTools: true,
-      }),
-    ).toEqual(["generate_image", "describe_image", "edit_image"]);
-    expect(
-      selectNativeTools({ includeInternal: false, webSearch: false }),
-    ).toEqual([]);
+  it("keeps only the image tools the message asks for", () => {
     expect(
       selectNativeTools({
         includeInternal: false,
@@ -123,6 +116,51 @@ describe("selectNativeTools", () => {
         imageTools: ["describe_image"],
       }),
     ).toEqual(["describe_image"]);
+  });
+});
+
+describe("dropCollidingClientTools", () => {
+  const fn = (name: string) => ({
+    type: "function" as const,
+    function: { name, description: "", parameters: {} },
+  });
+
+  it("drops host tools that collide with a native tool offered on the same request", () => {
+    // A host image tool (external backend the proxy does not control) arrives
+    // alongside Lumo's native generate_image: two same-named schemas made the
+    // model pick at random.
+    expect(
+      dropCollidingClientTools(
+        [fn("generate_image"), fn("shell"), fn("read")],
+        ["generate_image", "describe_image"],
+      ),
+    ).toEqual([fn("shell"), fn("read")]);
+  });
+
+  it("passes host tools through when no native tool collides", () => {
+    const tools = [fn("shell"), fn("read")];
+    expect(dropCollidingClientTools(tools, ["generate_image"])).toBe(tools);
+  });
+
+  it("passes host tools through when nothing is offered natively", () => {
+    // Helper requests / routing.never: the host tool is the only image path.
+    const tools = [fn("generate_image"), fn("shell")];
+    expect(dropCollidingClientTools(tools, [])).toBe(tools);
+  });
+
+  it("collapses on empty client tools", () => {
+    expect(
+      dropCollidingClientTools(undefined, ["generate_image"]),
+    ).toBeUndefined();
+    expect(dropCollidingClientTools([], [])).toEqual([]);
+  });
+
+  it("compares after the agent-skill alias mapping", () => {
+    // agent_skill is the wire alias of the host's `skill` tool; neither is a
+    // native name, so both must survive any native offer set.
+    expect(
+      dropCollidingClientTools([fn("agent_skill")], ["generate_image"]),
+    ).toEqual([fn("agent_skill")]);
   });
 });
 
@@ -244,9 +282,21 @@ describe("shouldOfferImageTools", () => {
     expect(
       selectImageTools([...history, user("rends-le bleu")]).sort(),
     ).toEqual(["describe_image", "edit_image"]);
+    // A neutral direct reply keeps describe_image so the model cannot deny
+    // its image capability (regression: an agent user asked "wo liegt die
+    // file", no intent matched, and the model claimed the image was never
+    // generated).
+    expect(
+      selectImageTools([
+        ...history,
+        user("wo liegt die file ich finde sie net"),
+      ]),
+    ).toEqual(["describe_image"]);
+    // Replying thanks and moving on to something unrelated: the tools stay
+    // visible (capability), but nothing auto-triggers without intent.
     expect(
       selectImageTools([...history, user("merci, maintenant lis server.ts")]),
-    ).toEqual([]);
+    ).toEqual(["describe_image"]);
   });
 
   it("offers attachment tools only on the direct reply to the image", () => {

@@ -384,8 +384,10 @@ server:
   # Native image tools: generate_image, edit_image, describe_image (like the
   # Lumo website). Generated images are streamed back as markdown data URLs
   # (![lumo:<id>](data:image/png;base64,...)), U2L-decrypted in the proxy.
-  # Counts against your Lumo image allowance. Off unless you want it.
-  enableImageTools: false
+  # Counts against your Lumo image allowance. On by default: advertising is
+  # intent-gated (tools are offered only when the request is about images);
+  # turn off to keep image spending at zero.
+  enableImageTools: true
 
   # Honor tools[] from the client (OpenCode, HA, …). Off = ignore client tools.
   # WARNING: When on, Lumo can trigger actions via those clients.
@@ -458,11 +460,14 @@ server:
       # everything live (bounce-worthy openings may reach the client first).
       holdWindowChars: 2000
 
-    # Tool routing: how native Proton tools and custom (JSON) tools coexist.
+    # Tool routing: how native Proton tools and custom (client) tools coexist.
     routing:
-      # "auto"    - advertise native tools only when no custom tools are active (recommended)
-      # "always"  - always advertise native tools (pre-fix behavior; can confuse Lumo)
-      # "never"   - never advertise native tools
+      # Desktop parity (lumo-api-client chat-completions.ts): server-side native
+      # tools and client function tools ride ONE request — server tools first,
+      # then client tools. Clients with their own image/web tools previously
+      # fell back to them instead of Lumo's natives under the old "auto".
+      # "auto"    - always advertise native tools alongside client tools (default)
+      # "never"   - never advertise native tools (client tools only)
       nativeTools: "auto"
 
   # Prompt token estimation — FALLBACK only: Proton reports real
@@ -606,7 +611,7 @@ cli:
 
   enableWebSearch: false
 
-  enableImageTools: false
+  enableImageTools: true
 
   localActions:
     # Enable code block detection (```bash, ```read, ```edit, etc.)

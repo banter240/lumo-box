@@ -971,8 +971,8 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.enableImageTools": {
     label: "Native image tools",
-    hint: "Lumo generate_image, edit_image, describe_image. Off by default. Uses your Lumo image allowance.",
-    more: "On: Lumo can create and edit images like the website. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups.",
+    hint: "Lumo generate_image, edit_image, describe_image. On by default (intent-gated). Uses your Lumo image allowance.",
+    more: "On: Lumo can create and edit images like the website. Tools are offered only when the request is about images (asks for a picture, attaches one, or asks to change one), never on title/summary helpers. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups. Off = no image tools advertised at all, image spending stays zero.",
   },
   "server.customTools.enabled": {
     label: "Honor client tools",

@@ -86,6 +86,8 @@ import {
   selectImageTools,
 } from "../proton/image-encryption.js";
 import { compactTurns } from "./compaction.js";
+import { persistGeneratedImage } from "../app/generated-images.js";
+import { dropCollidingClientTools } from "./native-tools.js";
 
 /** Native image tool arguments (describe/edit take an image_id) written as text. */
 const IMAGE_ARGS_AS_TEXT_RE = /"image_id"\s*:\s*"/;
@@ -212,6 +214,8 @@ export class LumoClient {
     let suppressChunks = false;
     let abortEarly = false;
     let streamEnded = false;
+    // File paths of generated images, appended after the reply (footer).
+    const pendingDiskNotes: string[] = [];
 
     // Response chunks (text and image) share one AEAD associated-data string
     // (upstream transforms/decrypt.ts); a divergence here silently breaks decryption.
@@ -340,10 +344,17 @@ export class LumoClient {
             },
             "Received generated image",
           );
+          const onDisk = persistGeneratedImage(msg.image_id, base64);
           // Client sees markdown with the image; persisted text keeps only Lumo's marker.
           content += `\n\n${lumoImageMarker(msg.image_id, "assistant")}\n\n`;
           if (!suppressChunks) {
             opts.onChunk?.(generatedImageMarkdown(msg.image_id, base64));
+            // The file path is appended AFTER the model's reply: image markdown
+            // arrives mid-stream during the tool phase, and a note wedged
+            // between it and the reply read as part of the answer.
+            if (onDisk) {
+              pendingDiskNotes.push(onDisk);
+            }
           }
           break;
         }
@@ -407,6 +418,12 @@ export class LumoClient {
       }
 
       nativeToolProcessor.finalize();
+      // Footer: image file paths AFTER the model's reply, one line each.
+      if (pendingDiskNotes.length > 0 && !suppressChunks) {
+        opts.onChunk?.(
+          `\n\n${pendingDiskNotes.map((p) => `[image file: ${p}]`).join("\n")}\n\n`,
+        );
+      }
       return {
         content,
         reasoning,
@@ -525,11 +542,18 @@ export class LumoClient {
       );
     }
 
+    // Native tools win name collisions with host tools (native-tools.ts):
+    // filter BEFORE merging so the wire never carries two same-named schemas
+    // and expectedToolNames below stays consistent with what was advertised.
+    const mergedClientTools = dropCollidingClientTools(
+      params.clientTools,
+      params.tools,
+    );
     const body = buildChatCompletionsBody({
       turns: processedTurns,
       tier: params.tier,
       enableReasoning: params.enableReasoning,
-      tools: [...params.tools, ...(params.clientTools ?? [])],
+      tools: [...params.tools, ...(mergedClientTools ?? [])],
       encryption,
       encrypted: params.enableEncryption,
       target: params.target,
@@ -576,7 +600,7 @@ export class LumoClient {
           onReasoning: params.onReasoning,
           suppressBounce: params.suppressBounce,
           expectedToolNames: new Set(
-            (params.clientTools ?? []).map((t) =>
+            (mergedClientTools ?? []).map((t) =>
               fromWireToolName(t.function.name),
             ),
           ),
@@ -699,15 +723,14 @@ export class LumoClient {
     const activeClientTools = nativeMode ? clientTools : undefined;
     const coachAnnounce = coachAnnounceWithoutTool && !isBounce && !nativeMode;
 
-    // Routing config: auto (default) defers to the caller's useNativeTools flag
-    // (routes pass !ctx.hasCustomTools), always/never force the behavior.
+    // Routing config. Desktop parity (lumo-api-client chat-completions.ts):
+    // server-side native tools and client function tools ride ONE request —
+    // `[...serverTools, ...clientTools]`, server tools first. The old "auto"
+    // (hide natives when the client brings tools) starved the model: agents
+    // with their own image/web tools fell back to them instead of Lumo's
+    // natives. "auto" now always advertises natives; "never" opts out.
     const routingMode = serverConfig?.customTools.routing.nativeTools ?? "auto";
-    const useNativeTools =
-      routingMode === "always"
-        ? true
-        : routingMode === "never"
-          ? false
-          : (options.useNativeTools ?? true);
+    const useNativeTools = routingMode === "never" ? false : true;
     // Coach-announce holds back bounce-worthy openings (blank reply, dangling
     // colon, narrated tool call) so the client never sees them. Those calls
     // settle within the hold window; past it the reply can no longer bounce,

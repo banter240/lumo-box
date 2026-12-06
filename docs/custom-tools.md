@@ -246,7 +246,7 @@ Lumo has built-in tools executed server-side by Proton:
 | `stock`          | Stock prices                                |
 | `cryptocurrency` | Cryptocurrency prices                       |
 
-Image tools (`generate_image`, `describe_image`, `edit_image`) exist and are controlled by `server.enableImageTools` (off by default) — see [docs/images.md](images.md).
+Image tools (`generate_image`, `describe_image`, `edit_image`) exist and are controlled by `server.enableImageTools` (on by default) — see [docs/images.md](images.md).
 
 Web search ships ON for the API (`server.enableWebSearch: true`) and stays OFF for the CLI — turn it off if Lumo should not hit the open web:
 

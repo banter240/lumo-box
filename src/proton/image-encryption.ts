@@ -473,8 +473,10 @@ export function asksForImageEdit(
  * - asks for a picture -> generate_image;
  * - attached an image -> describe_image, plus edit_image only if it asks to change
  *   the picture (a screenshot sent for context is never edited);
- * - directly answers an assistant message that showed an image and asks for a
- *   change ("make it blue") -> edit_image + describe_image.
+ * - directly answers an assistant message that showed an image -> describe_image
+ *   always (the model must keep knowing it can act on the picture — without
+ *   it, agents denied ever having generated one when a later turn matched no
+ *   intent regex), plus edit_image when the text asks for a change.
  * Never on helper requests (title / summary), nor again on tool-loop steps once an
  * image was generated after that message.
  */
@@ -491,7 +493,18 @@ export function selectImageTools(
   const user = turns[g];
   const text = user.content ?? "";
   if (HELPER_REQUEST_RE.test(text)) return [];
-  if (turns.slice(g + 1).some((t) => t.role === Role.Assistant && hasImages(t)))
+  // Tool-loop guard, desktop-inspired narrowing: only suppress when the
+  // image was generated AFTER this user message within the SAME tool loop
+  // (the turns in between are tool results, not a fresh user reply). A
+  // new user turn replying to the image (agents replay the assistant
+  // image in history) must still get edit/describe offers — killing the
+  // tools there made the model claim it had no image capability at all.
+  const afterUser = turns.slice(g + 1);
+  const freshUserReply = afterUser.some((t) => isGenuineUserTurn(t));
+  if (
+    !freshUserReply &&
+    afterUser.some((t) => t.role === Role.Assistant && hasImages(t))
+  )
     return [];
 
   const tools = new Set<ToolName>();
@@ -503,18 +516,20 @@ export function selectImageTools(
     if (asksForImageEdit(text, true)) tools.add("edit_image");
   }
 
-  // Follow-up edit: the user's own latest turn, right after an image was shown.
+  // Direct reply to a generated image: always offer describe_image so the
+  // model keeps its image capability (a neutral "where is the file" matched
+  // no intent regex and the model then denied the image ever existed).
   const latestIsUser = g === turns.length - 1;
   const previous = turns[g - 1];
   if (
     latestIsUser &&
     previous?.role === Role.Assistant &&
-    hasImages(previous) &&
-    asksForImageEdit(text, false)
+    hasImages(previous)
   ) {
-    tools.add("edit_image");
     tools.add("describe_image");
+    if (asksForImageEdit(text, false)) tools.add("edit_image");
   }
+
   return [...tools];
 }
 
