@@ -100,7 +100,11 @@ export const UPDATES = {
 export const ENUMS = {
   LOG_LEVELS: ["trace", "debug", "info", "warn", "error", "fatal"],
   LOG_TARGETS: ["stdout", "file"],
-  INJECT_INTO: ["first", "last"],
+  // "system" is native-mode's option (the official clients prepend a
+  // genuine system message; the wire accepts role:"system" natively).
+  // Legacy should stick to first/last (its protocol relies on user-turn
+  // visibility).
+  INJECT_INTO: ["first", "last", "system"],
   AUTH_METHODS: ["login", "browser", "rclone"],
   MOCK_SCENARIOS: [
     "success",

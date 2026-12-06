@@ -41,7 +41,7 @@ import { runCompletionAndPersist } from "./shared.js";
 
 export interface SkillCompletionOptions {
   instructions?: string;
-  injectInstructionsInto?: "first" | "last";
+  injectInstructionsInto?: "first" | "last" | "system";
   modelTier: import("../../lumo-client/types.js").LumoModelTier;
   enableReasoning: boolean;
   onReasoning?: (content: string) => void;

@@ -127,7 +127,7 @@ export async function runCompletionAndPersist(
   },
   options: {
     instructions?: string;
-    injectInstructionsInto?: "first" | "last";
+    injectInstructionsInto?: "first" | "last" | "system";
     modelTier: LumoModelTier;
     enableReasoning: boolean;
     onReasoning?: (content: string) => void;

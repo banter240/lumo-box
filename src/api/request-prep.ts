@@ -37,6 +37,11 @@ import {
 } from "./tools/tool-choice.js";
 import { normalizeClientTools } from "../proton/client-tools-normalize.js";
 import type { ConversationId } from "../conversations/types.js";
+import {
+  CODE_MODE_HINT_INSTRUCTION,
+  hasCodeModeExecutor,
+} from "./tools/code-mode-hint.js";
+import { getTerseConfig } from "../app/config.js";
 import type { EndpointDependencies, OpenAITool } from "./types.js";
 import type { Turn } from "../lumo-client/index.js";
 import {
@@ -72,12 +77,19 @@ export function isUserishMessage(message: unknown): boolean {
   );
 }
 
-/** Re-inject tool protocol on every turn. Long coding sessions forget a first-only inject. */
+/** Injection position:
+ * - native mode: always "system" — a leading role:"system" message; the
+ *   server.instructions.injectInto toggle never applies.
+ * - legacy with client tools: "last" — the JSON protocol relies on
+ *   user-turn visibility and can fall out of the attention window otherwise.
+ * - legacy without tools: the configured toggle. */
 export function resolveInjectInto(
   toolCount: number | undefined,
-): "first" | "last" {
+): "first" | "last" | "system" {
   const configured = getServerInstructionsConfig().injectInto;
-  if (toolCount && toolCount > 0 && getCustomToolsConfig().enabled) {
+  const customTools = getCustomToolsConfig();
+  if (customTools.mode === "native") return "system";
+  if (toolCount && toolCount > 0 && customTools.enabled) {
     return "last";
   }
   return configured;
@@ -174,7 +186,7 @@ export function resolveRequestTier(
 export type PreparedTools = {
   tools?: OpenAITool[];
   instructions: string;
-  injectInto: "first" | "last";
+  injectInto: "first" | "last" | "system";
   /** Native mode: tools converted for the request tools array. */
   clientTools?: FunctionTool[];
 };
@@ -183,6 +195,25 @@ export type PreparedTools = {
  * model back into emitting tool calls as text. */
 const NATIVE_TOOL_PIN_INSTRUCTION =
   "When you need a tool, ALWAYS use the native function-calling mechanism (the provided tool schemas). NEVER emit tool calls as JSON text or code fences.";
+
+/** Terse-mode instruction.
+ *
+ * "no-system": only when the client sends NO system prompt (conflicting
+ * verbosity rules cause friction).
+ * "always": append even under client system prompts.
+ *
+ * Suppressed in JSON mode: brevity advice could nudge the model toward
+ * dropping required fields. */
+export function terseInstruction(
+  hasClientSystem: boolean,
+  jsonMode: boolean,
+): string | undefined {
+  const config = getTerseConfig();
+  if (!config.enabled || jsonMode) return undefined;
+  if (hasClientSystem && config.appliesTo === "no-system") return undefined;
+  const prompt = config.prompt.trim();
+  return prompt.length > 0 ? prompt : undefined;
+}
 
 /** Append the server-executed skill tool schemas to a native-mode prepared
  * request. Gating (getSkillsConfig): enabled only — when a catalogue
@@ -242,11 +273,22 @@ export function prepareToolsAndInstructions(
     // Structured tools ride the request; injected text is the client/system
     // instructions plus native-mode module prompts, never the legacy
     // JSON-in-text protocol boilerplate.
+    const codeModeHint =
+      getCustomToolsConfig().codeModeHint !== false &&
+      hasCodeModeExecutor(effective)
+        ? CODE_MODE_HINT_INSTRUCTION
+        : undefined;
+    const terse = terseInstruction(
+      Boolean(clientInstructions),
+      Boolean(extraInstructions),
+    );
     return {
       tools: effective,
       instructions: appendInstructions(
         clientInstructions,
         buildNativeModuleInstructions(),
+        codeModeHint,
+        terse,
         NATIVE_TOOL_PIN_INSTRUCTION,
         extraInstructions,
       ),
@@ -263,10 +305,17 @@ export function prepareToolsAndInstructions(
     };
   }
 
+  // Legacy/no-tools path: terse rides the same gating (no client system
+  // prompt → append; JSON mode suppressed via extraInstructions).
+  const terse = terseInstruction(
+    Boolean(clientInstructions),
+    Boolean(extraInstructions),
+  );
   return {
     tools: effective,
     instructions: appendInstructions(
       buildInstructions(effective, clientInstructions, { compact }),
+      terse,
       toolChoiceInstruction(choice),
       extraInstructions,
     ),

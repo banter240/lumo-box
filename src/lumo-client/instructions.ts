@@ -1,6 +1,4 @@
-
-
-import type { Turn } from './types.js';
+import type { Turn } from "./types.js";
 
 // ── Instruction sanitization ─────────────────────────────────────────
 
@@ -13,8 +11,8 @@ import type { Turn } from './types.js';
  */
 export function sanitizeInstructions(text: string): string {
   return text
-    .replace(/\](\n)/g, '] $1')  // ] followed by newline -> ] + space + newline
-    .replace(/\n{3,}/g, '\n\n'); // collapse excessive newlines
+    .replace(/\](\n)/g, "] $1") // ] followed by newline -> ] + space + newline
+    .replace(/\n{3,}/g, "\n\n"); // collapse excessive newlines
 }
 
 // ── Turn index helpers ────────────────────────────────────────────────
@@ -26,7 +24,7 @@ export function sanitizeInstructions(text: string): string {
 export function findFirstUserTurnIndex(turns: Turn[]): number {
   for (let i = 0; i < turns.length; i++) {
     const turn = turns[i];
-    if (turn.role === 'user' && turn.content) {
+    if (turn.role === "user" && turn.content) {
       return i;
     }
   }
@@ -40,7 +38,7 @@ export function findFirstUserTurnIndex(turns: Turn[]): number {
 export function findLastUserTurnIndex(turns: Turn[]): number {
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i];
-    if (turn.role === 'user' && turn.content) {
+    if (turn.role === "user" && turn.content) {
       return i;
     }
   }
@@ -55,23 +53,36 @@ export function findLastUserTurnIndex(turns: Turn[]): number {
  * @param turns - Array of conversation turns
  * @param instructions - Instructions to inject (skipped if undefined)
  * @param injectInto - "first" injects into first user turn (less token usage),
- *                     "last" injects into last user turn (matches WebClient behavior)
+ *                     "last" injects into last user turn (matches WebClient behavior),
+ *                     "system" prepends a bare system message (no wrapper —
+ *                     the official clients send instructions as role:"system",
+ *                     never touching user turns)
  *
- * Instructions are prepended as [Project instructions: ...] wrapper.
+ * Instructions are prepended as [Project instructions: ...] wrapper on the
+ * first/last paths; the system path emits a bare system message (no wrapper —
+ * the whole point is that it reads like a system prompt, like upstream).
  */
 export function injectInstructionsIntoTurns(
   turns: Turn[],
   instructions: string | undefined,
-  injectInto: 'first' | 'last'
+  injectInto: "first" | "last" | "system",
 ): Turn[] {
   if (!instructions) return turns;
+
+  // system path: one system message ahead of everything else; user turns
+  // stay untouched.
+  if (injectInto === "system") {
+    const sanitized = sanitizeInstructions(instructions);
+    return [{ role: "system" as Turn["role"], content: sanitized }, ...turns];
+  }
 
   // Sanitize to avoid breaking the [Project instructions: ...] wrapper
   const sanitizedInstructions = sanitizeInstructions(instructions);
 
-  const targetIdx = injectInto === 'first'
-    ? findFirstUserTurnIndex(turns)
-    : findLastUserTurnIndex(turns);
+  const targetIdx =
+    injectInto === "first"
+      ? findFirstUserTurnIndex(turns)
+      : findLastUserTurnIndex(turns);
 
   if (targetIdx === -1) return turns;
 

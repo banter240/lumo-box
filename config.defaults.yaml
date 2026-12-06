@@ -173,10 +173,10 @@ connectors:
 # execute_skill_script tool family (desktop skills.rs contract — executed
 # through the bash connector's approval gate).
 skills:
-  # Off by default: turning this on pulls your skills from Proton and
-  # lets the model execute their scripts locally (subject to the bash
-  # policy above; "ask" prompts you in the web app dock).
-  enabled: false
+  # Default ON, matching the official clients. Script execution stays gated
+  # behind connectors.bash; with the bash connector off, execute_skill_script
+  # only returns an explanatory error.
+  enabled: true
   # How often the sync service polls Proton for skill changes (seconds).
   syncIntervalSec: 60
 
@@ -360,8 +360,9 @@ server:
   # prompt. Compaction stubs old tool results to a one-line header once they
   # are further back than keepRecentTurns. The recent window stays
   # byte-identical; nothing persisted or synced is touched.
+  # On by default; no local data is trimmed, only the request copy.
   compaction:
-    enabled: false
+    enabled: true
     # Turns at the end of the history that are never stubbed
     keepRecentTurns: 30
     # Tool results shorter than this are left alone (a stub saves nothing)
@@ -375,6 +376,17 @@ server:
     collectDefaultMetrics: true
     # Prefix for all metric names
     prefix: "lumo_"
+
+  # Terse mode: short standing instruction that keeps replies concise.
+  terse:
+    enabled: true
+    # no-system = apply only when the client sends NO system prompt (voice
+    #   assistants, scripts, our CLI); clients with their own verbosity
+    #   rules are left alone.
+    # always = append even under client system prompts (may conflict).
+    appliesTo: "no-system"
+    # The instruction itself; rides only qualifying requests.
+    prompt: "Keep replies concise. Skip preambles, recaps, and restating the task."
 
   # Native web_search (and weather, stock, cryptocurrency). On by default:
   # desktop parity — the toggle is the single budget control and the model
@@ -566,6 +578,11 @@ server:
       Prefer the task tool for isolated work; pick a subagent from that tool's schema.
       Do the work yourself when it is a few tool calls in this conversation.
 
+      Old tool results may appear as a one-line header with
+      "[output of N chars omitted by compaction]" — the output was trimmed
+      for space, not lost or hidden. Do not re-call a tool just to retrieve
+      the trimmed content; ask the user if you truly need it again.
+
       The user's system will execute them and return results.
       === END PROTOCOL ===
 
@@ -578,6 +595,9 @@ server:
       function-calling. The proxy executes the JSON and returns
       [Tool Result: name]. Emit the code block directly, without announcing it.
       Isolated work: prefer the task tool (see its schema).
+      Old tool results may appear as a one-line header with
+      "[output of N chars omitted by compaction]" — trimmed for space, not
+      lost. Do not re-call a tool just to retrieve the trimmed content.
 
     # Where to inject instructions when the request has no client tools.
     # With tools the proxy always uses "last" so long sessions do not drop the protocol.
