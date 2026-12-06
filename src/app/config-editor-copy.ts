@@ -972,8 +972,8 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.enableWebSearch": {
     label: "Native web search",
-    hint: "Lumo native web_search, weather, stock, crypto. Off so Lumo does not search unless you turn it on. On matches the Lumo website.",
-    more: "On: Lumo may call native web_search / weather / stock / crypto like the website. That mixes with custom tools and is a common source of misrouted calls. Off unless you want those extras.",
+    hint: "Lumo native web_search, weather, stock, crypto. On by default (desktop parity); the model decides per request whether to search.",
+    more: "On: Lumo may call native web_search / weather / stock / crypto like the website — tools ride every request and the toggle is the single budget control (no per-message intent gating). That mixes with custom tools and can cause misrouted calls; set false to keep Lumo off the open web.",
   },
   "server.enableImageTools": {
     label: "Native image tools",
