@@ -71,6 +71,8 @@ function isWeakApiKey(key: string): boolean {
 export class APIServer {
   private expressApp: express.Application;
   private httpServer?: Server;
+  /** Second, plain-HTTP listener when TLS is on (server.apiPort). */
+  private plainApiServer?: Server;
   private serverConfig = getServerConfig();
   private queue = new RequestQueue(getServerConfig().queueConcurrency);
   private metrics: MetricsService | null = null;
@@ -199,15 +201,17 @@ export class APIServer {
       }),
     );
     this.expressApp.use(createUpdatesRouter());
-    setGitRestartHook(() => restartAfterConfigSave(this.httpServer));
+    setGitRestartHook(() =>
+      restartAfterConfigSave(this.httpServer, this.plainApiServer),
+    );
     this.expressApp.use(createLogsRouter());
     this.expressApp.use(
       createConfigRouter(this.app, {
         onSaved: () => {
-          restartAfterConfigSave(this.httpServer);
+          restartAfterConfigSave(this.httpServer, this.plainApiServer);
         },
         onShutdown: () => {
-          gracefulShutdown(this.httpServer);
+          gracefulShutdown(this.httpServer, this.plainApiServer);
         },
       }),
     );
@@ -368,6 +372,13 @@ export class APIServer {
           logger.info(
             "  tls:      on (web app works from remote devices — browsers accept the self-signed cert once)",
           );
+          const apiPort = this.serverConfig.apiPort ?? 0;
+          if (apiPort > 0) {
+            this.plainApiServer = this.expressApp.listen(apiPort, host);
+            logger.info(
+              `  api:      http://${host}:${apiPort}/v1 (plain http, for clients that reject the self-signed cert)`,
+            );
+          }
         }
         if (tlsOpts === undefined && exposed) {
           logger.warn(
@@ -498,8 +509,17 @@ function watchConfigForReload(onReloaded?: () => void): void {
 }
 
 /** Docker/k8s restart the PID. Local `tsx watch` only restarts on file changes. */
-function restartAfterConfigSave(httpServer?: Server): void {
+function restartAfterConfigSave(
+  httpServer?: Server,
+  plainApiServer?: Server,
+): void {
   logger.info("Restart triggered — shutting down...");
+  try {
+    plainApiServer?.closeAllConnections();
+  } catch {
+    /* pre-18.2 Node */
+  }
+  plainApiServer?.close();
   if (isContainerEnv()) {
     process.exit(0);
   }
@@ -538,9 +558,15 @@ function restartAfterConfigSave(httpServer?: Server): void {
 /** Stop the server for good: unlike restartAfterConfigSave this never
  * respawns. A supervisor (Docker restart policy) may still recreate the
  * container; a hand-started process simply ends — no orphaned workers. */
-function gracefulShutdown(httpServer?: Server): void {
+function gracefulShutdown(httpServer?: Server, plainApiServer?: Server): void {
   logger.info("Shutting down for good — no respawn");
   stopSkillRuntime();
+  try {
+    plainApiServer?.closeAllConnections();
+  } catch {
+    /* pre-18.2 Node */
+  }
+  plainApiServer?.close();
   let exited = false;
   const exit = (): void => {
     if (exited) return;

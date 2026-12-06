@@ -676,6 +676,11 @@ const COPY: Record<string, FieldCopy> = {
     hint: "TCP port this process listens on. Changing this does not update docker-compose.yml.",
     more: "The published Docker port is set in compose, not here. If you change this, also change the host mapping or the process will listen on a port nothing forwards.",
   },
+  "server.apiPort": {
+    label: "Plain-HTTP API port",
+    hint: "Second listener WITHOUT TLS, for clients that reject the self-signed cert (Home Assistant). 0 = off. Needs a restart.",
+    more: "Opened only while the main listener serves https. Browsers need https (WebCrypto secure context); API clients validate certificates and reject the self-signed one — point those at this port instead. Only protect it at the network layer: this port speaks plain http, so the API key travels unencrypted to whoever can reach it. Bind the box host or firewall accordingly.",
+  },
   "server.tls.enabled": {
     label: "TLS (https)",
     hint: "auto = https when other devices can reach the box; on/off force it.",

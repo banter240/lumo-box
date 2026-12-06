@@ -193,6 +193,10 @@ server:
   # proxy overwrites (not appends to) client-supplied XFF values.
   behindProxy: false
   port: 3003
+  # Second, PLAIN-HTTP listener for non-browser API clients, opened only
+  # while the main listener serves https (Home Assistant & co reject the
+  # self-signed cert). 0 disables. Needs a restart.
+  apiPort: 0
   # How many completions may run in parallel. Requests are serialized per
   # conversation (turn order is preserved); stateless requests without a
   # conversation mapping (e.g. OpenCode) share the pool. 1 = the old fully
