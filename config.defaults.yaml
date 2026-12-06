@@ -193,9 +193,13 @@ server:
   # proxy overwrites (not appends to) client-supplied XFF values.
   behindProxy: false
   port: 3003
-  # Second, PLAIN-HTTP listener for non-browser API clients, opened only
-  # while the main listener serves https (Home Assistant & co reject the
-  # self-signed cert). 0 disables. Needs a restart.
+  # Plain-HTTP API listener for clients that reject the self-signed TLS
+  # cert (Home Assistant etc.), opened only while the main listener
+  # serves https. Toggle off (or apiPort 0) keeps the port closed; Docker
+  # users who change apiPort away from 3004 must edit the compose mapping
+  # too. Needs a restart.
+  apiHttp:
+    enabled: false
   apiPort: 0
   # How many completions may run in parallel. Requests are serialized per
   # conversation (turn order is preserved); stateless requests without a

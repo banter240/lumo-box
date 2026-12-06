@@ -469,7 +469,9 @@ const serverMergedConfigSchema = z
      * behind THEIR OWN reverse proxy that appends the real client. */
     behindProxy: z.boolean(),
     port: z.number().int().positive(),
-    /** Optional second, plain-HTTP listener when TLS is on (see server.ts);
+    /** Opens the plain-HTTP API listener below (server.apiPort). */
+    apiHttp: z.object({ enabled: z.boolean() }),
+    /** Second, plain-HTTP listener when TLS is on (see server.ts);
      * 0 disables. Serves API clients that reject the self-signed cert. */
     apiPort: z.number().int().min(0).max(65535),
     /** Max completions in flight across all request lanes (1 = fully serial). */

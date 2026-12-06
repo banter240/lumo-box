@@ -372,7 +372,10 @@ export class APIServer {
           logger.info(
             "  tls:      on (web app works from remote devices — browsers accept the self-signed cert once)",
           );
-          const apiPort = this.serverConfig.apiPort ?? 0;
+          const apiPort =
+            this.serverConfig.apiHttp?.enabled === false
+              ? 0
+              : (this.serverConfig.apiPort ?? 0);
           if (apiPort > 0) {
             this.plainApiServer = this.expressApp.listen(apiPort, host);
             logger.info(
@@ -383,6 +386,15 @@ export class APIServer {
         if (tlsOpts === undefined && exposed) {
           logger.warn(
             "server.tls is off while the server is reachable from other devices: the web app needs a secure context (https or localhost) for its browser-side encryption and shows its Unsupported-browser page over plain http.",
+          );
+        }
+        if (
+          tlsOpts === undefined &&
+          this.serverConfig.apiHttp?.enabled === true &&
+          (this.serverConfig.apiPort ?? 0) > 0
+        ) {
+          logger.warn(
+            "server.apiHttp is on but server.tls is off: the plain-HTTP API listener exists to bypass the self-signed cert, so it opens only while the main listener serves https.",
           );
         }
         if (exposed && isWeakApiKey(this.serverConfig.apiKey)) {

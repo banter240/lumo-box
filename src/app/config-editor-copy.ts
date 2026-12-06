@@ -120,9 +120,26 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
   },
   {
     id: "connectorsBrowser",
-    title: "Browser & Approvals",
+    title: "Browser",
     parent: "connectors",
-    blurb: "Browser automation backend and approval timeouts.",
+    blurb: "Browser automation backend.",
+  },
+  {
+    id: "connectorsApprovals",
+    title: "Approvals",
+    parent: "connectors",
+    blurb: "How long the box waits when a tool needs your approval.",
+  },
+  {
+    id: "skills",
+    title: "Skills",
+    blurb: "Server-executed skills synced from your skill sources.",
+  },
+  {
+    id: "skillsGeneral",
+    title: "General",
+    parent: "skills",
+    blurb: "Enable skills and how often they refresh.",
   },
   {
     id: "pacing",
@@ -155,6 +172,12 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Thinking effort defaults.",
   },
   {
+    id: "terse",
+    title: "Terse Replies",
+    parent: "models",
+    blurb: "Nudge Lumo to answer shortly when no system prompt sets a style.",
+  },
+  {
     id: "tools",
     title: "Tools",
     blurb: "Native Proton tools and custom (JSON) tool integration.",
@@ -163,7 +186,13 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "toolsGeneral",
     title: "General",
     parent: "tools",
-    blurb: "Web search and custom tool master switch.",
+    blurb: "Web search, image tools, and the custom tool master switch.",
+  },
+  {
+    id: "toolsTransport",
+    title: "Transport",
+    parent: "tools",
+    blurb: "Native vs. legacy tool transport and the Home Assistant module.",
   },
   {
     id: "routing",
@@ -635,6 +664,7 @@ const COPY: Record<string, FieldCopy> = {
   "connectors.approvals.timeoutSec": {
     label: "Approval timeout (seconds)",
     hint: "How long an ask approval waits for an answer before it is denied.",
+    more: "Applies everywhere approvals fire: web app tool calls, the CLI tool loop, and skill scripts. Not browser-specific.",
   },
   "skills.enabled": {
     label: "Lumo skills",
@@ -676,10 +706,15 @@ const COPY: Record<string, FieldCopy> = {
     hint: "TCP port this process listens on. Changing this does not update docker-compose.yml.",
     more: "The published Docker port is set in compose, not here. If you change this, also change the host mapping or the process will listen on a port nothing forwards.",
   },
+  "server.apiHttp.enabled": {
+    label: "Plain-HTTP API listener",
+    hint: "Opens a second listener WITHOUT TLS, for clients that reject the self-signed cert (Home Assistant).",
+    more: "Useful only while the main listener serves https: browsers need https (WebCrypto secure context); API clients validate certificates and reject the self-signed one — point those at this port instead. Only protect it at the network layer: this port speaks plain http, so the API key travels unencrypted to whoever can reach it. Needs a restart.",
+  },
   "server.apiPort": {
     label: "Plain-HTTP API port",
-    hint: "Second listener WITHOUT TLS, for clients that reject the self-signed cert (Home Assistant). 0 = off. Needs a restart.",
-    more: "Opened only while the main listener serves https. Browsers need https (WebCrypto secure context); API clients validate certificates and reject the self-signed one — point those at this port instead. Only protect it at the network layer: this port speaks plain http, so the API key travels unencrypted to whoever can reach it. Bind the box host or firewall accordingly.",
+    hint: "Port of the plain-HTTP listener. 3004 matches the published Docker port. 0 = off. Needs a restart.",
+    more: "The Docker compose publishes 3004 permanently; 0 keeps it dead (nothing listens). Non-Docker users pick any free port. Opened only while the main listener serves https.",
   },
   "server.tls.enabled": {
     label: "TLS (https)",
@@ -705,23 +740,23 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.queueConcurrency": {
     label: "Parallel completions",
-    hint: "How many completions may run at once. Requests stay serialized per conversation; 1 = fully serial.",
+    hint: "How many completions may run at once (capacity). Not the pacing delay between dispatches — that is Timing > Pacing.",
     more: "Conversations keep their turn order. Stateless requests without a conversation (e.g. OpenCode) share this pool. The pacing layer still spaces dispatches; this only bounds how many streams overlap upstream.",
   },
   "server.pacing.concurrency": {
     label: "Pacing concurrency mode",
-    hint: "staggered queues simultaneous callers one interval apart; parallel lets each pay only its own human pause.",
-    more: "parallel fits agent fan-outs (several subagents firing at once): every agent costs one pace, not its queue position times the interval. staggered spreads dispatches strictly and is the safer default against traffic-pattern detection.",
+    hint: "How SIMULTANEOUS callers share the pace budget: staggered queues them one interval apart; parallel lets each pay only its own human pause.",
+    more: "parallel fits agent fan-outs (several subagents firing at once): every agent costs one pace, not its queue position times the interval. staggered spreads dispatches strictly and is the safer default against traffic-pattern detection. Not a capacity limit — see Parallel completions in Server > General.",
     choices: ["staggered", "parallel"],
   },
   "server.apiModelName": {
-    label: "Default model name",
-    hint: "Name echoed on /v1/models and in replies when a request omits model.",
+    label: "Default model name (cosmetic)",
+    hint: "Just the name echoed in replies when a request omits model. Does NOT pick which Lumo answers — that is the default model tier below.",
     more: "Cosmetic. It does not pick the Proton tier. The tier comes from the request model, extraModels, or defaultModelTier.",
   },
   "server.defaultModelTier": {
     label: "Default model tier",
-    hint: "Real Lumo tier when the client omits model: auto (Proton picks), lumo-lite, lumo-max, or apertus-15.",
+    hint: "The REAL Lumo tier when the client omits model: auto (Proton picks), lumo-lite, lumo-max, or apertus-15.",
     more: "Used only when the request has no model (or an empty one). auto is the Proton website behaviour. Must be auto, or a name that is also in allowedModels.",
     choices: MODEL_TIERS,
   },
@@ -1037,6 +1072,13 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Handlebars glue that assembles the other instruction blocks. Edit forTools / fallback instead.",
     more: "Handlebars: {{var}}, {{#if var}}…{{/if}}. Variables: tools, clientInstructions, forTools, fallback, prefix. Wrong braces here break every request. Change the blocks below, not this glue.",
   },
+  // CLI template has different variables than the server template — never
+  // inherit the server copy via SUFFIX_ALIAS.
+  "cli.instructions.template": {
+    label: "Instruction template (Handlebars)",
+    hint: "Handlebars glue that assembles the CLI instruction blocks. Edit forLocalActions instead.",
+    more: "Handlebars: {{var}}, {{#if var}}…{{/if}}. Variables: localActions, forLocalActions, executors. Wrong braces here break every CLI request. Change the blocks below, not this glue.",
+  },
   "server.instructions.replacePatterns": {
     label: "Client-prompt replacements",
     hint: 'Regex cleanup of client system prompts. The default just turns "tool" into "custom tool". Leave it.',
@@ -1232,13 +1274,16 @@ export interface FieldDependency {
 
 export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
   "auth.browser.launch": { parent: "auth.method", showValues: ["browser"] },
+  // userDataDir only on the launch branch; cdpEndpoint only when NOT
+  // launching (authenticate.ts). Transitive: launch itself is
+  // method-gated, so the outer gate is preserved via the cascade.
   "auth.browser.userDataDir": {
-    parent: "auth.method",
-    showValues: ["browser"],
+    parent: "auth.browser.launch",
+    showValues: [true],
   },
   "auth.browser.cdpEndpoint": {
-    parent: "auth.method",
-    showValues: ["browser"],
+    parent: "auth.browser.launch",
+    showValues: [false],
   },
   "auth.login.binaryPath": { parent: "auth.method", showValues: ["login"] },
   "auth.login.appVersion": { parent: "auth.method", showValues: ["login"] },
@@ -1250,6 +1295,24 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
   "conversations.projectName": {
     parent: "conversations.enableSync",
     showValues: [true],
+  },
+  "server.apiHttp.enabled": {
+    parent: "server.tls.enabled",
+    showValues: ["auto", "on"],
+  },
+  "server.apiPort": {
+    parent: "server.apiHttp.enabled",
+    showValues: [true],
+  },
+  // Cert files are read only when TLS is actually on; "auto" counts —
+  // the typical Docker host is non-loopback, where auto serves https.
+  "server.tls.certFile": {
+    parent: "server.tls.enabled",
+    showValues: ["auto", "on"],
+  },
+  "server.tls.keyFile": {
+    parent: "server.tls.enabled",
+    showValues: ["auto", "on"],
   },
   "server.customTools.prefix": {
     parent: "server.customTools.enabled",
@@ -1331,10 +1394,9 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "connectors.browser.enabled",
     showValues: [true],
   },
-  "connectors.approvals.timeoutSec": {
-    parent: "webapp.enabled",
-    showValues: [true],
-  },
+  // No single-parent gate fits: approvals also fire for the CLI tool loop
+  // and skill scripts, not just the web app (registry.ts consumers).
+  // "connectors.approvals.timeoutSec": { parent: "webapp.enabled", showValues: [true] },
   "skills.syncIntervalSec": {
     parent: "skills.enabled",
     showValues: [true],
@@ -1343,6 +1405,8 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "webapp.enabled",
     showValues: [true],
   },
+  "webapp.upstream": { parent: "webapp.enabled", showValues: [true] },
+  "webapp.hostRewrite": { parent: "webapp.enabled", showValues: [true] },
   "webapp.schedules.maxConcurrency": {
     parent: "webapp.schedules.enabled",
     showValues: [true],
@@ -1453,22 +1517,8 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "server.pacing.burst.enabled",
     showValues: [true],
   },
-  "server.pacing.retry.maxAttempts": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.retry.initialDelayMs": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.retry.maxDelayMs": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.retry.jitterFraction": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
+  // Retry backoff runs unconditionally (pacer.ts computeRetryDelay has no
+  // enabled check; postWithRetry reads it regardless of pacing.enabled).
   "server.pacing.noise.speedJitterFraction": {
     parent: "server.pacing.enabled",
     showValues: [true],
@@ -1488,6 +1538,69 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
   "server.pacing.noise.intervalJitterFraction": {
     parent: "server.pacing.enabled",
     showValues: [true],
+  },
+  "server.pacing.readingPause.enabled": {
+    parent: "server.pacing.enabled",
+    showValues: [true],
+  },
+  "server.pacing.circadian.enabled": {
+    parent: "server.pacing.enabled",
+    showValues: [true],
+  },
+  "server.pacing.typingPause.enabled": {
+    parent: "server.pacing.enabled",
+    showValues: [true],
+  },
+  "server.pacing.processingPause.enabled": {
+    parent: "server.pacing.enabled",
+    showValues: [true],
+  },
+  "server.pacing.burst.enabled": {
+    parent: "server.pacing.enabled",
+    showValues: [true],
+  },
+  "server.pacing.concurrency": {
+    parent: "server.pacing.enabled",
+    showValues: [true],
+  },
+  "server.terse.appliesTo": {
+    parent: "server.terse.enabled",
+    showValues: [true],
+  },
+  "server.terse.prompt": {
+    parent: "server.terse.enabled",
+    showValues: [true],
+  },
+  "server.imageToolsLoopCap": {
+    parent: "server.enableImageTools",
+    showValues: [true],
+  },
+  "server.imagesDelivery": {
+    parent: "server.enableImageTools",
+    showValues: [true],
+  },
+  // No cli.imageToolsLoopCap exists — the CLI has no runaway-loop guard
+  // knob; the server cap covers stateless lanes.
+  "cli.localActions.executors.bash": {
+    parent: "cli.localActions.enabled",
+    showValues: [true],
+  },
+  "cli.localActions.executors.python": {
+    parent: "cli.localActions.enabled",
+    showValues: [true],
+  },
+  "cli.localActions.executors.sh": {
+    parent: "cli.localActions.enabled",
+    showValues: [true],
+  },
+  // filePath only on the file-target branch (logger.ts getTransport).
+  "log.filePath": { parent: "log.target", showValues: ["file"] },
+  "cli.log.filePath": { parent: "cli.log.target", showValues: ["file"] },
+  // databasePath feeds the primary store only; with the fallback store on
+  // (default) the polyfill never loads (conversations/init.ts).
+  "conversations.databasePath": {
+    parent: "conversations.useFallbackStore",
+    showValues: [false],
   },
   "cli.localActions.fileReads.enabled": {
     parent: "cli.localActions.enabled",
@@ -1606,8 +1719,17 @@ export function fieldCategory(path: string): string {
   // Rule: parents with sub-categories keep no fields of their own.
   if (path.startsWith("server.customTools.modules.homeAssistant"))
     return "promptsGeneral";
+  if (
+    path.startsWith(
+      "server.customTools.native.instructions.modules.homeAssistant",
+    )
+  )
+    return "promptsGeneral";
   if (path.startsWith("server.customTools.recovery.")) return "recovery";
   if (path.startsWith("server.customTools.routing.")) return "routing";
+  // The transport switch lives with its worlds (native/legacy modules),
+  // not among host/port plumbing.
+  if (path === "server.customTools.mode") return "toolsTransport";
   if (
     path === "server.customTools.enabled" ||
     path === "server.customTools.prefix"
@@ -1625,9 +1747,12 @@ export function fieldCategory(path: string): string {
   if (path.startsWith("webapp.")) return "webappGeneral";
   if (path.startsWith("connectors.filesystem.")) return "connectorsFilesystem";
   if (path.startsWith("connectors.bash.")) return "connectorsBash";
-  if (path.startsWith("connectors.")) return "connectorsBrowser";
+  if (path.startsWith("connectors.approvals.")) return "connectorsApprovals";
+  if (path.startsWith("connectors.browser.")) return "connectorsBrowser";
   if (path.startsWith("server.compaction.")) return "compaction";
   if (path.startsWith("server.reasoning.")) return "reasoning";
+  if (path.startsWith("server.terse.")) return "terse";
+  if (path.startsWith("skills.")) return "skillsGeneral";
   if (
     path === "server.apiModelName" ||
     path === "server.defaultModelTier" ||
@@ -1650,8 +1775,12 @@ export function fieldCategory(path: string): string {
   if (path.startsWith("auth.login.")) return "expertLogin";
   if (path.startsWith("auth.browser.")) return "expertBrowser";
   if (path.startsWith("test.")) return "expertMock";
-  if (path.endsWith(".template") || path.includes("replacePatterns"))
+  // cli.instructions.template must NOT hit this rule — the CLI branch
+  // below claims it first with its own variable docs. replacePatterns
+  // stays with its template, not in expert.
+  if (path.endsWith(".template") && !path.startsWith("cli.instructions."))
     return "expertTemplates";
+  if (path === "server.instructions.replacePatterns") return "promptsGeneral";
   if (path === "log.dumpApiPath") return "expertDump";
   if (path.startsWith("server.promptTokenEstimation"))
     return "expertCompaction";

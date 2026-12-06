@@ -56,3 +56,30 @@ Fixes, in order of preference:
 3. Your own reverse proxy doing TLS in front of the box.
 
 The unlock gate and API keep working identically over https; only the scheme changes.
+
+### Plain-HTTP API port (`server.apiHttp.enabled` + `server.apiPort`)
+
+HTTPS-on-LAN has one casualty: API clients that validate certificates — Home Assistant's OpenAI integration, among others — reject the self-signed cert with no way to proceed. `server.apiHttp.enabled` (default false) opens a second listener, bound to the same host, that serves the identical API over plain HTTP while the main listener keeps serving https. Both listeners share routes, auth, everything — only the transport differs.
+
+```yaml
+server:
+  apiHttp:
+    enabled: true
+  apiPort: 3004
+```
+
+In the web config editor (Server category) the toggle shows the port field only while enabled. A restart applies either change.
+
+To change the port:
+
+1. Set `server.apiPort` (any free port) and restart.
+2. **Docker only:** edit the `3004:3004` line in `docker-compose.yml` to match and run `docker compose up -d`. Container ports cannot publish themselves — a changed `apiPort` stays unreachable from outside until the compose mapping follows. This does not apply to the default 3004, which the shipped compose already publishes.
+3. Point the client at `http://<host>:<port>/v1`.
+
+Verify:
+
+```bash
+curl http://<host>:3004/v1/models -H "Authorization: Bearer <api-key>"
+```
+
+Security: this port speaks plain http, so the API key travels unencrypted to whoever can reach it. Keep it on a trusted LAN or firewall it — same advice as for the main port in the no-TLS case.
