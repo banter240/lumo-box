@@ -145,7 +145,10 @@ const metricsConfigSchema = z.object({
 // port, making the proxied web app usable from remote devices (WebCrypto
 // secure-context requirement).
 const tlsConfigSchema = z.object({
-  enabled: z.enum(["auto", "on", "off"]),
+  // Legacy boolean from before the auto/on/off enum; coerced, not rejected.
+  enabled: z
+    .union([z.enum(["auto", "on", "off"]), z.boolean()])
+    .transform((v) => (typeof v === "boolean" ? (v ? "on" : "off") : v)),
   /** Operator-provided PEM cert; empty = generate a self-signed one. */
   certFile: z.string(),
   /** Operator-provided PEM key; empty = generate alongside the cert. */
