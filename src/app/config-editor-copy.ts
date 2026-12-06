@@ -995,6 +995,11 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Lumo generate_image, edit_image, describe_image. On by default (desktop parity). Uses your Lumo image allowance.",
     more: "On: image tools ride every real user request like the Lumo website — the MODEL decides whether to call them, no keyword gating. Only helper requests (title/summary) and runaway agent tool loops (see imageToolsLoopCap) are excluded. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups. Off = no image tools advertised at all, image spending stays zero.",
   },
+  "server.imagesDelivery": {
+    label: "Image delivery",
+    hint: "How generated images reach the client: file-path reference or inline base64 data URL.",
+    more: 'reference (default): the client gets "![lumo:<id>](file://...)" — a few tokens; the bytes live in a temp file and are reloaded when the history comes back. data-url: inline base64 markdown, for clients that render images straight from the message text. Agents (OpenCode) should keep reference: inline base64 sits in their history token accounting forever.',
+  },
   "server.imageToolsLoopCap": {
     label: "Image loop cap",
     hint: "Max images generated in one agent tool loop before the tools are withdrawn. Default 3.",
@@ -1606,7 +1611,8 @@ export function fieldCategory(path: string): string {
   if (
     path === "server.enableWebSearch" ||
     path === "server.enableImageTools" ||
-    path === "server.imageToolsLoopCap"
+    path === "server.imageToolsLoopCap" ||
+    path === "server.imagesDelivery"
   )
     return "toolsGeneral";
   if (path.startsWith("server.metrics.")) return "metrics";

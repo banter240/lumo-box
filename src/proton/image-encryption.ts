@@ -13,6 +13,9 @@
  */
 
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { WireImage } from "@lumo/types-api.js";
 import type { RequestEncryptionParams } from "@lumo/lib/lumo-api-client/index.js";
 import {
@@ -145,8 +148,58 @@ export function generatedImageMarkdown(
   return `\n\n![lumo:${imageId}](data:${inferImageMimeType(base64)};base64,${base64})\n\n`;
 }
 
+/**
+ * Reference-only markdown: a few tokens that stand in for the image, with
+ * the bytes on disk; extractGeneratedImages below reloads them on replay.
+ * Agent clients keep the reply as history text, so this keeps their
+ * history at text size instead of inline base64 bulk.
+ */
+export function generatedImageReference(
+  imageId: string,
+  filePath: string,
+): string {
+  return `![lumo:${imageId}](${filePath})`;
+}
+
 const GENERATED_IMAGE_MD_RE =
   /!\[lumo:([^\]\s]+)\]\(data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)\)/g;
+
+/** References like ![lumo:<id>](file:///...) or bare lumo:<id> markers in text. */
+const GENERATED_IMAGE_REF_RE = /!\[lumo:([^\]\s]+)\]\(file:\/\/([^)\s]+)\)/g;
+
+/**
+ * Read an image back from disk for the reference replay. The id (not the
+ * path) selects the file inside the images dir — the path is only checked
+ * to point there, never opened as-is: a path from client text is untrusted.
+ */
+function readPersistedImage(path: string, id: string): string | undefined {
+  const safeId = id.replace(/[^a-zA-Z0-9-]/g, "");
+  if (!safeId) return undefined;
+  try {
+    // Only accept paths inside the images dir; decodeURI first so encoded
+    // separators can't smuggle a traversal past the startsWith check.
+    const decoded = decodeURI(path);
+    const dir = imagesDir();
+    if (!decoded.startsWith(`${dir}/`)) return undefined;
+    for (const ext of ["png", "jpg", "gif", "webp"]) {
+      try {
+        const base64 = readFileSync(join(dir, `${safeId}.${ext}`)).toString(
+          "base64",
+        );
+        if (base64) return base64;
+      } catch {
+        // Wrong extension: try the next.
+      }
+    }
+  } catch {
+    // Unreadable or malformed: treat as no image.
+  }
+  return undefined;
+}
+
+function imagesDir(): string {
+  return join(tmpdir(), "lumo-box-images");
+}
 
 /**
  * Turn generated-image markdown that a client echoes back in an assistant message
@@ -170,9 +223,22 @@ export function extractGeneratedImages(text: string): {
       return lumoImageMarker(id, "assistant");
     },
   );
+  // Reference delivery: the client echoed back a file path instead of the
+  // bytes. Reload from disk (persistGeneratedImage wrote it); the upstream
+  // contract stays the same (marker + WireImage). Files outside the images
+  // dir are ignored — a path is untrusted input, not proof of provenance.
+  const reloaded = content.replace(
+    GENERATED_IMAGE_REF_RE,
+    (_m, id: string, path: string) => {
+      const data = readPersistedImage(path, id);
+      if (!data) return lumoImageMarker(id, "assistant");
+      images.push({ encrypted: false, image_id: id, data });
+      return lumoImageMarker(id, "assistant");
+    },
+  );
   return {
     content:
-      images.length > 0 ? content.replace(/\n{3,}/g, "\n\n").trim() : text,
+      reloaded !== text ? reloaded.replace(/\n{3,}/g, "\n\n").trim() : text,
     images,
   };
 }
@@ -270,6 +336,23 @@ const HELPER_REQUEST_RE =
   /title generator|thread title|generate a (?:short )?title|summari[sz]e the conversation|structured summary|existing checkpoint/i;
 
 const MARKER_RE = /<lumo-image\b[^>]*\/>|\[Image omitted:[^\]]*\]/g;
+const MARKER_ID_RE = /<lumo-image\s+id="([^"]*)"[^>]*\/>/g;
+
+/**
+ * Replace assistant-generated-image markers whose id has no resolved image.
+ * The model occasionally fabricates markers (it saw the pattern in its own
+ * history); a dangling id would promise the backend an image that does not
+ * exist. User-source markers are kept: their bytes ride the same turn.
+ */
+export function stripUnresolvedMarkers(
+  content: string,
+  images: WireImage[],
+): string {
+  const ids = new Set(images.map((im) => im.image_id));
+  return content.replace(MARKER_ID_RE, (m, id: string) =>
+    ids.has(id) ? m : "[image reference removed: no image for this id]",
+  );
+}
 
 /** Agent-made user turns (compaction checkpoints, shell and instruction notices) are not real requests. */
 const COMPACTION_HEADINGS_RE =

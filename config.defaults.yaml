@@ -407,6 +407,9 @@ server:
   # per user message). Analyzing/describing stays possible below the cap.
   # 0 DISABLES the guard (unlimited). Default: 3.
   imageToolsLoopCap: 3
+  # Generated-image delivery: "reference" (default) = file-path markdown,
+  # bytes reload from disk on replay; "data-url" = inline base64 markdown.
+  imagesDelivery: "reference"
 
   # Honor tools[] from the client (OpenCode, HA, …). Off = ignore client tools.
   # WARNING: When on, Lumo can trigger actions via those clients.

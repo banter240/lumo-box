@@ -443,6 +443,9 @@ const sharedMergedFields = {
   enableImageTools: z.boolean(),
   // Max images per agent tool loop before tools are withdrawn; 0 = unlimited.
   imageToolsLoopCap: z.number().int().min(0).default(3),
+  // "reference": file-path markdown, bytes reload from disk on replay.
+  // "data-url": inline base64 markdown, for clients that render from text.
+  imagesDelivery: z.enum(["reference", "data-url"]).default("reference"),
 };
 
 const serverMergedConfigSchema = z
@@ -667,6 +670,8 @@ export const getUpdatesConfig = () => getConfig().updates;
 export const getEnableWebSearch = () => getConfig().enableWebSearch;
 export const getEnableImageTools = () => getConfig().enableImageTools;
 export const getImageToolsLoopCap = () => getConfig().imageToolsLoopCap;
+export const getImagesDelivery = (): "reference" | "data-url" =>
+  getConfig().imagesDelivery ?? "reference";
 export type UpdatesConfig = z.infer<typeof updatesConfigSchema>;
 export type PacingConfig = z.infer<typeof pacingConfigSchema>;
 export type CompactionConfig = z.infer<typeof compactionConfigSchema>;

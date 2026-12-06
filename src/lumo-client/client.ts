@@ -61,6 +61,7 @@ import {
   getEnableWebSearch,
   getEnableImageTools,
   getImageToolsLoopCap,
+  getImagesDelivery,
   getServerConfig,
   getPacingConfig,
 } from "../app/config.js";
@@ -80,6 +81,7 @@ import {
   countImages,
   encryptTurnImages,
   generatedImageMarkdown,
+  generatedImageReference,
   hasPlaintextImages,
   imagePayloadChars,
   limitImages,
@@ -357,11 +359,17 @@ export class LumoClient {
           // Client sees markdown with the image; persisted text keeps only Lumo's marker.
           content += `\n\n${lumoImageMarker(msg.image_id, "assistant")}\n\n`;
           if (!suppressChunks) {
-            opts.onChunk?.(generatedImageMarkdown(msg.image_id, base64));
+            const useReference =
+              getImagesDelivery() === "reference" && !!onDisk;
+            opts.onChunk?.(
+              useReference
+                ? generatedImageReference(msg.image_id, `file://${onDisk}`)
+                : generatedImageMarkdown(msg.image_id, base64),
+            );
             // The file path is appended AFTER the model's reply: image markdown
             // arrives mid-stream during the tool phase, and a note wedged
             // between it and the reply read as part of the answer.
-            if (onDisk) {
+            if (onDisk && !useReference) {
               pendingDiskNotes.push(onDisk);
             }
           }
