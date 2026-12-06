@@ -1,3 +1,30 @@
+## [1.1.0-dev.7](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.6...v1.1.0-dev.7) (2026-12-06)
+
+### Features
+
+* feat(images): reference delivery for generated images + fabricated-marker guard
+
+  Agent clients (OpenCode) keep assistant replies as history text, so an
+  inline base64 data URL sat in their token accounting forever: a handful
+  of images blew the context to 116k and triggered repeat client-side
+  compaction for content the upstream never charged for.
+
+  - server.imagesDelivery (default reference): the client gets a short
+    file-path markdown line (bytes persist in tmp/lumo-box-images, where
+    they were already written). data-url keeps the old inline behaviour
+    for clients that render images straight from the message.
+  - Replay: extractGeneratedImages recognizes file:// references, loads
+    the bytes back from disk, and hands upstream the same marker+WireImage
+    contract as before. Only paths inside the images dir are honored; the
+    id, not the path, selects the file (client text is untrusted).
+  - Fabricated markers: stripUnresolvedMarkers removes <lumo-image> ids
+    with no resolved image on replay — the model imitates the marker
+    pattern from its own history, and dangling ids promised the backend
+    images that do not exist (observed fake references in image batches).
+  - Fix in extractGeneratedImages: a marker-only echo (image no longer on
+    disk) now still converts to the marker instead of returning the raw
+    markdown.
+
 ## [1.1.0-dev.6](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.5...v1.1.0-dev.6) (2026-12-06)
 
 ### Features
