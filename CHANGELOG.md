@@ -1,3 +1,36 @@
+## [1.1.0-dev.4](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.3...v1.1.0-dev.4) (2026-12-06)
+
+### Features
+
+* feat(api): surface upstream terminal states as finish_reason
+
+  OpenAI clients get a finish_reason that says WHY a reply ended, but the proxy only ever emitted stop/tool_calls: a capped or filtered stream looked like a natural end, and agents treated truncated answers as complete. Upstream already distinguishes the terminal states (streaming.ts): content_filter -> harmful event, context_length_exceeded error code -> distinct client event, and ends gracefully on both. The proxy now mirrors that: the parser carries the error code, the client tracks a FinishState (stop/length/content_filter), and harmful + context-length end the stream gracefully instead of throwing mid-answer - so clients receive the partial content they already saw plus the honest finish_reason (length / content_filter).
+
+  Single mapping (toOpenAiFinishReason) shared by the SSE emitter and the JSON response; terminal states outrank tool_calls so the client learns why the stream ended even when calls were in flight.
+* feat(images): native image capability for agent clients
+
+  Desktop parity end to end: image tools are always advertised alongside client tools (upstream sends [...serverTools, ...clientTools] in one request), always offered on every genuine user message - the MODEL decides, no keyword regexes; Germanic verb-final order and neutral follow-ups produced false negatives that made the model deny its own image capability. Host tools colliding with a native tool offered on the same request are filtered at the single merge point in runCompletion (SSOT: native-tools.ts owns the name-space logic; expectedToolNames and broadcast build from the same filtered array).
+
+  Residual calls on a filtered name still execute server-side as the known native tool - sessions trained on a broken host route keep working whichever route they think they chose. Generated images persist to os.tmpdir()/lumo-box-images/<id>.<ext> (transient, no retention); the file path streams as a footer AFTER the reply and never enters conversation history. Direct replies to an assistant image always offer describe_image so the capability cannot be denied. Image tools default to on (server + cli).
+* feat(tools): warn the model out of identical tool-call loops
+
+  Agent tool loops close outside the proxy, so a stuck model re-issues the exact same call across requests for dozens of rounds while the user watches identical commands scroll by. detectRepeatedToolCall walks the trailing (tool_call, tool_result) rounds of the history - the one funnel every route shares - and injects a stuck warning over the non-persisted instruction channel when repeatWarnThreshold (config, default 3) identical rounds pile up. The warning never enters conversation history.
+
+  Waiting calls are exempt by design: sleep/poll/watch/timeout/until idioms legitimately repeat identical calls with identical output until the awaited thing flips (CI runs, semantic-release finishing), so those never count - in the name or the serialized arguments.
+
+  Also hardens nativeToolResultContent: an empty tool result must not travel as empty content. A call whose result the model cannot see gets repeated (same failure class already documented and fixed for the legacy path); upstream always carries a real content string, so empty becomes a single space.
+
+### Bug Fixes
+
+* fix(config): enable server web search by default (desktop parity)
+
+  The desktop-parity decision made server.enableWebSearch true, the README and custom-tools docs already document it as on-by-default, but the defaults yaml was never flipped - the docs have lied since February. Server default is now true like the Lumo website; the CLI keeps false. Editor copy rewritten: tools ride every request, the toggle is the single budget control, no intent gating.
+* fix(images): desktop-parity tool offering, configurable loop cap
+
+  Linguistic intent gating (verb/noun regexes across four languages) produced false negatives no upstream client has: Germanic verb-final order ('ein avatar erstellen') matched nothing, and a neutral reply to a generated image made the model deny its own image capability. Desktop advertises image tools on every generation request (lumo-api-client getTools) and lets the model decide - the proxy now aligns with that. The dead web-intent module (asksForWeb heuristic, unused since the web-tools parity change) is removed.
+
+  What stays are the structural boundaries the desktop never needs (human clients send one request per message; agents send tool loops): helper requests (title/compaction) and agent-made turns never see tools, and a tool loop that produced imageToolsLoopCap images (config, default 3) stops getting them - runaway generation was the original motivation for gating. Cap 0 disables the cap entirely (unlimited); only a positive cap withdraws tools - a 0 previously compared >= 0 and switched image tools off on EVERY request.
+
 ## [1.1.0-dev.3](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.2...v1.1.0-dev.3) (2026-12-05)
 
 ### Features
