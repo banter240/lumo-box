@@ -1,3 +1,11 @@
+## [1.1.0-dev.5](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.4...v1.1.0-dev.5) (2026-12-06)
+
+### Bug Fixes
+
+* fix(config): coerce legacy tls.enabled booleans instead of rejecting them
+
+  tls.enabled became an auto/on/off enum without a migration path: a config.yaml carrying the previous schema's enabled: true failed validation and crash-looped the container on upgrade - observed on a production box after pulling the new dev image. Booleans now coerce to their old meaning (true -> on, false -> off) during validation.
+
 ## [1.1.0-dev.4](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.3...v1.1.0-dev.4) (2026-12-06)
 
 ### Features
