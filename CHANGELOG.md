@@ -1,3 +1,34 @@
+## [1.1.0-dev.6](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.5...v1.1.0-dev.6) (2026-12-06)
+
+### Features
+
+* feat(native): functional web-tool collision gate (Lumo Code parity)
+
+  Lumo Code never offers Proton's web tools alongside its own web__fetch;
+  OpenCode brings webfetch/websearch, so the native web pair became a
+  functional duplicate inviting misrouted calls. hasHostWebTools detects
+  well-known host web tool names (webfetch, websearch, browser__fetch,
+  web__fetch, ...) and client.ts withholds web_search/web_extract when a
+  native-mode client ships its own. weather/stock/cryptocurrency have no
+  host equivalents and ride along; legacy routing untouched.
+* feat(native): Lumo Code transport parity — system channel, terse, compaction defaults, code-mode hint
+
+  Wire-observed Lumo Code 0.5.19 contract, applied to native-mode requests:
+
+  - injectInto supports 'system': instructions ride a leading role:'system'
+    message instead of being glued into user turns. Native mode always
+    resolves to 'system' (with or without tools); legacy keeps first/last
+    and the editor toggle is gated to legacy only.
+  - terse: shared config (enabled by default, appliesTo 'no-system',
+    prompt override). Injected when the client brings no system prompt,
+    suppressed in JSON mode — mirrors Lumo Code's reply-style block.
+  - compaction default flipped to enabled; forTools stubs now carry a
+    refetch notice so the model re-reads instead of guessing.
+  - code-mode hint: when the client advertises an 'execute' tool, a short
+    hint (default on, customTools.codeModeHint kill switch) teaches the
+    model to discover hidden Code Mode tools instead of guessing.
+  - skills.enabled defaults to true (desktop parity).
+
 ## [1.1.0-dev.5](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.4...v1.1.0-dev.5) (2026-12-06)
 
 ### Bug Fixes
