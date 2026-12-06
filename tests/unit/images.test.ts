@@ -10,12 +10,12 @@ import {
   generatedImageMarkdown,
   stableImageId,
   imagePayloadChars,
-  shouldOfferImageTools,
   selectImageTools,
 } from "../../src/proton/image-encryption.js";
 import {
   selectNativeTools,
   dropCollidingClientTools,
+  IMAGE_TOOLS,
 } from "../../src/lumo-client/native-tools.js";
 import { Role, type Turn } from "../../src/lumo-client/types.js";
 import { decryptUint8Array } from "@lumo/crypto/index.js";
@@ -164,23 +164,33 @@ describe("dropCollidingClientTools", () => {
   });
 });
 
-describe("shouldOfferImageTools", () => {
+describe("selectImageTools", () => {
   const user = (content: string, images?: ReturnType<typeof img>[]): Turn => ({
     role: Role.User,
     content,
     ...(images ? { images } : {}),
   });
+  const asst = (content: string, images?: ReturnType<typeof img>[]): Turn => ({
+    role: Role.Assistant,
+    content,
+    ...(images ? { images } : {}),
+  });
+  const toolResult = user("[Tool Result: bash]\nok");
 
+  // Structural exclusion: agent infrastructure turns are not real requests.
   it("ignores OpenCode instruction notices (skills list, date)", () => {
     const skills =
       "The available skills have changed. This list supersedes the previous available skills list.\n- image-gen: Generate images and draw illustrations\n- web: search the web for the latest news";
+    // Notices layered over an older REAL user message keep the tools:
+    // desktop parity — the model decides, infra noise must not hide capability.
     expect(
       selectImageTools([
         user("tu as redémarré la ressource ?"),
         { role: Role.Assistant, content: "ok" },
         user(skills),
       ]),
-    ).toEqual([]);
+    ).toEqual([...IMAGE_TOOLS]);
+    // A notice as the only turn: nothing genuine to answer, no tools.
     expect(
       selectImageTools([user("Today's date is now: Fri Nov 13 2026")]),
     ).toEqual([]);
@@ -198,7 +208,9 @@ describe("shouldOfferImageTools", () => {
       "## Next Move",
       "1. Chercher sur internet la dernière version d'ox_lib",
     ].join("\n");
+    // Pure checkpoint: no genuine user message, no tools.
     expect(selectImageTools([user(checkpoint)])).toEqual([]);
+    // A real message earlier in the loop survives notices stacked on top.
     expect(
       selectImageTools([
         user("dessine-moi un chat"),
@@ -206,185 +218,82 @@ describe("shouldOfferImageTools", () => {
         user("Fais un résumé"),
         user('<shell id="sh_1" state="completed" command="x">image</shell>'),
       ]),
-    ).toEqual([]);
-  });
-  const asst = (content: string, images?: ReturnType<typeof img>[]): Turn => ({
-    role: Role.Assistant,
-    content,
-    ...(images ? { images } : {}),
-  });
-  const toolResult = user("[Tool Result: bash]\nok");
-
-  it("offers tools when the user asks for a picture", () => {
-    for (const text of [
-      "Dessine-moi un chat roux",
-      "génère une image de montagne",
-      "Peux-tu me créer un logo ?",
-      "make a logo for my app",
-      "Create an app icon",
-      "draw a cat",
-      "Pinta un gato",
-      "Male einen Hund",
-      "genera un'immagine di un cane",
-    ]) {
-      expect(shouldOfferImageTools([user(text)]), text).toBe(true);
-    }
-  });
-
-  it("does not offer tools for ordinary requests or mere mentions of images", () => {
-    for (const text of [
-      "Corrige le bug dans server.ts",
-      "lance les tests",
-      "Pourquoi cette image ne s'affiche pas dans le README ?",
-      "update the docker image",
-      "crée une image docker pour le projet",
-      "the avatar component crashes",
-    ]) {
-      expect(shouldOfferImageTools([user(text)]), text).toBe(false);
-    }
-  });
-
-  it("offers tools when the user attaches an image, even with neutral text", () => {
-    expect(shouldOfferImageTools([user("ok", [img("1")])])).toBe(true);
-  });
-
-  it("picks only the tools the message asks for", () => {
-    // Screenshot sent for context: describe only, never edit or generate.
-    expect(
-      selectImageTools([
-        user("Voici mon serveur FiveM, explore le code pour trouver le bug", [
-          img("1"),
-        ]),
-      ]),
-    ).toEqual(["describe_image"]);
-    expect(
-      selectImageTools([
-        user("ajoute un script de spawn, voir la capture", [img("1")]),
-      ]),
-    ).toEqual(["describe_image"]);
-    // Explicit edit of the attached picture.
-    expect(
-      selectImageTools([
-        user("change la couleur du t-shirt sur cette photo en rouge", [
-          img("1"),
-        ]),
-      ]).sort(),
-    ).toEqual(["describe_image", "edit_image"]);
-    // Generation without attachment.
-    expect(selectImageTools([user("dessine un chat")])).toEqual([
-      "generate_image",
-    ]);
-    // Follow-up on a generated image.
-    const history = [
-      user("dessine un chat"),
-      asst('<lumo-image id="a" source="assistant" />', [img("a")]),
-    ];
-    expect(
-      selectImageTools([...history, user("rends-le bleu")]).sort(),
-    ).toEqual(["describe_image", "edit_image"]);
-    // A neutral direct reply keeps describe_image so the model cannot deny
-    // its image capability (regression: an agent user asked "wo liegt die
-    // file", no intent matched, and the model claimed the image was never
-    // generated).
-    expect(
-      selectImageTools([
-        ...history,
-        user("wo liegt die file ich finde sie net"),
-      ]),
-    ).toEqual(["describe_image"]);
-    // Replying thanks and moving on to something unrelated: the tools stay
-    // visible (capability), but nothing auto-triggers without intent.
-    expect(
-      selectImageTools([...history, user("merci, maintenant lis server.ts")]),
-    ).toEqual(["describe_image"]);
-  });
-
-  it("offers attachment tools only on the direct reply to the image", () => {
-    const withImg = user("explore ce code pour trouver le bug", [img("1")]);
-    expect(selectImageTools([withImg])).toEqual(["describe_image"]);
-    // Tool-loop step: the image turn is re-sent with a tool result after it.
-    expect(
-      selectImageTools([
-        withImg,
-        { role: Role.Assistant, content: "checking" },
-        toolResult,
-      ]),
-    ).toEqual([]);
-    // Assistant already replied; a later turn without an image gets nothing.
-    expect(
-      selectImageTools([
-        withImg,
-        { role: Role.Assistant, content: "je vois le serveur" },
-        user("ok"),
-      ]),
-    ).toEqual([]);
-  });
-
-  it("ignores image markers when looking for intent", () => {
-    expect(
-      shouldOfferImageTools([user('<lumo-image id="1" source="user" /> ok')]),
-    ).toBe(false);
+    ).toEqual([...IMAGE_TOOLS]);
   });
 
   it("never offers tools on title / compaction requests", () => {
     expect(
-      shouldOfferImageTools(
+      selectImageTools(
         [user("dessine un chat")],
         "You are a title generator. You output ONLY a thread title. Nothing else.",
       ),
-    ).toBe(false);
+    ).toEqual([]);
     const history = [
       user("dessine un chat"),
       asst('<lumo-image id="a" source="assistant" />', [img("a")]),
     ];
     expect(
-      shouldOfferImageTools([
+      selectImageTools([
         ...history,
         user(
           "You MUST summarize the conversation above into a structured summary.",
         ),
       ]),
-    ).toBe(false);
+    ).toEqual([]);
   });
 
-  it("does not offer tools just because an older image is in the history", () => {
+  it("offers ALL image tools on every genuine user message (desktop parity)", () => {
+    // Desktop parity: the MODEL decides whether to call a tool, not a keyword
+    // filter. Ordinary requests, mere image mentions, exotic word order —
+    // all see the same three tools, like the Lumo web client on every send.
+    for (const text of [
+      "Dessine-moi un chat roux",
+      "versuch ein avatar zu erstellen",
+      "mach mir ein bild von einer katze",
+      "Corrige le bug dans server.ts",
+      "lance les tests",
+      "update the docker image",
+      "the avatar component crashes",
+      "ok", // neutral reply to a generated image: capability stays visible
+      '<lumo-image id="1" source="user" /> ok',
+    ]) {
+      expect(selectImageTools([user(text)]), text).toEqual([...IMAGE_TOOLS]);
+    }
+    // Attachment with neutral text, image mention in history — same tools.
+    expect(selectImageTools([user("ok", [img("1")])])).toEqual([
+      ...IMAGE_TOOLS,
+    ]);
     expect(
-      shouldOfferImageTools([
+      selectImageTools([
         user("dessine un chat"),
         asst('<lumo-image id="a" source="assistant" />', [img("a")]),
-        user("merci"),
-        asst("De rien !"),
         user("corrige le bug dans server.ts"),
       ]),
-    ).toBe(false);
+    ).toEqual([...IMAGE_TOOLS]);
   });
 
-  it("does not re-draw on tool-loop steps after an image was generated", () => {
-    expect(
-      shouldOfferImageTools([
-        user("dessine un chat"),
-        asst('<lumo-image id="a" source="assistant" />', [img("a")]),
-        toolResult,
-      ]),
-    ).toBe(false);
-  });
-
-  it("allows follow-up edits on a conversation with images, but not mid tool loop", () => {
-    const history = [
+  it("withdraws tools once a tool loop hits the image cap", () => {
+    const after = (n: number) => [
       user("dessine un chat"),
-      asst('<lumo-image id="a" source="assistant" />', [img("a")]),
+      ...Array.from({ length: n }, (_, i) =>
+        asst(`<lumo-image id="${i}" source="assistant" />`, [img(`${i}`)]),
+      ),
+      toolResult,
     ];
-    expect(shouldOfferImageTools([...history, user("rends-le bleu")])).toBe(
-      true,
-    );
-    expect(
-      shouldOfferImageTools([
-        ...history,
-        user("lis server.ts"),
-        asst("```json\n{}\n```"),
-        toolResult,
-      ]),
-    ).toBe(false);
+    // Below the cap the loop keeps its tools (analyze, compare, follow-up).
+    expect(selectImageTools(after(1))).toEqual([...IMAGE_TOOLS]);
+    expect(selectImageTools(after(2))).toEqual([...IMAGE_TOOLS]);
+    // At the default cap (3) the runaway-generation guard kicks in.
+    expect(selectImageTools(after(3))).toEqual([]);
+    // The cap is configurable (server.imageToolsLoopCap).
+    expect(selectImageTools(after(1), undefined, 1)).toEqual([]);
+    expect(selectImageTools(after(3), undefined, 5)).toEqual([...IMAGE_TOOLS]);
+    // Cap 0 disables the guard entirely: images never withdraw the tools.
+    expect(selectImageTools(after(9), undefined, 0)).toEqual([...IMAGE_TOOLS]);
+    // A fresh user message opens a new loop.
+    expect(selectImageTools([...after(3), user("rends-le bleu")])).toEqual([
+      ...IMAGE_TOOLS,
+    ]);
   });
 });
 
@@ -404,7 +313,9 @@ describe("limitImages", () => {
       },
     ];
     const limited = limitImages(turns);
-    const ids = limited.flatMap((t) => t.images?.map((i) => i.image_id) ?? []);
+    const ids = limited.flatMap(
+      (t) => t.images?.map((item: { image_id: string }) => item.image_id) ?? [],
+    );
     expect(ids).toHaveLength(MAX_IMAGES_PER_REQUEST);
     expect(ids.slice(-5)).toEqual(["b0", "b1", "b2", "b3", "b4"]);
     expect(ids[0]).toBe("a3");

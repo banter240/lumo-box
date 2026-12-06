@@ -384,10 +384,16 @@ server:
   # Native image tools: generate_image, edit_image, describe_image (like the
   # Lumo website). Generated images are streamed back as markdown data URLs
   # (![lumo:<id>](data:image/png;base64,...)), U2L-decrypted in the proxy.
-  # Counts against your Lumo image allowance. On by default: advertising is
-  # intent-gated (tools are offered only when the request is about images);
-  # turn off to keep image spending at zero.
+  # Counts against your Lumo image allowance. On by default: desktop parity —
+  # tools ride every real user request and the MODEL decides whether to call
+  # them; turn off to keep image spending at zero.
   enableImageTools: true
+
+  # Max images generated in one agent tool loop before image tools are
+  # withdrawn (runaway-loop protection; agents can run dozens of requests
+  # per user message). Analyzing/describing stays possible below the cap.
+  # 0 DISABLES the guard (unlimited). Default: 3.
+  imageToolsLoopCap: 3
 
   # Honor tools[] from the client (OpenCode, HA, …). Off = ignore client tools.
   # WARNING: When on, Lumo can trigger actions via those clients.

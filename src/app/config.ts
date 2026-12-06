@@ -417,6 +417,8 @@ const sharedMergedFields = {
   skills: skillsConfigSchema,
   enableWebSearch: z.boolean(),
   enableImageTools: z.boolean(),
+  // Max images per agent tool loop before tools are withdrawn; 0 = unlimited.
+  imageToolsLoopCap: z.number().int().min(0).default(3),
 };
 
 const serverMergedConfigSchema = z
@@ -640,6 +642,7 @@ export const getCommandsConfig = () => getConfig().commands;
 export const getUpdatesConfig = () => getConfig().updates;
 export const getEnableWebSearch = () => getConfig().enableWebSearch;
 export const getEnableImageTools = () => getConfig().enableImageTools;
+export const getImageToolsLoopCap = () => getConfig().imageToolsLoopCap;
 export type UpdatesConfig = z.infer<typeof updatesConfigSchema>;
 export type PacingConfig = z.infer<typeof pacingConfigSchema>;
 export type CompactionConfig = z.infer<typeof compactionConfigSchema>;

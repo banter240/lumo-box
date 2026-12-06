@@ -971,8 +971,13 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.enableImageTools": {
     label: "Native image tools",
-    hint: "Lumo generate_image, edit_image, describe_image. On by default (intent-gated). Uses your Lumo image allowance.",
-    more: "On: Lumo can create and edit images like the website. Tools are offered only when the request is about images (asks for a picture, attaches one, or asks to change one), never on title/summary helpers. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups. Off = no image tools advertised at all, image spending stays zero.",
+    hint: "Lumo generate_image, edit_image, describe_image. On by default (desktop parity). Uses your Lumo image allowance.",
+    more: "On: image tools ride every real user request like the Lumo website — the MODEL decides whether to call them, no keyword gating. Only helper requests (title/summary) and runaway agent tool loops (see imageToolsLoopCap) are excluded. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups. Off = no image tools advertised at all, image spending stays zero.",
+  },
+  "server.imageToolsLoopCap": {
+    label: "Image loop cap",
+    hint: "Max images generated in one agent tool loop before the tools are withdrawn. Default 3.",
+    more: "Agent clients run many requests per user message; without a cap a confused loop can burn your whole image allowance generating pictures nobody asked for. Once the assistant turns after the last real user message carry this many images, image tools are no longer advertised until the next user message. Analyzing, describing, and comparing stay possible below the cap. 0 DISABLES the guard (unlimited).",
   },
   "server.customTools.enabled": {
     label: "Honor client tools",
@@ -1093,6 +1098,10 @@ const COPY: Record<string, FieldCopy> = {
   "cli.enableImageTools": {
     label: "CLI native image tools",
     hint: "Native image generation/editing in the CLI. Same as the server toggle.",
+  },
+  "cli.imageToolsLoopCap": {
+    label: "CLI image loop cap",
+    hint: "Max images per agent tool loop before tools are withdrawn. Same as the server setting.",
   },
   "cli.localActions.enabled": {
     label: "Run local code blocks",
@@ -1564,7 +1573,11 @@ export function fieldCategory(path: string): string {
     path === "server.customTools.prefix"
   )
     return "toolsGeneral";
-  if (path === "server.enableWebSearch" || path === "server.enableImageTools")
+  if (
+    path === "server.enableWebSearch" ||
+    path === "server.enableImageTools" ||
+    path === "server.imageToolsLoopCap"
+  )
     return "toolsGeneral";
   if (path.startsWith("server.metrics.")) return "metrics";
   if (path.startsWith("webapp.schedules.")) return "webappSchedules";

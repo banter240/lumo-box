@@ -59,6 +59,7 @@ import {
   tryGetServerConfig,
   getEnableWebSearch,
   getEnableImageTools,
+  getImageToolsLoopCap,
   getServerConfig,
   getPacingConfig,
 } from "../app/config.js";
@@ -805,7 +806,7 @@ export class LumoClient {
       : options.imageToolsOverride
         ? options.imageToolsOverride
         : !isBounce
-          ? selectImageTools(turns, instructions)
+          ? selectImageTools(turns, instructions, getImageToolsLoopCap())
           : [];
     if (offerImageTools.length > 0)
       logger.info(

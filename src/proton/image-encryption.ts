@@ -21,6 +21,7 @@ import {
   type Turn,
   TOOL_RESULT_PREFIX,
 } from "../lumo-client/types.js";
+import { IMAGE_TOOLS } from "../lumo-client/native-tools.js";
 
 /** Upstream MAX_IMAGES_PER_REQUEST: older images beyond this are dropped. */
 export const MAX_IMAGES_PER_REQUEST = 10;
@@ -264,103 +265,6 @@ export async function encryptTurnImages<T extends Turn>(
   );
 }
 
-const words = (list: string[]) =>
-  "(?<!\\p{L})(?:" + list.join("|") + ")(?!\\p{L})";
-
-/** Verbs that ask for a picture on their own ("dessine un chat", "draw a cat"). */
-const DRAW_VERBS = [
-  "dessine\\p{L}*",
-  "dessiner",
-  "draw",
-  "draws",
-  "drawing",
-  "drew",
-  "sketch\\p{L}*",
-  "illustre\\p{L}*",
-  "illustrate\\p{L}*",
-  "peins",
-  "peignez",
-  "peindre",
-  "paint",
-  "paints",
-  "painting",
-  "pinta\\p{L}*",
-  "pinte\\p{L}*",
-  "malen",
-  "male(?=\\s+(?:ein|mir))",
-  "zeichne\\p{L}*",
-  "dibuj\\p{L}*",
-  "disegna\\p{L}*",
-  "desenh\\p{L}*",
-];
-
-/** Verbs that ask for a picture when an image noun follows ("génère une image"). */
-const CREATE_VERBS = [
-  "g[ée]n[èée]r\\p{L}*",
-  "cr[ée]e[rsz]?",
-  "fais",
-  "faites",
-  "faire",
-  "imagine\\p{L}*",
-  "produi\\p{L}*",
-  "make",
-  "makes",
-  "create\\p{L}*",
-  "generate\\p{L}*",
-  "design\\p{L}*",
-  "render",
-  "genera\\p{L}*",
-  "crea\\p{L}*",
-  "haz",
-  "erstell\\p{L}*",
-  "generier\\p{L}*",
-  "mach\\p{L}*",
-  "gera\\p{L}*",
-  "cria\\p{L}*",
-  "fa[cç]a",
-];
-
-const IMAGE_NOUNS = [
-  "images?",
-  "img",
-  "pictures?",
-  "pics?",
-  "photos?",
-  "fotos?",
-  "illustrations?",
-  "dessins?",
-  "drawings?",
-  "paintings?",
-  "peintures?",
-  "sketch(?:es)?",
-  "logos?",
-  "ic[oô]nes?",
-  "icons?",
-  "wallpapers?",
-  "fonds? d['’]\\s?[ée]cran",
-  "posters?",
-  "affiches?",
-  "portraits?",
-  "avatars?",
-  "artwork",
-  "imagen(?:es)?",
-  "imagens?",
-  "immagin[ei]",
-  "bild(?:er)?",
-  "disegno",
-  "dibujo",
-  "desenho",
-];
-
-const DRAW_RE = new RegExp(words(DRAW_VERBS), "iu");
-const CREATE_IMAGE_RE = new RegExp(
-  words(CREATE_VERBS) + "[^.?!\\n]{0,40}?" + words(IMAGE_NOUNS),
-  "iu",
-);
-/** "docker image", "image de base"...: not pictures. */
-const NOT_A_PICTURE_RE =
-  /(?:docker|container|conteneur|oci|disk|disque|iso|vm|base|os|system|syst[eè]me)\s+images?|images?\s+(?:docker|de\s+base|disque|iso|du\s+conteneur)/giu;
-
 /** Agent background requests (OpenCode title generation, compaction) must never draw. */
 const HELPER_REQUEST_RE =
   /title generator|thread title|generate a (?:short )?title|summari[sz]e the conversation|structured summary|existing checkpoint/i;
@@ -391,146 +295,46 @@ function isGenuineUserTurn(turn: Turn): boolean {
 
 const hasImages = (t: Turn | undefined) => (t?.images?.length ?? 0) > 0;
 
-/** True if the text asks for a picture to be made. */
-export function asksForImage(text: string): boolean {
-  const clean = text.replace(MARKER_RE, " ").replace(NOT_A_PICTURE_RE, " ");
-  return DRAW_RE.test(clean) || CREATE_IMAGE_RE.test(clean);
-}
-
-/** Verbs that ask to change an existing picture ("rends-le bleu", "remove the background"). */
-const EDIT_VERBS = [
-  "[ée]dit\\p{L}*",
-  "modifi\\p{L}*",
-  "retouch\\p{L}*",
-  "transform\\p{L}*",
-  "chang\\p{L}*",
-  "recolor\\p{L}*",
-  "colori\\p{L}*",
-  "rends",
-  "rendez",
-  "rendre",
-  "make",
-  "mets",
-  "mettez",
-  "mettre",
-  "ajoute\\p{L}*",
-  "add",
-  "enl[èe]v\\p{L}*",
-  "supprime\\p{L}*",
-  "remove\\p{L}*",
-  "efface\\p{L}*",
-  "erase",
-  "replace\\p{L}*",
-  "remplace\\p{L}*",
-  "turn",
-  "convert\\p{L}*",
-  "recadre\\p{L}*",
-  "crop\\p{L}*",
-  "agrandi\\p{L}*",
-  "upscale",
-  "cambia\\p{L}*",
-  "bearbeit\\p{L}*",
-  "[äa]e?nder\\p{L}*",
-  "modifica\\p{L}*",
-  "mude",
-  "muda\\p{L}*",
-];
-const EDIT_RE = new RegExp(words(EDIT_VERBS), "iu");
-const PICTURE_REFS = [
-  ...IMAGE_NOUNS,
-  "screenshots?",
-  "captures?(?: d['’]\\s?[ée]cran)?",
-];
-/** Edit verb and the picture it acts on in the same clause ("change … sur cette photo"). */
-const EDIT_PICTURE_RE = new RegExp(
-  words(EDIT_VERBS) +
-    "[^.?!\\n,;]{0,60}?" +
-    words(PICTURE_REFS) +
-    "|" +
-    words(PICTURE_REFS) +
-    "[^.?!\\n,;]{0,30}?" +
-    words(EDIT_VERBS),
-  "iu",
-);
-
-/** True if the text asks to change a picture. With `needsPictureRef`, it must also name it. */
-export function asksForImageEdit(
-  text: string,
-  needsPictureRef: boolean,
-): boolean {
-  const clean = text.replace(MARKER_RE, " ").replace(NOT_A_PICTURE_RE, " ");
-  return needsPictureRef ? EDIT_PICTURE_RE.test(clean) : EDIT_RE.test(clean);
-}
-
 /**
  * Which of Lumo's image tools to advertise on this request (possibly none).
  *
- * The web client only talks to Lumo with a human typing, but agent clients (OpenCode)
- * send many requests per user message: tool-loop steps, bounces, title generation,
- * compaction, screenshots attached for context. Advertising every image tool on all of
- * them makes Lumo draw or edit images nobody asked for. So, based on the last real
- * user message:
- * - asks for a picture -> generate_image;
- * - attached an image -> describe_image, plus edit_image only if it asks to change
- *   the picture (a screenshot sent for context is never edited);
- * - directly answers an assistant message that showed an image -> describe_image
- *   always (the model must keep knowing it can act on the picture — without
- *   it, agents denied ever having generated one when a later turn matched no
- *   intent regex), plus edit_image when the text asks for a change.
- * Never on helper requests (title / summary), nor again on tool-loop steps once an
- * image was generated after that message.
+ * Desktop parity (lumo-api-client getTools): image tools ride EVERY generation
+ * request while the feature is on — the MODEL decides whether to call them, not
+ * a keyword filter. The old linguistic gating (verb/noun regexes across four
+ * languages) starved legitimate requests: Germanic verb-final order ("ein
+ * avatar erstellen") matched nothing, and a neutral reply to a generated image
+ * made the model deny its own image capability. Both failures were false
+ * negatives of regex intent matching; upstream has none of it.
+ *
+ * What remains are the structural boundaries the desktop never needs (human
+ * clients send one request per message; agents send tool loops):
+ * - helper requests (title / compaction) never see tools;
+ * - a tool loop that has already produced `loopCap` images stops getting
+ *   them (agents historically generated endless images nobody asked for —
+ *   the original motivation for gating). Analyzing, comparing, and follow-up
+ *   edits within a loop stay possible; only runaway generation is capped.
+ *   loopCap 0 disables the cap entirely (unlimited).
  */
 export function selectImageTools(
   turns: Turn[],
   instructions?: string,
+  loopCap = 3,
 ): ToolName[] {
   if (instructions && HELPER_REQUEST_RE.test(instructions)) return [];
 
   let g = turns.length - 1;
   while (g >= 0 && !isGenuineUserTurn(turns[g])) g--;
   if (g < 0) return [];
+  if (HELPER_REQUEST_RE.test(turns[g].content ?? "")) return [];
 
-  const user = turns[g];
-  const text = user.content ?? "";
-  if (HELPER_REQUEST_RE.test(text)) return [];
-  // Tool-loop guard, desktop-inspired narrowing: only suppress when the
-  // image was generated AFTER this user message within the SAME tool loop
-  // (the turns in between are tool results, not a fresh user reply). A
-  // new user turn replying to the image (agents replay the assistant
-  // image in history) must still get edit/describe offers — killing the
-  // tools there made the model claim it had no image capability at all.
   const afterUser = turns.slice(g + 1);
-  const freshUserReply = afterUser.some((t) => isGenuineUserTurn(t));
-  if (
-    !freshUserReply &&
-    afterUser.some((t) => t.role === Role.Assistant && hasImages(t))
-  )
-    return [];
+  const generatedAfter = afterUser.filter(
+    (t) => t.role === Role.Assistant && hasImages(t),
+  ).length;
+  // Cap 0 disables the guard (unlimited): only a positive cap withdraws tools.
+  if (loopCap > 0 && generatedAfter >= loopCap) return [];
 
-  const tools = new Set<ToolName>();
-  if (asksForImage(text)) tools.add("generate_image");
-  // Attachment tools only on the direct reply to the image: tool-loop
-  // steps re-send the same history and would keep re-describing it.
-  if (hasImages(user) && g === turns.length - 1) {
-    tools.add("describe_image");
-    if (asksForImageEdit(text, true)) tools.add("edit_image");
-  }
-
-  // Direct reply to a generated image: always offer describe_image so the
-  // model keeps its image capability (a neutral "where is the file" matched
-  // no intent regex and the model then denied the image ever existed).
-  const latestIsUser = g === turns.length - 1;
-  const previous = turns[g - 1];
-  if (
-    latestIsUser &&
-    previous?.role === Role.Assistant &&
-    hasImages(previous)
-  ) {
-    tools.add("describe_image");
-    if (asksForImageEdit(text, false)) tools.add("edit_image");
-  }
-
-  return [...tools];
+  return [...IMAGE_TOOLS];
 }
 
 /**
@@ -547,14 +351,6 @@ export function latestUserRequestText(
   if (g < 0) return null;
   const text = (turns[g].content ?? "").replace(MARKER_RE, " ");
   return HELPER_REQUEST_RE.test(text) ? null : text;
-}
-
-/** Whether any image tool would be advertised on this request. */
-export function shouldOfferImageTools(
-  turns: Turn[],
-  instructions?: string,
-): boolean {
-  return selectImageTools(turns, instructions).length > 0;
 }
 
 /** Safety net: true if any image would be sent in plaintext. */
