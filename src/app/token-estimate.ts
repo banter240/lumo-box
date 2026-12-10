@@ -14,6 +14,10 @@ export const AUTO_TOKEN_CALIBRATION = TOKEN_ESTIMATE.AUTO_CALIBRATION;
 export const AUTO_BYTES_PER_TOKEN =
   TOKEN_ESTIMATE.NAIVE_BYTES_PER_TOKEN / TOKEN_ESTIMATE.AUTO_CALIBRATION;
 
+/** Flat token estimate per image (upstream llm/compaction/constants.ts
+ * IMAGE_TOKEN_ESTIMATE; base64 bytes are never counted as text). */
+export const IMAGE_TOKEN_ESTIMATE = 2_000;
+
 export type PromptTokenEstimator = "auto" | "off" | number;
 
 export function estimatePromptTokens(
@@ -25,4 +29,10 @@ export function estimatePromptTokens(
   const bytesPerToken =
     typeof estimator === "number" ? estimator : AUTO_BYTES_PER_TOKEN;
   return Math.ceil((utf8Bytes / bytesPerToken) * factor);
+}
+
+/** Upstream parity (llm/requestContextUsage.ts estimateRequestContextUsage):
+ * image payloads count as a flat per-image estimate, not by base64 length. */
+export function estimateImageTokens(images: number): number {
+  return images * IMAGE_TOKEN_ESTIMATE;
 }

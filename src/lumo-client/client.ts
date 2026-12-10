@@ -70,7 +70,10 @@ import {
   isToolCallNarration,
   isBounceableBlankReply,
 } from "../api/tools/announce.js";
-import { estimatePromptTokens } from "../app/token-estimate.js";
+import {
+  estimateImageTokens,
+  estimatePromptTokens,
+} from "../app/token-estimate.js";
 import { injectInstructionsIntoTurns } from "./instructions.js";
 import {
   NativeToolCallProcessor,
@@ -592,8 +595,10 @@ export class LumoClient {
     });
 
     // Byte-based estimate, used ONLY as fallback when the usage chunk
-    // carries no prompt_tokens. Image payloads are excluded: base64 bytes
-    // are not text tokens and would trigger early compaction.
+    // carries no prompt_tokens. Images count flat per image (upstream
+    // estimateRequestContextUsage); their base64 payload is subtracted
+    // because it is not text.
+    const imageCount = countImages(processedTurns);
     const bytes = Math.max(
       0,
       Buffer.byteLength(JSON.stringify(body), "utf8") -
@@ -601,11 +606,12 @@ export class LumoClient {
     );
     // Server-only knobs; outside the server (CLI) degrade to schema defaults.
     const serverConfig = tryGetServerConfig();
-    const estimatedPromptTokens = estimatePromptTokens(
-      bytes,
-      serverConfig?.promptTokenEstimation ?? "auto",
-      serverConfig?.promptTokenEstimationFactor ?? 1.0,
-    );
+    const estimatedPromptTokens =
+      estimatePromptTokens(
+        bytes,
+        serverConfig?.promptTokenEstimation ?? "auto",
+        serverConfig?.promptTokenEstimationFactor ?? 1.0,
+      ) + estimateImageTokens(imageCount);
 
     // Human-like pacing; the caller classified the plan from the raw turns.
     await paceOutgoingRequest(params.plan);
@@ -755,10 +761,11 @@ export class LumoClient {
     const activeClientTools = nativeMode ? clientTools : undefined;
     const coachAnnounce = coachAnnounceWithoutTool && !isBounce && !nativeMode;
 
-    // Repeat guard: agent tool loops close OUTSIDE the proxy, so a stuck
-    // model re-issues identical calls across requests. Detected here — the
-    // one funnel for every route — and warned via instructions (never
-    // persisted as history). Waits (poll/sleep/watch) are exempt by design.
+    // Repeat guard: agent tool loops close OUTSIDE the proxy. Fires only on
+    // ACTIONABLE repeated results (definitive empty-success, failure, uniform
+    // success); inconclusive ones ("still running") repeat legitimately. The
+    // warning carries the last result verbatim so the model can judge false
+    // flags itself. Rides the non-persisted instruction channel.
     const repeatThreshold =
       serverConfig?.customTools.recovery.repeatWarnThreshold ?? 3;
     const stuckCall =
@@ -768,7 +775,7 @@ export class LumoClient {
     let stuckInstruction: string | undefined;
     if (stuckCall) {
       logger.warn(
-        { tool: stuckCall.name, count: stuckCall.count },
+        { tool: stuckCall.name, count: stuckCall.count, kind: stuckCall.kind },
         "Detected stuck tool-call loop; warning the model",
       );
       stuckInstruction = buildStuckWarning(stuckCall);

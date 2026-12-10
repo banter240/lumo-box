@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   detectRepeatedToolCall,
   buildStuckWarning,
+  classifyResult,
 } from "../../src/lumo-client/repeat-guard.js";
 import { Role, type Turn } from "../../src/lumo-client/types.js";
 
@@ -15,15 +16,40 @@ const result = (content: string): Turn => ({
 });
 const user = (content: string): Turn => ({ role: Role.User, content });
 
+describe("classifyResult", () => {
+  it("reads exit-code semantics from host result text", () => {
+    expect(classifyResult("(no output, exit code 0)")).toBe("empty-success");
+    expect(classifyResult("exit code 0")).toBe("empty-success");
+    expect(classifyResult('{"stdout":"hits","exit_code":0}')).toBe("success");
+    expect(classifyResult("grep: no matches\nexit code 1")).toBe("failure");
+    expect(classifyResult("cat: /etc/shadow: Permission denied")).toBe(
+      "failure",
+    );
+    expect(classifyResult("ENoENT: file gone")).toBe("failure");
+  });
+
+  it("treats in-progress/not-ready texts as inconclusive", () => {
+    expect(classifyResult("release still running, check back")).toBe(
+      "inconclusive",
+    );
+    expect(classifyResult("job queued")).toBe("inconclusive");
+    expect(classifyResult("not ready yet, try again")).toBe("inconclusive");
+  });
+
+  it("counts genuinely empty output as definitive empty-success", () => {
+    expect(classifyResult("")).toBe("empty-success");
+  });
+});
+
 describe("detectRepeatedToolCall", () => {
   const FIND_ARGS = { command: "find /nonexistent -name 'ruma*'" };
 
-  it("detects the same call repeated past the threshold", () => {
+  it("fires on the today-classic: identical grep with '(no output, exit code 0)'", () => {
     const rounds = [user("find it")]
       .concat(
         ...Array.from({ length: 5 }, () => [
           call("shell", FIND_ARGS, `shell__${Math.random()}`),
-          result(""),
+          result("(no output, exit code 0)"),
         ]),
       )
       .flat();
@@ -32,27 +58,44 @@ describe("detectRepeatedToolCall", () => {
     expect(stuck!.count).toBeGreaterThanOrEqual(3);
     expect(stuck!.name).toBe("shell");
     expect(stuck!.sameResult).toBe(true);
+    expect(stuck!.kind).toBe("empty-success");
+    expect(stuck!.resultPreview).toBe("(no output, exit code 0)");
   });
 
-  it("does not fire below the threshold", () => {
-    const rounds = [
-      user("find it"),
-      call("shell", FIND_ARGS, "shell__a1"),
-      result(""),
-      call("shell", FIND_ARGS, "shell__a2"),
-      result(""),
-    ];
+  it("fires on repeated identical failures (exit code 1)", () => {
+    const rounds = [user("cat it")]
+      .concat(
+        ...Array.from({ length: 4 }, () => [
+          call("shell", { command: "cat /root/x" }, `shell__${Math.random()}`),
+          result("cat: /root/x: Permission denied"),
+        ]),
+      )
+      .flat();
+    const stuck = detectRepeatedToolCall(rounds, 3);
+    expect(stuck).not.toBeNull();
+    expect(stuck!.kind).toBe("failure");
+  });
+
+  it("does NOT fire while results are inconclusive (waiting on CI)", () => {
+    const rounds = [user("wait for CI")]
+      .concat(
+        ...Array.from({ length: 8 }, () => [
+          call(
+            "shell",
+            { command: "gh run view 42" },
+            `shell__${Math.random()}`,
+          ),
+          result("run 42 is still in progress"),
+        ]),
+      )
+      .flat();
     expect(detectRepeatedToolCall(rounds, 3)).toBeNull();
   });
 
-  it("never flags waiting calls (sleep/poll/watch)", () => {
+  it("never flags dedicated waiting tools (sleep/poll/watch)", () => {
     const waits: Array<[string, unknown]> = [
       ["sleep", { seconds: 10 }],
-      ["shell", { command: "kubectl wait --for=condition=ready pod/x" }],
-      ["shell", { command: "poll until semantic-release finishes" }],
       ["watch", { file: "/tmp/release.log" }],
-      ["shell", { command: "timeout 60 curl -sf http://ci.local" }],
-      ["shell", { command: "sleep 5 && check" }],
     ];
     for (const [name, args] of waits) {
       const rounds = [user("wait for CI")]
@@ -65,6 +108,17 @@ describe("detectRepeatedToolCall", () => {
         .flat();
       expect(detectRepeatedToolCall(rounds, 3), `${name}`).toBeNull();
     }
+  });
+
+  it("does not fire below the threshold", () => {
+    const rounds = [
+      user("find it"),
+      call("shell", FIND_ARGS, "shell__a1"),
+      result(""),
+      call("shell", FIND_ARGS, "shell__a2"),
+      result(""),
+    ];
+    expect(detectRepeatedToolCall(rounds, 3)).toBeNull();
   });
 
   it("stops the streak at the first differing round", () => {
@@ -93,18 +147,17 @@ describe("detectRepeatedToolCall", () => {
     expect(detectRepeatedToolCall(rounds, 3)).toBeNull();
   });
 
-  it("tolerates varying results (still stuck, but reported)", () => {
-    const rounds = [user("retry")]
-      .concat(
-        ...Array.from({ length: 4 }, () => [
-          call("shell", { command: "failing cmd" }, `shell__${Math.random()}`),
-          result("error attempt"),
-        ]),
-      )
-      .flat();
-    const stuck = detectRepeatedToolCall(rounds, 3);
-    expect(stuck).not.toBeNull();
-    expect(stuck!.sameResult).toBe(true);
+  it("tolerates reordered argument keys between host echoes", () => {
+    const rounds = [
+      user("x"),
+      call("shell", { a: 1, b: 2 }, "s1"),
+      result(""),
+      call("shell", { b: 2, a: 1 }, "s2"),
+      result(""),
+      call("shell", { a: 1, b: 2 }, "s3"),
+      result(""),
+    ];
+    expect(detectRepeatedToolCall(rounds, 3)).not.toBeNull();
   });
 
   it("reads legacy-mode json-fenced call turns too", () => {
@@ -137,15 +190,23 @@ describe("detectRepeatedToolCall", () => {
 });
 
 describe("buildStuckWarning", () => {
-  it("names the tool, the count, and demands a change of course", () => {
+  it("states the observation, attaches the verbatim result, and stops the repeat", () => {
     const warning = buildStuckWarning({
       name: "shell",
-      args: '{"command":"find"}',
+      args: '{"command":"grep -n MasterKeysBundle types.ts"}',
       count: 5,
       sameResult: true,
+      kind: "empty-success",
+      resultPreview: "(no output, exit code 0)",
     });
     expect(warning).toContain("shell");
     expect(warning).toContain("5");
-    expect(warning.toLowerCase()).toContain("loop");
+    expect(warning).toContain("Observation");
+    // Evidence over verdict: the model judges the false-flag risk itself.
+    expect(warning).toContain("(no output, exit code 0)");
+    expect(warning).toContain("verbatim");
+    expect(warning).toContain("Do not issue this exact call again");
+    // Kind is internal (logging/metrics); it must NOT be asserted in text.
+    expect(warning).not.toMatch(/definitive|failure/i);
   });
 });

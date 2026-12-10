@@ -50,6 +50,18 @@ export function extractToolNameFromCallId(callId: string): string | undefined {
 }
 
 /**
+ * Upstream verbatim (missingResultFor, core/client.ts): an empty executor
+ * result is never sent raw. Whether "empty" means "done, nothing found" or
+ * "not ready yet" is contextual — deciding it here would just rebuild the
+ * wait-vs-stuck heuristic trap the repeat-guard fell into.
+ */
+export function emptyToolResultContent(toolName: string): string {
+  return JSON.stringify({
+    error: `The ${toolName} tool returned no result. Try again.`,
+  });
+}
+
+/**
  * Flatten a synthetic tool result into a normal user turn.
  * Lumo has no matching native call_id, so the result must not stay
  * a function_call_output / role:tool item.
@@ -58,7 +70,8 @@ export function formatSyntheticToolResult(
   toolName: string,
   output: string,
 ): string {
-  return `${TOOL_RESULT_PREFIX} ${toolName}]\n${output}`;
+  const body = output.trim() === "" ? emptyToolResultContent(toolName) : output;
+  return `${TOOL_RESULT_PREFIX} ${toolName}]\n${body}`;
 }
 
 /** Past tool call as Lumo should emit it: a ```json fence with prefixed name. */
@@ -103,11 +116,12 @@ export function nativeToolCallContent(
  * NATIVE mode: past tool result as the OFFICIAL CLIENT sends it.
  * Upstream: packages/lumo/src/lib/lumo-api-client/utils.ts createToolResultTurn.
  */
-export function nativeToolResultContent(output: string): string {
-  // Empty content must not drop or blank the turn: a call whose result the
-  // model cannot see gets repeated (observed as tool-call loops after
-  // "(no output)" results). Upstream always carries a real content string.
-  return output.trim() === "" ? " " : output;
+export function nativeToolResultContent(
+  toolName: string,
+  output: string,
+): string {
+  if (output.trim() === "") return emptyToolResultContent(toolName);
+  return output;
 }
 
 /** Whether client tools ride the request as native function schemas
@@ -189,7 +203,7 @@ export function flattenToolItem(
     if (isNativeToolMode()) {
       return {
         role: "tool_result",
-        content: nativeToolResultContent(asText(obj.output)),
+        content: nativeToolResultContent(name, asText(obj.output)),
         callId,
       };
     }
@@ -210,7 +224,7 @@ export function flattenToolItem(
     if (isNativeToolMode()) {
       return {
         role: "tool_result",
-        content: nativeToolResultContent(asText(obj.content)),
+        content: nativeToolResultContent(name, asText(obj.content)),
         callId,
       };
     }

@@ -902,6 +902,46 @@ if [[ ! "$answer" =~ ^[Yy]$ ]]; then
     exit 0
 fi
 
+# Refuse to sync on top of a dirty tree: patch-conflict resolution (like the
+# 2026-12-10 sync: 238 tsc errors across 20 files) requires a clean base so
+# every change in `git diff` is attributable to THIS sync.
+if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+    echo -e "\n${RED}Cannot sync: working tree is dirty.${NC}"
+    echo "Commit or stash your changes first — the sync must produce a"
+    echo "reviewable diff of only its own changes, and conflict resolution"
+    echo "needs a clean fallback (git checkout -- <file>)."
+    exit 1
+fi
+
 sync_files
 
-echo -e "\n${GREEN}Sync complete.${NC} Review changes with git diff, then run ${YELLOW}npm run build${NC}."
+# Build gate: the sync touches intertwined app files (reducers, sagas, typed
+# helpers); upstream drift regularly introduces cross-file type errors that
+# only surface at compile time. Fail loudly BEFORE the pin is recorded, or
+# the repo ends up pinned to a commit it cannot build against (2026-12-10:
+# full sync pulled Message/block/Credentials refactors we had no types for).
+PIN_FILE="scripts/upstream/last-sync-commit"
+PIN_BACKUP=""
+if [ -f "$PIN_FILE" ]; then
+    PIN_BACKUP=$(cat "$PIN_FILE")
+fi
+
+echo -e "\n${BLUE}Build gate: tsc --noEmit ...${NC}"
+if ! npx tsc --noEmit -p tsconfig.json; then
+    echo ""
+    echo -e "${RED}BUILD GATE FAILED — the synced tree does not typecheck.${NC}"
+    echo ""
+    echo "Resolve the errors by hand (merge our shim divergence with the"
+    echo "upstream change), then re-run this script to refresh the pin."
+    echo ""
+    echo "To roll back cleanly:"
+    echo "  git checkout -- packages/lumo/src packages/proton/src"
+    echo "  rm -f \$(git status --porcelain | awk '\$1==\"??\" {print \$2}')  # synced-orphaned new files"
+    if [ -n "$PIN_BACKUP" ]; then
+        echo "$PIN_BACKUP" > "$PIN_FILE"
+        echo "  (pin restored to $PIN_BACKUP)"
+    fi
+    exit 1
+fi
+
+echo -e "\n${GREEN}Sync complete.${NC} Review changes with git diff, then commit."
