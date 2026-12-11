@@ -4,6 +4,7 @@ import {
   conversationIdFromClient,
   conversationIdFromUser,
   invalidModelOrEffort,
+  isAgentInternalTitleRequest,
   resolveRequestTier,
   shouldRequestTitle,
 } from '../../src/api/request-prep.js';
@@ -62,5 +63,28 @@ describe('shouldRequestTitle', () => {
       syncInitialized: true,
       conversationStore: { get: () => ({ title: 'New Conversation' }) } as never,
     }, 'conv')).toBe(true);
+  });
+});
+
+describe('isAgentInternalTitleRequest', () => {
+  const opencodeTitlePrompt =
+    'Hide knowledge panel\n' +
+    'Here is the first message of the conversation:\n\n' +
+    '<message>\ntest\n</message>\n\n' +
+    'Reply with only the title.';
+
+  it('detects OpenCode internal title-summarize prompts', () => {
+    expect(isAgentInternalTitleRequest(opencodeTitlePrompt)).toBe(true);
+  });
+
+  it('requires both template markers together', () => {
+    expect(isAgentInternalTitleRequest('Reply with only the title')).toBe(false);
+    expect(isAgentInternalTitleRequest('Here is the first message of the conversation')).toBe(false);
+  });
+
+  it('passes through real user messages', () => {
+    expect(isAgentInternalTitleRequest('Schreib mir ein README')).toBe(false);
+    expect(isAgentInternalTitleRequest(undefined)).toBe(false);
+    expect(isAgentInternalTitleRequest('')).toBe(false);
   });
 });

@@ -37,6 +37,13 @@ import { LumoApi } from "@lumo/remote/api.js";
 import { SpaceType, type Space } from "@lumo/types.js";
 
 import { ConversationStore } from "./store.js";
+import { pullSpacesRequest, locallyDeleteSpaceFromRemoteRequest } from "@lumo/redux/slices/core/spaces.js";
+import { registerSpaceReconcile } from "./space-reconcile.js";
+
+/** Periodic space pull: repairs spaces deleted remotely while the
+ * bridge runs headless. The webapp reconciles on every app open; an
+ * hour cadence matches how stale a mapping can realistically get. */
+const SPACE_RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
 
 export interface StoreConfig {
   /** Session UID for API authentication (x-pm-uid header) */
@@ -105,6 +112,18 @@ export async function initializeStore(
 
   const sagaMiddleware = createSagaMiddleware({
     context: sagaContext,
+    // lumo-box addition: saga errors must never kill the bridge process.
+    // Without onError, redux-saga's default (logError) lets the error
+    // surface as an unhandled rejection, which src/box.ts routes into
+    // handleFatalError → process.exit(1). Observed in production: a
+    // TransactionInactiveError from a push saga during the 2501 space
+    // cascade took down slot-3020.
+    onError: (error, { sagaStack }) => {
+      logger.error(
+        { error, sagaStack: String(sagaStack).slice(0, 2000) },
+        "Root saga crashed — logging and continuing (bridge must survive)",
+      );
+    },
   });
 
   // 5. Setup Redux store
@@ -115,9 +134,24 @@ export async function initializeStore(
   logger.debug("Redux store created");
 
   // 6. Start root saga (essential for sync functionality)
+  // lumo-box addition: supervise the root task. If it ever crashes
+  // despite onError (e.g. an uncaught effect error), restarting it keeps
+  // sync alive instead of leaving a zombie store that silently drops
+  // all pushes/pulls. Watchers re-arm on restart via takeEvery.
   const { rootSaga } = await import("@lumo/redux/sagas/index.js");
-  sagaMiddleware.run(rootSaga);
-  logger.debug("Root saga started");
+
+  const superviseRootSaga = (): void => {
+    const task = sagaMiddleware.run(rootSaga);
+    task.toPromise().catch((error: unknown) => {
+      logger.error(
+        { error },
+        "Root saga task ended with error — restarting in 5s",
+      );
+      setTimeout(() => superviseRootSaga(), 5000).unref?.();
+    });
+  };
+  superviseRootSaga();
+  logger.debug("Root saga started (supervised)");
 
   // 7. Dispatch master key to Redux (triggers initAppSaga which loads from IDB)
   // lumo-box has a single primary master key, so the bundle is trivial: the key is its
@@ -138,6 +172,43 @@ export async function initializeStore(
   // 9. Wait for remote spaces to be fetched (or fail/timeout)
   // This ensures we don't create a space locally if it already exists remotely
   await waitForRemoteSpaces(store);
+
+  // 9b. Periodic space reconcile. The webapp relies on the user opening the
+  // app (initAppSaga pulls spaces); a long-running bridge never re-pulls,
+  // so a remotely DELETED space (e.g. user cleaned it up in the webapp)
+  // keeps a stale remote-id mapping forever and every push 2501-loops
+  // ("Space not found"). Re-pulling reconciles: the pull saga deletes
+  // locally-missing spaces and repairs the id map; the next
+  // findOrCreateSpace then re-creates the project space fresh.
+  // Unref'd interval keeps the node process alive only while the store lives.
+  const reconcileTimer = setInterval(() => {
+    if ((store.getState() as { masterKeys?: unknown }).masterKeys) {
+      store.dispatch(pullSpacesRequest());
+    }
+  }, SPACE_RECONCILE_INTERVAL_MS);
+  reconcileTimer.unref?.();
+
+  // Immediate reconcile on Proton 2501 ("Space not found") from the fetch
+  // adapter — e.g. the user deleted the project space in the webapp.
+  // remoteId → localId through the id map, then the same cascade the
+  // upstream tombstone path uses; findOrCreateSpace re-creates the
+  // project space fresh on the next request. (Upstream's pullSpaces only
+  // deletes on server tombstones — deleting in the webapp mid-session
+  // would otherwise leave a dead mapping looping 2501 forever.)
+  registerSpaceReconcile((remoteSpaceId) => {
+    const state = store.getState() as unknown as {
+      idmap?: { remote2local?: { space?: Record<string, string> } };
+    };
+    const localId = state.idmap?.remote2local?.space?.[remoteSpaceId];
+    if (!localId) {
+      // Unknown to us: pull to at least refresh state (covers restart races).
+      logger.info({ remoteSpaceId }, "2501 for unmapped space: pulling");
+      store.dispatch(pullSpacesRequest());
+      return;
+    }
+    logger.info({ remoteSpaceId, localId }, "2501: deleting stale space locally");
+    store.dispatch(locallyDeleteSpaceFromRemoteRequest(localId));
+  });
 
   // 10. Find or create space by projectName
   // Spaces are now decrypted in Redux state, so we can search directly
