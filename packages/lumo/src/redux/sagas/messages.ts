@@ -37,6 +37,7 @@ import {
     type PushMessageSuccess,
     pushMessageSuccess,
 } from '../slices/core/messages';
+import { messageDecryptionFailed } from '../slices/messageLoadFailures';
 import type {LumoState} from '../store';
 import {considerRequestingFullAttachment} from './attachments';
 import {waitForConversation} from './conversations';
@@ -337,6 +338,7 @@ export function* refreshMessageFromRemote({ payload: remoteMessage }: { payload:
     const deserializedRemoteMessage: Message | null = yield call(deserializeMessage, remoteMessage, spaceDek);
     if (!deserializedRemoteMessage) {
         console.error(`refreshMessageFromRemote: cannot deserialize message ${localId} from remote`);
+        yield put(messageDecryptionFailed(remoteMessage));
         return;
     }
     const cleanRemote = cleanMessage(deserializedRemoteMessage);

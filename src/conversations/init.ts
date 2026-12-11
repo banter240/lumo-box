@@ -20,6 +20,8 @@ import type { SpaceId } from "./types.js";
 import { DbApi } from "@lumo/indexedDb/db.js";
 import { generateSpaceKeyBase64 } from "@lumo/crypto/index.js";
 import { addMasterKey } from "@lumo/redux/slices/core/credentials.js";
+import { selectMasterKeysBundle } from "@lumo/redux/selectors.js";
+import type { MasterKeysBundle } from "@lumo/types.js";
 import {
   addSpace,
   pushSpaceRequest,
@@ -81,7 +83,13 @@ export async function initializeStore(
   await import("../shims/indexeddb-polyfill.js");
 
   // 2. Create DbApi for IndexedDB operations (uses stable userId for db naming)
-  const dbApi = new DbApi(userId);
+  // generationRecoveryDb needs the master keys at recovery time, which only
+  // exist once the master key has been dispatched below; a lazy holder keeps
+  // the closure honest without reordering the boot sequence.
+  const masterKeys: { get: () => MasterKeysBundle | undefined } = {
+    get: () => undefined,
+  };
+  const dbApi = new DbApi(userId, () => masterKeys.get());
   await dbApi.initialize();
   logger.debug("DbApi initialized");
 
@@ -112,7 +120,16 @@ export async function initializeStore(
   logger.debug("Root saga started");
 
   // 7. Dispatch master key to Redux (triggers initAppSaga which loads from IDB)
-  store.dispatch(addMasterKey(masterKey));
+  // lumo-box has a single primary master key, so the bundle is trivial: the key is its
+  // own primary, with no legacy envelopes.
+  store.dispatch(
+    addMasterKey({
+      primaryMasterKeyId: `primary-${userId}`,
+      primaryMasterKey: masterKey,
+      masterKeys: { [`primary-${userId}`]: masterKey },
+    }),
+  );
+  masterKeys.get = () => selectMasterKeysBundle(store.getState());
 
   // 8. Wait for Redux to load from IndexedDB
   // The initAppSaga (triggered by addMasterKey) handles loading from IDB
