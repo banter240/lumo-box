@@ -15,7 +15,6 @@
 export const APP = {
   NAME: "lumo-box",
   CONTAINER_NAME: "lumo-box",
-  BROWSER_CONTAINER_NAME: "lumo-box-browser",
   GITHUB_REPO: "banter240/lumo-box",
   GHCR_REGISTRY: "ghcr.io",
 } as const;
@@ -25,14 +24,8 @@ export const APP_GITHUB_URL = `https://github.com/${APP.GITHUB_REPO}`;
 /** Compose-published ports. YAML `server.port` is the runtime listen port. */
 export const PORTS = {
   BOX: 3003,
-  NOVNC: 3001,
-  CDP: 9222,
 } as const;
 
-export const CDP = {
-  DESKTOP: `http://localhost:${PORTS.CDP}`,
-  DOCKER: `http://browser:${PORTS.CDP}`,
-} as const;
 
 /** Prompt token estimate — fallback only (real prompt_tokens pass through
  * when Proton's usage chunk reports them). */
@@ -105,7 +98,7 @@ export const ENUMS = {
   // Legacy should stick to first/last (its protocol relies on user-turn
   // visibility).
   INJECT_INTO: ["first", "last", "system"],
-  AUTH_METHODS: ["login", "browser", "rclone"],
+  AUTH_METHODS: ["login", "rclone"],
   MOCK_SCENARIOS: [
     "success",
     "error",

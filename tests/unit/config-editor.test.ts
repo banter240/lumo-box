@@ -45,7 +45,6 @@ describe("walkConfigFields", () => {
     );
     expect(fields.find((f) => f.path === "auth.method")?.choices).toEqual([
       "login",
-      "browser",
       "rclone",
     ]);
     expect(fields.find((f) => f.path === "log.level")?.choices).toContain(

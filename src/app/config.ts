@@ -269,16 +269,6 @@ const authConfigSchema = z.object({
       .max(AUTH.REFRESH_INTERVAL_HOURS_MAX),
     onError: z.boolean(),
   }),
-  browser: z.object({
-    launch: z.boolean(),
-    userDataDir: z.string(),
-    cdpEndpoint: z.string(),
-  }),
-  login: z.object({
-    binaryPath: z.string(),
-    appVersion: z.string(),
-    userAgent: z.string(),
-  }),
 });
 
 const commandsConfigSchema = z.object({

@@ -2,7 +2,6 @@
  * Auth API routes
  *
  * - GET  /auth            - Login page (no API key)
- * - POST /auth/login      - Password login (no API key)
  * - POST /auth/sign-in/start|status|cancel — Proton desktop sign-in (any device)
  * - POST /auth/logout     - Sign out (no API key; server stays up)
  * - POST /v1/auth/logout  - Revoke session, delete tokens, exit process
@@ -15,17 +14,9 @@ import { Router, Request, Response } from "express";
 import { EndpointDependencies } from "../types.js";
 import { peekAutoSyncService } from "../../conversations/index.js";
 import { logger } from "../../app/logger.js";
-import { runLoginAuthentication } from "../../auth/login/authenticate.js";
-import { ProtonAuthError } from "../../auth/login/proton-auth-cli.js";
-import { SRP_ERROR_2FA_REQUIRED } from "../../auth/login/types.js";
 import { updateAuthConfig } from "../../auth/update-config.js";
 import { isCaptchaAuthError } from "../../auth/sync-capability.js";
 import { deleteTokenCache } from "../../auth/logout.js";
-import {
-  DESKTOP_CDP_DEFAULT,
-  DOCKER_CDP_DEFAULT,
-  SIDECAR_NEEDED_ERROR,
-} from "../../auth/sidecar.js";
 import {
   beginDesktopLogin,
   checkDesktopLogin,
@@ -37,10 +28,8 @@ import { htmlPage } from "../web-ui.js";
 import { isLocalRequest } from "../access.js";
 import { VERSION } from "../../app/version.js";
 import { getConversationsConfig, getWebappConfig } from "../../app/config.js";
-import { clientIp, createAttemptGate } from "../attempt-limit.js";
-import { APP, AUTH, PORTS } from "../../app/const.js";
+import { APP, PORTS } from "../../app/const.js";
 
-const allowLoginAttempt = createAttemptGate(AUTH.LOGIN_MAX_ATTEMPTS);
 
 export interface AuthRouterHooks {
   onAuthenticated?: () => Promise<void>;
@@ -58,19 +47,11 @@ function loginStatus(
   message: string;
   detail: string;
 } {
-  const how =
-    method === "browser"
-      ? "Browser"
-      : method === "rclone"
-        ? "rclone"
-        : "Password";
+  const how = method === "rclone" ? "rclone" : "Proton sign-in";
   const message = `Signed in via ${how.toLowerCase()}. This server can reach Lumo.`;
   const enabled = getConversationsConfig().enableSync;
   if (!syncCapable) {
-    const note =
-      method === "browser"
-        ? "Cookies were not from lumo.proton.me, so this session has no Lumo-scoped keys."
-        : "Password login only got Drive scope.";
+    const note = "This session has no Lumo-scoped keys.";
     return {
       how,
       sync: "unavailable",
@@ -187,98 +168,18 @@ function renderAuthPage(state: {
     <p class="hint" id="signInWait" style="margin-top:0.5rem">Waiting for you to finish…</p>
   </div>
   <p id="msg" class="err" hidden></p>
-  <details class="fail" style="margin-top:1.1rem">
-    <summary>Email and password instead</summary>
-    <form id="f" method="post" action="/auth/login" autocomplete="on" style="margin-top:0.75rem">
-      <label for="username">Proton email</label>
-      <input id="username" name="username" type="email" autocomplete="username" required>
-      <label for="password">Password</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required>
-      <label for="one-time-code">Authenticator code</label>
-      <input id="one-time-code" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code"
-        autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="8" pattern="[0-9]*" placeholder="123456">
-      <button type="submit" style="width:100%;margin-top:1.1rem">Log in with password</button>
-    </form>
-    <p class="hint">Password is sent to this server only and is not stored. Proton may block this (CAPTCHA / 2028) — use sign-in above.</p>
-  </details>
   <details class="fail" id="fail">
     <summary>If login fails</summary>
     <div class="fail-body">
-      <h3>1. Proton sign-in</h3>
       <p>Use <strong>Start Proton sign-in</strong>. Open the Proton page on any device, finish login, wait here.</p>
-      <h3>2. Password</h3>
-      <p>${AUTH.LOGIN_MAX_ATTEMPTS} attempts per ${AUTH.ATTEMPT_WINDOW_MS / 60_000} minutes. CAPTCHA: open <code>lumo.proton.me</code> on the same internet, then retry. 2028: password is locked — use Proton sign-in.</p>
-      <h3>3. Sidecar (last resort)</h3>
-      <p>This container cannot open a window (and must not try to install Chrome). Start the sidecar, log in, extract tokens, then <strong>remove only the sidecar</strong>. Leave <code>${APP.CONTAINER_NAME}</code> (port ${PORTS.BOX}) running.</p>
-      <p>From the compose directory (often <code>/opt/${APP.NAME}</code>):</p>
-      <ol>
-        <li><code>docker compose --profile browser up -d browser</code></li>
-        <li>Open <code>http://&lt;host&gt;:${PORTS.NOVNC}</code> and sign in at lumo.proton.me (CAPTCHA and security keys work)</li>
-        <li><code>docker compose run --rm -it lumo_box auth browser</code><br>CDP default is <code>${DOCKER_CDP_DEFAULT}</code>. That writes <code>auth.method: browser</code>, <code>auth.browser.launch: false</code>, and the CDP URL — do not set <code>launch: true</code> or <code>${DESKTOP_CDP_DEFAULT}</code> inside Docker.</li>
-        <li>Reload this page (the running server picks up the vault; do not restart lumo_box)</li>
-        <li>Stop and remove <em>only</em> the sidecar:
-          <br><code>docker compose --profile browser stop browser</code>
-          <br><code>docker compose --profile browser rm -f browser</code></li>
-        <li>Optional — drop the image and Chromium profile so the next start is clean:
-          <br><code>docker rmi \$(docker images -q --filter reference='*lumo-box*browser*') 2&gt;/dev/null</code>
-          <br><code>rm -rf ./browser-data</code></li>
-        <li>Check it is gone: <code>docker ps -a --filter name=${APP.BROWSER_CONTAINER_NAME}</code> (empty = gone)</li>
-      </ol>
-      <p>Portainer: start/stop/remove the container named <code>${APP.BROWSER_CONTAINER_NAME}</code> only. Console on <code>${APP.CONTAINER_NAME}</code> can run <code>lumo_box auth browser</code>. Do not stop the stack or the <code>${APP.CONTAINER_NAME}</code> container.</p>
+      <p>The sign-in link expires after ten minutes — tap “New link” and try again. A blocked login (code 2028) clears by signing in on the Proton page instead.</p>
     </div>
   </details>
   </div>
   <script>
     (function(){
-    const form = document.getElementById('f');
-    if (!form) return;
     const msg = document.getElementById('msg');
     const fail = document.getElementById('fail');
-    const otp = document.getElementById('one-time-code');
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      msg.hidden = true;
-      const btn = form.querySelector('button[type=submit]');
-      btn.disabled = true;
-      btn.textContent = 'Signing in…';
-      try {
-        const body = {
-          username: form.username.value,
-          password: form.password.value,
-          totp: otp.value,
-        };
-        const res = await fetch('/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const data = await res.json();
-        if (data.needTotp) {
-          msg.textContent = 'Enter your authenticator code and try again.';
-          msg.hidden = false;
-          otp.focus();
-          return;
-        }
-        if (data.needDesktopLogin && data.url && data.id) {
-          showDesktopLogin(data.url, data.id);
-          return;
-        }
-        if (!res.ok) {
-          msg.textContent = data.error || 'Login failed';
-          msg.hidden = false;
-          if (fail) fail.open = true;
-          return;
-        }
-        location.reload();
-      } catch (err) {
-        msg.textContent = 'Network error';
-        msg.hidden = false;
-        if (fail) fail.open = true;
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Log in';
-      }
-    });
     const signInBtn = document.getElementById('signInBtn');
     const signInPending = document.getElementById('signInPending');
     const signInOpen = document.getElementById('signInOpen');
@@ -458,92 +359,6 @@ export function createAuthRouter(
       success: true,
       message: "Signed out. You can log in with another account.",
     });
-  });
-
-  router.post("/auth/login", async (req: Request, res: Response) => {
-    const username =
-      typeof req.body?.username === "string" ? req.body.username.trim() : "";
-    const password =
-      typeof req.body?.password === "string" ? req.body.password : "";
-    const totp = typeof req.body?.totp === "string" ? req.body.totp.trim() : "";
-
-    if (!username || !password) {
-      res.status(400).json({ error: "Email and password are required" });
-      return;
-    }
-
-    const ip = clientIp(req);
-    if (!allowLoginAttempt.allow(ip)) {
-      res
-        .status(429)
-        .json({ error: "Too many login attempts. Wait a few minutes." });
-      return;
-    }
-
-    try {
-      const login = await runLoginAuthentication({
-        username,
-        password,
-        totp: totp || undefined,
-      });
-      try {
-        updateAuthConfig({ method: login.method });
-      } catch (error) {
-        logger.warn({ error }, "Could not persist auth.method after login");
-      }
-      await hooks.onAuthenticated?.();
-      allowLoginAttempt.success(ip);
-      logger.info(
-        { sync: login.sync, method: login.method },
-        "Login via /auth successful",
-      );
-      const copy = loginStatus(login.sync, login.method);
-      res.json({
-        success: true,
-        sync: login.sync,
-        method: login.method,
-        message: copy.message,
-        detail: copy.detail,
-      });
-    } catch (error) {
-      if (
-        error instanceof ProtonAuthError &&
-        error.errorCode === SRP_ERROR_2FA_REQUIRED
-      ) {
-        res.status(401).json({ needTotp: true, error: "2FA code required" });
-        return;
-      }
-      if (isDesktopLoginNeededError(error)) {
-        try {
-          const started = await beginDesktopLogin();
-          res.status(401).json({
-            needDesktopLogin: true,
-            url: started.url,
-            id: started.id,
-            error:
-              "Proton blocked password login. Open Proton sign-in on any device.",
-          });
-          return;
-        } catch (signInError) {
-          logger.error({ signInError }, "Could not start Proton sign-in");
-          res.status(401).json({
-            error:
-              "Proton blocked password login, and sign-in could not be started. See “If login fails”.",
-          });
-          return;
-        }
-      }
-      const message = error instanceof Error ? error.message : "Login failed";
-      logger.error({ error }, "Can't log in via /auth");
-      const sidecarHint = message === SIDECAR_NEEDED_ERROR;
-      res.status(401).json({
-        error: isCaptchaAuthError(error)
-          ? "Proton asked for a CAPTCHA. Open lumo.proton.me once from the same internet as this server, then try again."
-          : sidecarHint
-            ? SIDECAR_NEEDED_ERROR
-            : message.replace(/^Authentication failed: /i, ""),
-      });
-    }
   });
 
   router.post("/auth/sign-in/start", async (_req: Request, res: Response) => {
