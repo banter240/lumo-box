@@ -518,6 +518,14 @@ server:
   # Fine-tune relative to auto (x0.79 calibration). 1.0 = auto, 0.9 = 90% of auto, 1.1 = 110%.
   promptTokenEstimationFactor: 1.0
 
+  # Identity we report in lumo.client_type on chat completions
+  # (upstream LumoClientType). The desktop shell runs the webapp with the
+  # desktop bridge present, so real desktop traffic carries "lumo_desktop";
+  # a plain browser carries "frontend". Headers stay web-lumo either way.
+  # Switch back to "frontend" if a server-side behavior difference is
+  # suspected (quota category, system prompt expectations).
+  clientType: "lumo_desktop"
+
   instructions:
     # Template for assembling instructions.
     # Uses Handlebars-like syntax: {{varName}}, {{#if varName}}...{{/if}}, {{#if}}...{{else}}...{{/if}}

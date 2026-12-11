@@ -1058,6 +1058,12 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Multiplier on the auto estimate. 1.0 = the calibrated default, below 1 counts fewer tokens, above 1 counts more.",
     more: "Only used when Token estimation is auto. 0.9 = 90% of the estimate (compaction later). 1.1 = 110% (compaction sooner). 1.0 matches the compaction timing previously achieved with 0.3 on the old (x1.45) scale.",
   },
+  "server.clientType": {
+    label: "Lumo client type",
+    hint: "Identity sent as lumo.client_type on chat completions. lumo_desktop mirrors the desktop shell, frontend a plain browser.",
+    more: "The upstream builder reports lumo_desktop inside the desktop shell and frontend in a browser; headers stay web-lumo either way. Switch to frontend if server-side treatment of desktop clients (quota category, prompt expectations) looks different in logs.",
+    choices: ["frontend", "lumo_desktop", "lumo_mail"],
+  },
   "server.customTools.prefix": {
     label: "Custom tool prefix",
     hint: "Prefix added to client tool names so they are not mixed with native Proton tools.",

@@ -15,6 +15,13 @@ import {
   RequestEncryptionParams,
   postProcessTitle,
 } from "@lumo/lib/lumo-api-client/index.js";
+import { extractTitleSourceText } from "@lumo/lib/lumo-api-client/core/title-generation.js";
+import { toChatCompletionsBody } from "@lumo/lib/lumo-api-client/core/chat-completions.js";
+import type {
+  LumoApiGenerationRequest,
+  ChatCompletionsFunctionTool,
+} from "@lumo/types-api.js";
+import type { LumoClientType } from "@lumo/types-api.js";
 import { logger } from "../app/logger.js";
 import { getMetrics } from "../app/metrics.js";
 import {
@@ -33,6 +40,11 @@ import {
   type ProtonApiError,
   type FinishState,
 } from "./types.js";
+import {
+  recordOverflow,
+  recordPromptUsage,
+  resolveRequestBudget,
+} from "./request-budget.js";
 import {
   buildChatCompletionsBody,
   LUMO_CHAT_ENDPOINT,
@@ -58,6 +70,7 @@ import {
   getConfigMode,
   getCustomToolsConfig,
   tryGetServerConfig,
+  getClientType,
   getEnableWebSearch,
   getEnableImageTools,
   getImageToolsLoopCap,
@@ -117,6 +130,12 @@ interface CompletionResult {
   native: NativeToolCallResult;
   /** Why the reply ended, for OpenAI finish_reason parity. */
   finishState: FinishState;
+  /** Upstream overflow message when finishState is 'length'
+   * (webapp parity: requestCalibration parseRequestedTokens feeds the
+   * real prompt size back into the conversation's calibration). */
+  overflowMessage?: string;
+  /** Local estimate the request was planned against (calibration input). */
+  estimatedPromptTokens?: number;
 }
 
 /** Terminal states of a completion (OpenAI finish_reason parity). */
@@ -228,6 +247,7 @@ export class LumoClient {
     let abortEarly = false;
     let streamEnded = false;
     let finishState: FinishState = "stop";
+    let overflowMessage: string | undefined;
     // File paths of generated images, appended after the reply (footer).
     const pendingDiskNotes: string[] = [];
 
@@ -415,6 +435,20 @@ export class LumoClient {
           // finish_reason: length with the partial content they already saw.
           if (msg.code === "context_length_exceeded") {
             finishState = "length";
+            overflowMessage = msg.message ?? undefined;
+            abortEarly = true;
+            break;
+          }
+          // Quota exhausted (webapp MaxModelAvailability/
+          // unavailable_limit_reached): the webapp pauses the composer and
+          // waits; throwing here made OpenCode retry immediately and burn
+          // further requests. End the stream gracefully with the quota
+          // error surfaced as finish reason, so the agent stops.
+          if (
+            msg.code === "unavailable_limit_reached" ||
+            /limit.{0,20}reached/i.test(msg.message ?? "")
+          ) {
+            finishState = "limit_reached";
             abortEarly = true;
             break;
           }
@@ -464,6 +498,7 @@ export class LumoClient {
         usage,
         native: nativeToolProcessor.getResult(),
         finishState,
+        overflowMessage,
       };
     } catch (error) {
       // Clean retry (nothing emitted) vs. mid-answer failure.
@@ -541,6 +576,8 @@ export class LumoClient {
       suppressBounce: boolean;
       /** Classified from the RAW turns before instruction injection. */
       plan: PacingPlan;
+      /** Feeds per-conversation calibration from real prompt_tokens. */
+      conversationId?: string;
     },
   ): Promise<CompletionResult> {
     let processedTurns = turns;
@@ -584,14 +621,31 @@ export class LumoClient {
       params.clientTools,
       params.tools,
     );
-    const body = buildChatCompletionsBody({
-      turns: processedTurns,
-      tier: params.tier,
+    // Upstream parity: the request body is built by the synced upstream
+    // builder (toChatCompletionsBody), not our local dialect. Server tools
+    // ride request.options.tools; client (agent) tools ride options.clientTools
+    // so upstream's ordering ([...server, ...client]) and shapes apply.
+    const generationRequest: LumoApiGenerationRequest = {
+      type: "generation_request",
+      turns: processedTurns as unknown as LumoApiGenerationRequest["turns"],
+      options: { tools: params.tools },
+      ...(encryption
+        ? { request_key: encryption.requestKeyEncB64, request_id: encryption.requestId }
+        : {}),
+    };
+    const body = toChatCompletionsBody(generationRequest, {
+      modelTier: params.tier,
       enableReasoning: params.enableReasoning,
-      tools: [...params.tools, ...(mergedClientTools ?? [])],
-      encryption,
-      encrypted: params.enableEncryption,
-      target: params.target,
+      clientTools: (mergedClientTools ?? []) as unknown as ChatCompletionsFunctionTool[],
+      // Desktop parity: the upstream builder defaults to isDesktopEnvironment()
+      // ? LumoDesktop : Frontend. We run headless, so pin the configured
+      // identity (server.clientType, default lumo_desktop); the upstream
+      // default would always say 'frontend' outside a browser.
+      clientType: getClientType() as LumoClientType,
+      ...(params.target ? { target: params.target } : {}),
+      ...(encryption
+        ? { requestKey: encryption.requestKeyEncB64, requestId: encryption.requestId }
+        : {}),
     });
 
     // Byte-based estimate, used ONLY as fallback when the usage chunk
@@ -670,11 +724,25 @@ export class LumoClient {
               },
               "prompt token calibration sample",
             );
+            // Webapp parity (requestCalibration.ts recordPromptUsage): blend
+            // the real/estimate ratio into the per-conversation calibration
+            // so future budgets compare local units against the real window.
+            if (params.conversationId && params.target === "message") {
+              recordPromptUsage(
+                params.conversationId,
+                estimatedPromptTokens,
+                realPromptTokens,
+              );
+            }
           }
           if (!hasReal) {
             result.usage.prompt_tokens = estimatedPromptTokens;
           }
         }
+
+        // The local estimate survives on the result so the overflow path
+        // (recordOverflow) can calibrate even when usage was absent.
+        result.estimatedPromptTokens = estimatedPromptTokens;
 
         return result;
       } catch (error) {
@@ -748,6 +816,7 @@ export class LumoClient {
       coachAnnounceWithoutTool = this.defaultOptions
         ?.coachAnnounceWithoutTool ?? false,
       clientTools = this.defaultOptions?.clientTools,
+      conversationId,
     } = options;
 
     // Native mode turns off the legacy heuristics. These config sections are
@@ -896,6 +965,17 @@ export class LumoClient {
       imageTools: offerImageTools,
     });
 
+    // Budget-driven compaction (webapp parity: requestBudget.ts). Only when
+    // the caller identified the conversation; stateless requests keep the
+    // legacy turn-window heuristic.
+    const requestBudget = conversationId
+      ? resolveRequestBudget({
+          modelTier,
+          reasoning: enableReasoning,
+          conversationId,
+        })
+      : undefined;
+
     // Inject instructions at the last moment (kept out of persisted turns).
     // The stuck-loop warning rides the same non-persisted channel.
     const effectiveInstructions = [instructions, stuckInstruction]
@@ -903,30 +983,40 @@ export class LumoClient {
       .join("\n\n");
     const turnsWithInstructions = effectiveInstructions
       ? injectInstructionsIntoTurns(
-          compactTurns(turns),
+          compactTurns(turns, requestBudget),
           effectiveInstructions,
           injectInstructionsInto,
         )
-      : compactTurns(turns);
+      : compactTurns(turns, requestBudget);
 
     // Classify before injection: the injected block would defeat the
     // [Tool Result: prefix check and inflate the typing measurement.
     const pacingPlan = classifyTurnPacing(turns, isBounce);
 
     // Title generation is a separate, concurrent, non-fatal completion.
-    // Only at the top level: a bounce must not launch its own title request.
+    // Upstream parity: the title request carries the extracted source text
+    // (user turns, capped lines), never the full history, and runs on the
+    // lite tier regardless of the conversation's model.
     const titlePromise =
       requestTitle && !isBounce
-        ? this.runCompletion(stripImages(turns), {
-            endpoint,
-            tier: modelTier,
-            enableReasoning: false,
-            tools: [],
-            enableEncryption,
-            target: "title",
-            suppressBounce: true,
-            plan: { kind: "aux" },
-          }).catch((error) => {
+        ? this.runCompletion(
+            [
+              {
+                role: Role.User,
+                content: extractTitleSourceText(turns) ?? "",
+              },
+            ],
+            {
+              endpoint,
+              tier: "lumo-lite",
+              enableReasoning: false,
+              tools: [],
+              enableEncryption,
+              target: "title",
+              suppressBounce: true,
+              plan: { kind: "aux" },
+            },
+          ).catch((error) => {
             logger.warn({ error }, "Title generation failed");
             return null;
           })
@@ -944,6 +1034,7 @@ export class LumoClient {
       onReasoning,
       suppressBounce: isBounce,
       plan: pacingPlan,
+      conversationId,
     });
 
     logger.debug(
@@ -954,6 +1045,46 @@ export class LumoClient {
       },
       "Lumo completion usage",
     );
+
+    // Webapp parity (requestCalibration.ts recordOverflow): an overflow
+    // recalibrates the conversation so the NEXT request plans smaller
+    // budgets. We surface finish_reason: length either way (OpenCode
+    // compacts on its side); this only closes the loop on our estimates.
+    if (main.finishState === "length" && conversationId) {
+      const estimated =
+        main.usage?.prompt_tokens ?? main.estimatedPromptTokens ?? 0;
+      recordOverflow(conversationId, estimated, main.overflowMessage);
+      logger.warn(
+        {
+          conversationId,
+          estimated,
+          overflowMessage: main.overflowMessage,
+        },
+        "Context length exceeded; calibration raised for this conversation",
+      );
+    }
+
+    // Quota transparency (webapp usageLimitsStore parity): one line per
+    // request with what Proton actually booked, so a burn-down is visible
+    // in logs instead of only in Prometheus gauges.
+    if (main.usage) {
+      const u = main.usage;
+      const cached = u.prompt_tokens_details?.cached_tokens ?? 0;
+      logger.info(
+        {
+          conversationId,
+          tier: modelTier,
+          category: u.applied_limit_category,
+          promptTokens: u.prompt_tokens,
+          cachedTokens: cached,
+          freshTokens:
+            typeof u.prompt_tokens === "number" ? u.prompt_tokens - cached : undefined,
+          completionTokens: u.completion_tokens,
+          remaining: u.remaining_limits,
+        },
+        "Lumo quota usage",
+      );
+    }
 
     if (logConfig.messageContent) {
       const responsePreview =

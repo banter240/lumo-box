@@ -337,6 +337,30 @@ export async function handleRequest(
         }
       }
       completionTokens = result.usage?.completion_tokens;
+
+      // Quota exhausted: end as a recognizable rate-limit error instead of a
+      // clean response.completed — agents would fire the next request
+      // immediately against the exhausted bucket (webapp pauses instead).
+      if (result.finishState === "limit_reached") {
+        const message =
+          "Lumo quota exhausted for this limit period (upstream unavailable_limit_reached). " +
+          "Wait for the limit window to reset before retrying.";
+        if (emitter) {
+          // Responses-API error event, then end (caller owns res.end()).
+          emitter.emitError(new Error(message));
+          res.statusCode = 429;
+          res.end();
+        } else {
+          res.status(429).json({
+            error: {
+              message,
+              type: "rate_limit_error",
+              code: "unavailable_limit_reached",
+            },
+          });
+        }
+        return;
+      }
     } catch (error) {
       // The Responses emitter does not terminate the stream itself
       // (unlike the chat-completions one); end() stays with the caller.

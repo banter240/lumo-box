@@ -194,6 +194,16 @@ const promptTokenEstimationSchema = z.union([
 ]);
 const promptTokenEstimationFactorSchema = z.number().positive().max(10);
 
+// Which Lumo client we claim to be in lumo.client_type (upstream
+// types-api.ts LumoClientType). The desktop shell runs the webapp with the
+// desktop bridge present, so the upstream builder reports 'lumo_desktop';
+// a plain browser reports 'frontend'. Both share the web-lumo wire
+// (headers unchanged); this only flips the identity field in the body.
+const clientTypeSchema = z
+  .enum(["frontend", "lumo_desktop", "lumo_mail"])
+  .default("lumo_desktop");
+export type ConfigClientType = z.infer<typeof clientTypeSchema>;
+
 // Validates size strings using the bytes library (same parser Express uses)
 const byteSizeSchema = z.union([
   z
@@ -494,6 +504,7 @@ const serverMergedConfigSchema = z
     customTools: customToolsConfigSchema,
     promptTokenEstimation: promptTokenEstimationSchema,
     promptTokenEstimationFactor: promptTokenEstimationFactorSchema,
+    clientType: clientTypeSchema,
     instructions: serverInstructionsConfigSchema,
     metrics: metricsConfigSchema,
     bodyLimit: byteSizeSchema,
@@ -747,6 +758,15 @@ export function tryGetServerConfig(): ServerMergedConfig | undefined {
 export function getCustomToolsConfig() {
   const cfg = getServerConfig();
   return cfg.customTools;
+}
+
+/** lumo.client_type we claim on chat completions (upstream LumoClientType).
+ * Default 'lumo_desktop' (desktop-shell parity); 'frontend' restores the
+ * plain-browser identity. Outside the server, the CLI never touches it —
+ * the client falls back to the upstream default. Callers cast to the
+ * upstream enum at the wire boundary. */
+export function getClientType(): ConfigClientType {
+  return tryGetServerConfig()?.clientType ?? "lumo_desktop";
 }
 
 export function getServerInstructionsConfig() {

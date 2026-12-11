@@ -125,4 +125,20 @@ export class ChatCompletionEventEmitter {
     this.res.write(`data: ${JSON.stringify(errorChunk)}\n\n`);
     this.res.end();
   }
+
+  /** Quota exhausted (webapp unavailable_limit_reached): surface as an
+   * OpenAI rate_limit_error so agents apply their own backoff and stop
+   * burning retries, then end the stream. Mirrors emitError's shape but
+   * with the recognizable type/code. */
+  emitRateLimit(message: string): void {
+    const errorChunk = {
+      error: {
+        message,
+        type: "rate_limit_error",
+        code: "unavailable_limit_reached",
+      },
+    };
+    this.res.write(`data: ${JSON.stringify(errorChunk)}\n\n`);
+    this.res.end();
+  }
 }

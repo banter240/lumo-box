@@ -46,7 +46,8 @@ export interface SkillCompletionOptions {
   enableReasoning: boolean;
   onReasoning?: (content: string) => void;
   clientTools?: FunctionTool[];
-  /** Threaded into approval payloads (desktop parity). */
+  /** Threaded into approval payloads (desktop parity). Also feeds
+   * per-conversation budget calibration. Null = stateless request. */
   conversationId: string | null;
   /** Live text streaming for intermediate rounds (final round streams via
    * the processor callback as usual; null on non-streaming requests). */
