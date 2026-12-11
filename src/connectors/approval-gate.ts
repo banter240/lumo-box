@@ -2,7 +2,7 @@
  * Approval gate: pending "ask" calls wait for a resolver (the bridge SSE +
  * respond_tool_approval) or time out denied.
  *
- * Desktop parity (src-tauri/tools/approvals.rs): an approval can settle as
+ * Mirrors src-tauri/tools/approvals.rs: an approval can settle as
  * "always" — the user clicked "Always allow" — which pins the connector+tool
  * pair for the rest of the session so later calls skip asking. The desktop
  * persists this in connector_state.json and lapses it when an MCP server

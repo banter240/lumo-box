@@ -141,10 +141,10 @@ export interface SkillLoopDeps {
   runtime: SkillRuntime | undefined;
   /** Auth scope for the cache; null = unauthenticated, no execution. */
   account: () => string | null;
-  /** Conversation id threaded into approval requests (desktop parity). */
+  /** Conversation id threaded into approval requests. */
   conversationId: string | null;
   maxRounds?: number;
-  /** Live skill activity status (desktop ThinkingPath parity). Called with
+  /** Live skill activity status (ThinkingPath behavior). Called with
    * human-readable labels like `Loading skill 'X'…` / `Loaded skill 'X'`;
    * implementers typically forward to the reasoning/thinking channel. */
   onActivity?: (label: string) => void;
@@ -200,7 +200,7 @@ export async function runSkillCalls(
   }
   const turns: Turn[] = [];
   for (const call of calls) {
-    // Desktop ThinkingPath parity: announce start/completion of each skill
+    // Announce start/completion of each skill run (ThinkingPath behavior)
     // tool (labels mirror getToolCallLabel's use_skill family wording, with
     // the skill name when the arguments carry one). Fired before the
     // runtime/exec outcome is known — "loading" is true regardless of

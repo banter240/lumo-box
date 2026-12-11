@@ -473,7 +473,7 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       return {};
     },
     set_tool_policy: (args) => {
-      // Desktop parity: per-tool policy choices persist in
+      // Per-tool policy choices persist in
       // connector_state.json (fingerprint-pinned for MCP auto-approvals).
       // Config.yaml stays the per-connector baseline; this is the per-tool
       // layer on top, exactly like the desktop settings page writes it.

@@ -302,7 +302,7 @@ export class ConnectorRegistry {
     const exposureAsk = exposure?.startsWith("ask:") ?? false;
 
     if (policy === "ask" || exposureAsk) {
-      // Desktop parity: a prior "Always allow" settles asks for the
+      // A prior "Always allow" settles asks for the
       // connector+tool pair without prompting again — session pin first,
       // then the persisted, fingerprint-checked one (which lapses when an
       // MCP server changes the tool). The exposure gate applied its own

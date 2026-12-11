@@ -26,7 +26,7 @@ export interface Conversation extends ConversationPub {
  * Content is optional to match Proton's model where tool_call/tool_result
  * messages may have no content (just toolCall/toolResult fields).
  * Currently we serialize everything to content, but this allows future
- * parity with WebClient's native tool storage.
+ * upstream native tool storage.
  *
  * WebClient also has: attachments?: ShallowAttachment[], contextFiles?: AttachmentId[]
  * We don't handle attachments yet.

@@ -41,7 +41,7 @@ import {
   mapClientToolCalls,
 } from "../shared.js";
 import {
-  resolveConversationId,
+  resolveRouteConversation,
   resolveProjectName,
   invalidModelOrEffort,
   isAgentInternalTitleRequest,
@@ -164,28 +164,14 @@ export function createChatCompletionsRouter(
       // ===== Convert messages to Lumo turns =====
       const turns = await convertOpenAIChatMessages(request.messages);
 
-      // ===== Resolve the conversation (web-parity: one chat per session) =====
+      // ===== Resolve the conversation (see resolveRouteConversation) =====
       const firstUserTurn = turns.find((t) => t.role === "user");
-      const headerConversation =
-        typeof req.headers["x-lumo-conversation"] === "string"
-          ? (req.headers["x-lumo-conversation"] as string)
-          : undefined;
-      let conversationId = resolveConversationId(
+      const conversationId = resolveRouteConversation(
         typeof request.user === "string" ? request.user : undefined,
-        headerConversation,
+        req,
         firstUserTurn?.content,
       );
-
-      // OpenCode's internal title-summarize request (small_model) carries
-      // its own title prompt as the only user message. Routing it stateless
-      // keeps it from becoming a second "New Conversation" chat in Proton
-      // (2-chats issue); OpenCode still gets its completion for the local
-      // chat title.
-      if (
-        conversationId &&
-        isAgentInternalTitleRequest(firstUserTurn?.content)
-      ) {
-        conversationId = undefined;
+      if (!conversationId && isAgentInternalTitleRequest(firstUserTurn?.content)) {
         logger.debug(
           "Agent-internal title request detected — running stateless",
         );

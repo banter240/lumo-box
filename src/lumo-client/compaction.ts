@@ -3,7 +3,7 @@
  * sessions re-send the full history every request and old tool results
  * dominate the prompt.
  *
- * Budget-driven (webapp parity, upstream llm/requestContextUsage.ts +
+ * Budget-driven (upstream llm/requestContextUsage.ts +
  * requestBudget.ts): when a request exceeds `inputBudget`, old tool results
  * outside the `keepRecentTokens` tail are stubbed until the estimate fits.
  * Without a budget the legacy window heuristic (keepRecentTurns) applies.

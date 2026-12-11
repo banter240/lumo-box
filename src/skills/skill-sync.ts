@@ -1,6 +1,6 @@
 /**
  * Server-side skill sync: pull the signed-in user's skills from Proton and
- * feed them to the desktop-parity SkillCache as plaintext bundles.
+ * feed them to the SkillCache as plaintext bundles.
  *
  * Upstream reference (gold standard, decrypted-before-sync rule):
  * - ProtonMail/WebClients applications/lumo/src/app/features/skills/
@@ -44,7 +44,7 @@ import type { SkillCache } from "../skills/skill-cache.js";
 
 /** Upper bound per sync cycle (endpoint default page is 100).
  * NOTE: the vendored listSkills() sends no PageSize and the endpoint does
- * not paginate server-side (desktop parity — the web client renders the
+ * not paginate server-side (upstream behavior — the web client renders the
  * full list). Accounts beyond 100 skills silently truncate at the newest
  * 100 until Proton adds pagination; retain() then drops stale bundles,
  * which is the correct degradation (old skills vanish, nothing breaks). */
@@ -256,7 +256,7 @@ export class SkillSyncService {
     }
     return {
       // The session UID rides every API call as x-pm-uid (upstream builds
-      // LumoApi the same way — conversations init.ts parity).
+      // LumoApi the same way — see conversations/init.ts).
       api: new LumoApi(uid),
       masterKeyBase64: keyManager.getMasterKeyBase64(),
     };

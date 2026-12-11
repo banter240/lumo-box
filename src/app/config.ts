@@ -346,7 +346,7 @@ export type ConnectorsConfig = z.infer<typeof connectorsConfigSchema>;
  * Proton and expose them as server-executed API tools. Transport follows the
  * native client-tools path (real function schemas in, structured tool_calls
  * out) — nothing is injected into message history. Execution goes through
- * the desktop-parity SkillCache + bash connector approval gate. */
+ * the SkillCache + bash connector approval gate. */
 export const skillsConfigSchema = z.object({
   /** Sync skill bundles + offer the skill tool family on the OpenAI routes. */
   enabled: z.boolean(),
@@ -751,7 +751,7 @@ export function getCustomToolsConfig() {
 }
 
 /** lumo.client_type we claim on chat completions (upstream LumoClientType).
- * Default 'lumo_desktop' (desktop-shell parity); 'frontend' restores the
+ * Default 'lumo_desktop' (desktop identity); 'frontend' restores the
  * plain-browser identity. Outside the server, the CLI never touches it —
  * the client falls back to the upstream default. Callers cast to the
  * upstream enum at the wire boundary. */

@@ -128,17 +128,17 @@ interface CompletionResult {
   reasoning: string;
   usage?: LumoUsage;
   native: NativeToolCallResult;
-  /** Why the reply ended, for OpenAI finish_reason parity. */
+  /** Why the reply ended; maps to the OpenAI finish_reason. */
   finishState: FinishState;
   /** Upstream overflow message when finishState is 'length'
-   * (webapp parity: requestCalibration parseRequestedTokens feeds the
+   * (upstream requestCalibration.ts parseRequestedTokens feeds the
    * real prompt size back into the conversation's calibration). */
   overflowMessage?: string;
   /** Local estimate the request was planned against (calibration input). */
   estimatedPromptTokens?: number;
 }
 
-/** Terminal states of a completion (OpenAI finish_reason parity). */
+/** Terminal states of a completion; maps to OpenAI finish_reason. */
 export type { FinishState } from "./types.js";
 
 /** Build the bounce instruction: config text + the misrouted tool call as JSON example.
@@ -621,7 +621,7 @@ export class LumoClient {
       params.clientTools,
       params.tools,
     );
-    // Upstream parity: the request body is built by the synced upstream
+    // The request body is built by the synced upstream
     // builder (toChatCompletionsBody), not our local dialect. Server tools
     // ride request.options.tools; client (agent) tools ride options.clientTools
     // so upstream's ordering ([...server, ...client]) and shapes apply.
@@ -637,10 +637,9 @@ export class LumoClient {
       modelTier: params.tier,
       enableReasoning: params.enableReasoning,
       clientTools: (mergedClientTools ?? []) as unknown as ChatCompletionsFunctionTool[],
-      // Desktop parity: the upstream builder defaults to isDesktopEnvironment()
-      // ? LumoDesktop : Frontend. We run headless, so pin the configured
-      // identity (server.clientType, default lumo_desktop); the upstream
-      // default would always say 'frontend' outside a browser.
+      // Headless: pin the configured identity (server.clientType, default
+      // lumo_desktop). The upstream default (isDesktopEnvironment()
+      // ? LumoDesktop : Frontend) would always resolve to 'frontend' in Node.
       clientType: getClientType() as LumoClientType,
       ...(params.target ? { target: params.target } : {}),
       ...(encryption
@@ -698,7 +697,7 @@ export class LumoClient {
           ),
           // Cloud-native tool activity rides the reasoning channel: the
           // routes wire onReasoning into the thinking/reasoning event stream,
-          // so web_search & co. render live (desktop ThinkingPath parity).
+          // so web_search & co. render live (ThinkingPath behavior).
           onNativeActivity: params.onReasoning,
         });
 
@@ -724,7 +723,7 @@ export class LumoClient {
               },
               "prompt token calibration sample",
             );
-            // Webapp parity (requestCalibration.ts recordPromptUsage): blend
+            // Upstream requestCalibration.ts recordPromptUsage: blend
             // the real/estimate ratio into the per-conversation calibration
             // so future budgets compare local units against the real window.
             if (params.conversationId && params.target === "message") {
@@ -850,7 +849,7 @@ export class LumoClient {
       stuckInstruction = buildStuckWarning(stuckCall);
     }
 
-    // Routing config. Desktop parity (lumo-api-client chat-completions.ts):
+    // Routing config (upstream lumo-api-client chat-completions.ts):
     // server-side native tools and client function tools ride ONE request —
     // `[...serverTools, ...clientTools]`, server tools first. The old "auto"
     // (hide natives when the client brings tools) starved the model: agents
@@ -965,7 +964,7 @@ export class LumoClient {
       imageTools: offerImageTools,
     });
 
-    // Budget-driven compaction (webapp parity: requestBudget.ts). Only when
+    // Budget-driven compaction (upstream requestBudget.ts). Only when
     // the caller identified the conversation; stateless requests keep the
     // legacy turn-window heuristic.
     const requestBudget = conversationId
@@ -994,7 +993,7 @@ export class LumoClient {
     const pacingPlan = classifyTurnPacing(turns, isBounce);
 
     // Title generation is a separate, concurrent, non-fatal completion.
-    // Upstream parity: the title request carries the extracted source text
+    // The title request carries the extracted source text
     // (user turns, capped lines), never the full history, and runs on the
     // lite tier regardless of the conversation's model.
     const titlePromise =
@@ -1046,7 +1045,7 @@ export class LumoClient {
       "Lumo completion usage",
     );
 
-    // Webapp parity (requestCalibration.ts recordOverflow): an overflow
+    // Upstream requestCalibration.ts recordOverflow: an overflow
     // recalibrates the conversation so the NEXT request plans smaller
     // budgets. We surface finish_reason: length either way (OpenCode
     // compacts on its side); this only closes the loop on our estimates.
@@ -1064,7 +1063,7 @@ export class LumoClient {
       );
     }
 
-    // Quota transparency (webapp usageLimitsStore parity): one line per
+    // Quota transparency (upstream usageLimitsStore): one line per
     // request with what Proton actually booked, so a burn-down is visible
     // in logs instead of only in Prometheus gauges.
     if (main.usage) {

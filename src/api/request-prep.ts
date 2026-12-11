@@ -441,6 +441,41 @@ export function resolveProjectName(
   return trimmed.slice(0, 100);
 }
 
+/**
+ * Shared conversation resolution for the OpenAI-compatible routes.
+ *
+ * Resolves the conversation id from an explicit id (header sources win) or,
+ * for conversation-less agent sessions, from the session's opening user
+ * prompt (see resolveConversationId). Agent-internal title-summarize
+ * requests are detected and answered stateless: they carry the agent's own
+ * title prompt as the only user message and must not spawn a second junk
+ * conversation.
+ */
+export function resolveRouteConversation(
+  userField: string | undefined,
+  req: { headers: Record<string, unknown> },
+  firstUserContent: string | undefined,
+  explicit: ConversationId | undefined = undefined,
+): ConversationId | undefined {
+  const conversationId =
+    explicit ??
+    (() => {
+      const headerConversation =
+        typeof req.headers["x-lumo-conversation"] === "string"
+          ? (req.headers["x-lumo-conversation"] as string)
+          : undefined;
+      return resolveConversationId(
+        userField,
+        headerConversation,
+        firstUserContent,
+      );
+    })();
+  if (conversationId && isAgentInternalTitleRequest(firstUserContent)) {
+    return undefined; // agent-internal title request: stateless
+  }
+  return conversationId;
+}
+
 /** Conversation persistence store for a request: the global default, or
  * the per-project view when the request carries x-lumo-project. Existing
  * conversations keep their original space either way (their spaceId is

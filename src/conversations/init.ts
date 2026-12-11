@@ -112,12 +112,10 @@ export async function initializeStore(
 
   const sagaMiddleware = createSagaMiddleware({
     context: sagaContext,
-    // lumo-box addition: saga errors must never kill the bridge process.
-    // Without onError, redux-saga's default (logError) lets the error
-    // surface as an unhandled rejection, which src/box.ts routes into
-    // handleFatalError → process.exit(1). Observed in production: a
-    // TransactionInactiveError from a push saga during the 2501 space
-    // cascade took down slot-3020.
+    // Saga errors must never kill the process: without onError,
+    // redux-saga's default lets the error surface as an unhandled
+    // rejection, which src/box.ts routes into handleFatalError →
+    // process.exit(1).
     onError: (error, { sagaStack }) => {
       logger.error(
         { error, sagaStack: String(sagaStack).slice(0, 2000) },
@@ -133,11 +131,9 @@ export async function initializeStore(
 
   logger.debug("Redux store created");
 
-  // 6. Start root saga (essential for sync functionality)
-  // lumo-box addition: supervise the root task. If it ever crashes
-  // despite onError (e.g. an uncaught effect error), restarting it keeps
-  // sync alive instead of leaving a zombie store that silently drops
-  // all pushes/pulls. Watchers re-arm on restart via takeEvery.
+  // 6. Start root saga, supervised: restarting it on abnormal exit keeps
+  // sync alive instead of a zombie store dropping all pushes/pulls.
+  // Watchers re-arm on restart via takeEvery.
   const { rootSaga } = await import("@lumo/redux/sagas/index.js");
 
   const superviseRootSaga = (): void => {

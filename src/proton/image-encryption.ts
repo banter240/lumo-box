@@ -381,7 +381,7 @@ const hasImages = (t: Turn | undefined) => (t?.images?.length ?? 0) > 0;
 /**
  * Which of Lumo's image tools to advertise on this request (possibly none).
  *
- * Desktop parity (lumo-api-client getTools): image tools ride EVERY generation
+ * Mirrors upstream lumo-api-client getTools: image tools ride EVERY generation
  * request while the feature is on — the MODEL decides whether to call them, not
  * a keyword filter. The old linguistic gating (verb/noun regexes across four
  * languages) starved legitimate requests: Germanic verb-final order ("ein

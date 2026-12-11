@@ -180,7 +180,7 @@ class StoreOperations<T extends BaseResource> {
         };
       });
     } catch (error) {
-      // lumo-box addition: see update() — retry once on a fresh tx.
+      // See update(): retry once on a fresh tx.
       if (tx && this.isTransactionInactiveError(error)) {
         console.warn(
           `[LumoDB] ${this.config.type} add on inactive tx, retrying on a fresh one (id=${object.id})`,
@@ -221,10 +221,10 @@ class StoreOperations<T extends BaseResource> {
         };
       });
     } catch (error) {
-      // lumo-box addition: a shared tx that was auto-committed by
-      // indexeddbshim between the heal check and the put surfaces here as
-      // TransactionInactiveError. Retry once on a fresh tx — in
-      // single-threaded Node the old tx is finished either way.
+      // A shared tx auto-committed by indexeddbshim between the heal
+      // check and the put surfaces here as TransactionInactiveError.
+      // Retry once on a fresh tx — in single-threaded Node the old tx
+      // is finished either way.
       if (tx && this.isTransactionInactiveError(error)) {
         console.warn(
           `[LumoDB] ${this.config.type} update on inactive tx, retrying on a fresh one (id=${object.id})`,
@@ -418,12 +418,12 @@ class StoreOperations<T extends BaseResource> {
     return (await this.db).transaction(this.config.storeName, mode);
   }
 
-  // lumo-box addition: indexeddbshim (Node/SQLite) auto-commits a transaction
-  // at the first non-IDB await, so a tx handed in by callers like
-  // softDeleteSpaceCascade dies mid-flight and the next store operation
-  // throws TransactionInactiveError. Detect that up front and transparently
-  // replace the dead tx with a fresh one (safe in single-threaded Node: the
-  // old tx either already committed or rolled back — nothing is lost).
+  // indexeddbshim (Node/SQLite) auto-commits a transaction at the first
+  // non-IDB await, so a tx handed in by callers like softDeleteSpaceCascade
+  // dies mid-flight and the next store operation throws
+  // TransactionInactiveError. Detect that up front and transparently
+  // replace the dead tx with a fresh one (safe in single-threaded Node:
+  // the old tx either already committed or rolled back — nothing is lost).
   // Falls back to the original tx on engines without the shim's flags
   // (browsers, fake-indexeddb) — there the error-driven retry in
   // add/update/delete and executeWithRetry handles the rare race instead.
@@ -775,11 +775,11 @@ export class DbApi {
           errorMessage.includes("Connection to Indexed Database") ||
           errorMessage.includes("UnknownError") ||
           error?.name === "UnknownError";
-        // lumo-box addition: indexeddbshim auto-commits shared transactions
-        // at the first non-IDB await, surfacing as TransactionInactiveError
-        // (possibly wrapped by StoreOperations.wrapError, which preserves
-        // the name). Retrying reopens the operation on a fresh transaction
-        // instead of killing the saga — and through it the whole process.
+        // indexeddbshim auto-commits shared transactions at the first
+        // non-IDB await, surfacing as TransactionInactiveError (possibly
+        // wrapped by StoreOperations.wrapError, which preserves the name).
+        // Retrying reopens the operation on a fresh transaction instead
+        // of killing the calling saga.
         const isInactiveTxError = error?.name === "TransactionInactiveError";
 
         if (

@@ -18,6 +18,8 @@ import { Role, ConversationStatus } from "@lumo/types.js";
 import type { Turn, AssistantMessageData } from "../../lumo-client/types.js";
 
 import {
+  appendAssistantToolCallsImpl,
+  createFromTurnsImpl,
   effectiveSaveTitle,
   findAppendableMessages,
   lastMessageId,
@@ -273,14 +275,7 @@ export class FallbackStore {
     id: ConversationId,
     toolCalls: Array<{ name: string; arguments: string; call_id: string }>,
   ): void {
-    for (const tc of toolCalls) {
-      this.appendAssistantResponse(
-        id,
-        { content: serializeToolCall(tc) },
-        "succeeded",
-        tc.call_id,
-      );
-    }
+    appendAssistantToolCallsImpl(this, id, toolCalls);
   }
 
   /**
@@ -333,19 +328,10 @@ export class FallbackStore {
     turns: Turn[],
     title?: string,
   ): { conversationId: ConversationId; title: string } {
-    const effectiveTitle = effectiveSaveTitle(turns, title);
-    const conversationId = deterministicUUID(`save:${effectiveTitle}`);
-
-    this.getOrCreate(conversationId);
-    this.appendMessages(conversationId, turns);
-    this.setTitle(conversationId, effectiveTitle);
-
-    logger.info(
-      { conversationId, title: effectiveTitle, turnCount: turns.length },
-      "Created conversation from turns",
-    );
-
-    return { conversationId, title: effectiveTitle };
+    return createFromTurnsImpl(this, deterministicUUID, turns, title) as {
+      conversationId: ConversationId;
+      title: string;
+    };
   }
 
   /**
