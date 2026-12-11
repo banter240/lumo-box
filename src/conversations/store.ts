@@ -24,10 +24,12 @@ import {
   effectiveSaveTitle,
   findAppendableMessages,
   lastMessageId,
+  persistableRole,
   semanticIdFor,
   serializeToolCall,
   turnsFromMessages,
 } from "./append-helpers.js";
+import { findOrCreateSpace } from "./spaces.js";
 import type {
   ConversationId,
   ConversationState,
@@ -144,10 +146,13 @@ export class ConversationStore {
    */
   private semanticIdMap: Map<string, string> = new Map();
 
-  constructor(store: LumoStore, spaceId: SpaceId) {
+  private projectName: string | undefined;
+
+  constructor(store: LumoStore, spaceId: SpaceId, projectName?: string) {
     this.store = store;
     this.spaceId = spaceId;
-    logger.info({ spaceId }, "ConversationStore initialized");
+    this.projectName = projectName;
+    logger.info({ spaceId, projectName }, "ConversationStore initialized");
   }
 
   /**
@@ -155,6 +160,30 @@ export class ConversationStore {
    */
   setOnDirtyCallback(callback: () => void): void {
     this.onDirtyCallback = callback;
+    // Late registration reaches already-created project views too.
+    for (const view of this.projectViews.values()) {
+      view.setOnDirtyCallback(callback);
+    }
+  }
+
+  /** Lazily created per-project views over the SAME Redux store: each agent
+   * project (x-lumo-project header / opencode cwd) gets its own space, and
+   * new conversations started under that project land in it. Conversations
+   * already stored keep their original space — only new ones are placed. */
+  private projectViews = new Map<string, ConversationStore>();
+
+  forProject(projectName: string): ConversationStore {
+    if (this.projectName === projectName) return this;
+    let view = this.projectViews.get(projectName);
+    if (!view) {
+      const spaceId = findOrCreateSpace(this.store, projectName);
+      view = new ConversationStore(this.store, spaceId, projectName);
+      if (this.onDirtyCallback) {
+        view.setOnDirtyCallback(this.onDirtyCallback);
+      }
+      this.projectViews.set(projectName, view);
+    }
+    return view;
   }
 
   /**
@@ -241,7 +270,8 @@ export class ConversationStore {
 
     for (const msg of newMessages) {
       const messageId = randomUUID();
-      const semanticId = semanticIdFor(msg.role, msg.content, msg.id);
+      const persistRole = persistableRole(msg.role);
+      const semanticId = semanticIdFor(persistRole, msg.content, msg.id);
 
       // Store semanticId in map for later retrieval
       this.semanticIdMap.set(messageId, semanticId);
@@ -252,7 +282,7 @@ export class ConversationStore {
           id: messageId,
           conversationId: id,
           createdAt: now.toISOString(),
-          role: msg.role,
+          role: persistRole,
           parentId,
           status: "succeeded",
         }),
@@ -267,7 +297,7 @@ export class ConversationStore {
             spaceId: this.spaceId,
             content: msg.content,
             status: "succeeded",
-            role: msg.role,
+            role: persistRole,
           }),
         );
       }
@@ -279,7 +309,7 @@ export class ConversationStore {
         id: messageId,
         conversationId: id,
         createdAt: now.toISOString(),
-        role: msg.role,
+        role: persistRole,
         parentId,
         status: "succeeded",
         content: msg.content,

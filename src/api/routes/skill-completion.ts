@@ -49,6 +49,9 @@ export interface SkillCompletionOptions {
   /** Threaded into approval payloads (desktop parity). Also feeds
    * per-conversation budget calibration. Null = stateless request. */
   conversationId: string | null;
+  /** Per-request project (x-lumo-project): new conversations land in the
+   * project's space instead of the default one. */
+  projectName?: string;
   /** Live text streaming for intermediate rounds (final round streams via
    * the processor callback as usual; null on non-streaming requests). */
   streamText?: ((chunk: string) => void) | null;

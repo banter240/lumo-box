@@ -41,7 +41,8 @@ import {
   mapClientToolCalls,
 } from "../shared.js";
 import {
-  conversationIdFromUserField,
+  resolveConversationId,
+  resolveProjectName,
   invalidModelOrEffort,
   isDebugLogging,
   isUserishMessage,
@@ -159,10 +160,20 @@ export function createChatCompletionsRouter(
         );
       }
 
-      const conversationId = conversationIdFromUserField(request.user);
-
       // ===== Convert messages to Lumo turns =====
       const turns = await convertOpenAIChatMessages(request.messages);
+
+      // ===== Resolve the conversation (web-parity: one chat per session) =====
+      const firstUserTurn = turns.find((t) => t.role === "user");
+      const headerConversation =
+        typeof req.headers["x-lumo-conversation"] === "string"
+          ? (req.headers["x-lumo-conversation"] as string)
+          : undefined;
+      const conversationId = resolveConversationId(
+        typeof request.user === "string" ? request.user : undefined,
+        headerConversation,
+        firstUserTurn?.content,
+      );
 
       // ===== Build instructions (injected in LumoClient, not persisted) =====
       const systemContent = extractSystemMessage(request.messages);
@@ -233,6 +244,7 @@ async function handleChatRequest(
   injectInstructionsInto: "first" | "last" | "system",
   effectiveTools?: OpenAIChatRequest["tools"],
   clientTools?: FunctionTool[],
+  projectName?: string,
 ): Promise<void> {
   const id = generateChatCompletionId();
   const created = nowEpoch();
@@ -308,6 +320,7 @@ async function handleChatRequest(
               : undefined,
           clientTools,
           conversationId: conversationId ?? null,
+          projectName,
           streamText: null,
         },
       );

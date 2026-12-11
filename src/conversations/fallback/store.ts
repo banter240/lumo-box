@@ -21,6 +21,7 @@ import {
   effectiveSaveTitle,
   findAppendableMessages,
   lastMessageId,
+  persistableRole,
   semanticIdFor,
   serializeToolCall,
   turnsFromMessages,
@@ -46,11 +47,11 @@ const MAX_CONVERSATIONS = 100;
  * This fallback will be removed in a future version.
  */
 export class FallbackStore {
-  private conversations = new Map<ConversationId, ConversationState>();
-  private accessOrder: ConversationId[] = []; // LRU tracking
-  private maxConversations = MAX_CONVERSATIONS;
-  private defaultSpaceId: SpaceId;
-  private onDirtyCallback?: () => void;
+  conversations = new Map<ConversationId, ConversationState>();
+  accessOrder: ConversationId[] = []; // LRU tracking
+  maxConversations = MAX_CONVERSATIONS;
+  defaultSpaceId: SpaceId;
+  onDirtyCallback?: () => void;
 
   constructor() {
     this.defaultSpaceId = randomUUID();
@@ -63,6 +64,34 @@ export class FallbackStore {
    */
   setOnDirtyCallback(callback: () => void): void {
     this.onDirtyCallback = callback;
+    for (const view of this.projectViews.values()) {
+      view.onDirtyCallback = callback;
+    }
+  }
+
+  /** Lazily created per-project views over SHARED conversation storage:
+   * project routing only tags NEW conversations with the project's space
+   * (x-lumo-project parity with the primary store; no upstream spaces in
+   * fallback mode, the space is bookkeeping-only). */
+  private projectViews = new Map<string, FallbackStore>();
+  private projectName?: string;
+
+  forProject(projectName: string): FallbackStore {
+    if (this.projectName === projectName) return this;
+    let view = this.projectViews.get(projectName);
+    if (!view) {
+      const created = Object.create(FallbackStore.prototype) as FallbackStore;
+      created.conversations = this.conversations;
+      created.accessOrder = this.accessOrder;
+      created.maxConversations = this.maxConversations;
+      created.defaultSpaceId = randomUUID();
+      created.projectName = projectName;
+      created.projectViews = this.projectViews;
+      created.onDirtyCallback = this.onDirtyCallback;
+      view = created;
+      this.projectViews.set(projectName, view);
+    }
+    return view!
   }
 
   /**
@@ -124,14 +153,18 @@ export class FallbackStore {
     let parentId = lastMessageId(state.messages);
 
     for (const msg of newMessages) {
+      // Persisted role: the Lumo API only has user/assistant RoleInts;
+      // tool traffic is stored as speaker-role messages carrying the tool
+      // JSON as content (same mapping as the primary store / sync codec).
+      const persistRole = persistableRole(msg.role);
       // Use provided ID (for tool messages) or compute hash (for regular messages)
-      const semanticId = semanticIdFor(msg.role, msg.content, msg.id);
+      const semanticId = semanticIdFor(persistRole, msg.content, msg.id);
 
       const message: Message = {
         id: randomUUID(),
         conversationId: id,
         createdAt: now,
-        role: msg.role,
+        role: persistRole,
         parentId,
         status: "succeeded",
         content: msg.content,

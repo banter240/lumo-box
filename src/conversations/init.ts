@@ -236,57 +236,6 @@ async function waitForRemoteSpaces(
   });
 }
 
-/**
- * Find existing space by projectName or create a new one
- *
- * After waitForRemoteSpaces(), all spaces are decrypted in Redux state,
- * so we can search directly without manual decryption.
- */
-function findOrCreateSpace(store: LumoStore, projectName: string): SpaceId {
-  const state = store.getState();
-  const spaces = Object.values(state.spaces);
-
-  logger.info(
-    {
-      projectName,
-      totalSpaces: spaces.length,
-    },
-    "Finding space by name...",
-  );
-
-  // Search for existing space by projectName
-  for (const space of spaces) {
-    if (space.isProject && space.projectName === projectName) {
-      logger.info(
-        {
-          spaceId: space.id,
-          projectName: space.projectName,
-        },
-        "Found existing project by name",
-      );
-      return space.id;
-    }
-  }
-
-  // Create new space with projectName
-  const spaceId = crypto.randomUUID();
-  logger.info({ spaceId, projectName }, "Creating new project space");
-
-  const now = new Date().toISOString();
-  const spaceKey = generateSpaceKeyBase64();
-
-  const newSpace: Space = {
-    id: spaceId,
-    spaceType: SpaceType.Project,
-    createdAt: now,
-    updatedAt: now,
-    spaceKey,
-    isProject: true,
-    projectName,
-  };
-
-  store.dispatch(addSpace(newSpace));
-  store.dispatch(pushSpaceRequest({ id: spaceId, priority: "urgent" }));
-
-  return spaceId;
-}
+// Moved to ./spaces.js (shared with per-request project routing)
+export { findOrCreateSpace } from "./spaces.js";
+import { findOrCreateSpace } from "./spaces.js";

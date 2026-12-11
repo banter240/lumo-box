@@ -11,6 +11,8 @@ import {
 import {
   conversationIdFromClient,
   conversationIdFromUserField,
+  resolveConversationId,
+  resolveProjectName,
   invalidModelOrEffort,
   isUserishMessage,
   persistInboundTurns,
@@ -56,7 +58,7 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         );
       }
 
-      const conversationId =
+      let conversationId =
         conversationIdFromResponsesRequest(request) ??
         (request.previous_response_id || undefined) ??
         conversationIdFromUserField(request.user);
@@ -105,10 +107,26 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
 
       // ===== STEP 3: Convert input to turns =====
       // Handles normal messages, function_call, and function_call_output items.
-      const turns = await convertOpenAIResponseMessages(
+      let turns = await convertOpenAIResponseMessages(
         request.input,
         request.instructions,
       );
+
+      // Web parity: a conversation-less agent session still resolves to
+      // one chat, anchored on the session's opening user prompt (header
+      // sources win; see resolveConversationId).
+      if (!conversationId) {
+        const firstUserTurn = turns.find((t) => t.role === "user");
+        const headerConversation =
+          typeof req.headers["x-lumo-conversation"] === "string"
+            ? (req.headers["x-lumo-conversation"] as string)
+            : undefined;
+        conversationId = resolveConversationId(
+          typeof request.user === "string" ? request.user : undefined,
+          headerConversation,
+          firstUserTurn?.content,
+        );
+      }
 
       // ===== Build instructions (injected in LumoClient, not persisted) =====
       const prepared = tryPrepareTools(
@@ -138,7 +156,15 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
       request.tools = augmented.tools;
       const { instructions, injectInto } = augmented;
 
-      persistInboundTurns(deps, conversationId, turns);
+      // Per-request project routing (x-lumo-project), mirroring the
+      // chat-completions route.
+      const projectName = resolveProjectName(
+        typeof req.headers["x-lumo-project"] === "string"
+          ? (req.headers["x-lumo-project"] as string)
+          : undefined,
+      );
+
+      persistInboundTurns(deps, conversationId, turns, projectName);
 
       // ===== STEP 6: Add to queue and process =====
       await handleRequest(
@@ -152,6 +178,7 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         instructions,
         injectInto,
         augmented.clientTools,
+        projectName,
       );
     } catch (error) {
       respondToRouteError(res, error);

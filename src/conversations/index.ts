@@ -39,6 +39,9 @@ export {
   detectBranching,
 } from "./deduplication.js";
 
+// Project-space routing (x-lumo-project)
+export { findOrCreateSpace } from "./spaces.js";
+
 // Key management
 export {
   KeyManager,
