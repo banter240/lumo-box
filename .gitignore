@@ -37,3 +37,6 @@ build/
 
 # AI workspace (not project source)
 opencode.jsonc
+
+# AI workspace (not project source)
+.lumo
