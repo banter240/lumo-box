@@ -45,15 +45,17 @@ function makeRegistryFixture(
 async function harness(envelope: (tool: string, input: unknown) => unknown) {
   const { createEngineBackends } =
     await import("../../src/connectors/engine.js");
-  return createEngineBackends(
-    {
-      filesystem: { enabled: false, roots: [], write: false },
-      bash: { enabled: true },
-      protected: [],
-      addonDir: "/fixture",
-    },
-    makeRegistryFixture(envelope) as never,
-  );
+  return (
+    await createEngineBackends(
+      {
+        filesystem: { enabled: false, roots: [], write: false },
+        bash: { enabled: true },
+        protected: [],
+        addonDir: "/fixture",
+      },
+      makeRegistryFixture(envelope) as never,
+    )
+  ).backends;
 }
 
 describe("engine adapter — napi envelope contract", () => {
@@ -111,7 +113,8 @@ describe("engine adapter — bridge compat and arming", () => {
   it("rewires the bridge's script dispatch into run's script input", async () => {
     const { createEngineBackends } =
       await import("../../src/connectors/engine.js");
-    const backends = createEngineBackends(
+    const backends = (
+      createEngineBackends(
       {
         filesystem: { enabled: false, roots: [], write: false },
         bash: { enabled: true },
@@ -141,7 +144,7 @@ describe("engine adapter — bridge compat and arming", () => {
             value: { tool, input },
           }),
       },
-    );
+    )).backends;
     const bash = backends.find((b) => b.id === "bash")!;
     expect(bash.hasTool("script")).toBe(true);
     const out = (await bash.run("script", {
@@ -158,7 +161,8 @@ describe("engine adapter — bridge compat and arming", () => {
   it("synthesizes blocked placeholders for unarmed connectors", async () => {
     const { createEngineBackends } =
       await import("../../src/connectors/engine.js");
-    const backends = createEngineBackends(
+    const backends = (
+      createEngineBackends(
       {
         filesystem: { enabled: true, roots: [], write: false },
         bash: { enabled: false },
@@ -172,7 +176,7 @@ describe("engine adapter — bridge compat and arming", () => {
           throw new Error("unreachable");
         },
       },
-    );
+    )).backends;
     expect(backends.map((b) => b.id).sort()).toEqual(["bash", "filesystem"]);
     for (const b of backends) {
       expect(b.manifest().readiness.state).toBe("blocked");
@@ -195,7 +199,7 @@ describe.skipIf(!existsSync(ADDON))("engine — real addon integration", () => {
       filesystem: { enabled: false, roots: [process.cwd()], write: false },
       bash: { enabled: true },
       protected: [],
-    });
+    }).backends;
     const bash = backends.find((b) => b.id === "bash")!;
     const out = (await bash.run("run", {
       command: "echo napi-contract-ok",

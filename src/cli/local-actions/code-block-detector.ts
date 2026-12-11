@@ -5,7 +5,6 @@
  * Simpler than API's StreamingToolDetector - no JSON parsing needed.
  */
 
-import { blockHandlers } from './block-handlers.js';
 import { type CodeBlock } from './types.js';
 
 export type { CodeBlock };
@@ -17,10 +16,22 @@ export interface DetectorResult {
 
 type State = 'normal' | 'in_block';
 
+/** Summarizes a completed block for the streaming display. Optional — the
+ * detector itself only needs to know WHICH languages are actionable (the
+ * constructor callback); the summary comes from the same
+ * language-tag checks the handlers use. */
+import { isExecutable, summarizeExecutableBlock } from './code-executor.js';
+import { isReadBlock, summarizeReadBlock } from './file-reader.js';
+import { isCreateBlock, summarizeCreateBlock } from './file-creator.js';
+import { isEditBlock, summarizeEditBlock } from './edit-applier.js';
+
 function summarizeBlock(language: string | null, content: string): string {
   const block = { language, content };
-  const handler = blockHandlers.find(h => h.matches(block));
-  return handler ? handler.summarize(block) : `[${language || 'code'}]\n`;
+  if (isExecutable(language)) return summarizeExecutableBlock(language, content);
+  if (isReadBlock(block)) return summarizeReadBlock(content);
+  if (isCreateBlock(block)) return summarizeCreateBlock(content);
+  if (isEditBlock(block)) return summarizeEditBlock(content);
+  return `[${language || 'code'}]\n`;
 }
 
 export class CodeBlockDetector {

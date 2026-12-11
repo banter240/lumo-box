@@ -5,6 +5,11 @@
  * Requires user confirmation before writing.
  * One file per block.
  *
+ * Writes run through filesystem__fs_write, so roots, protected paths, and
+ * write policy apply. The engine requires the parent directory to exist
+ * (desktop semantics); the model is instructed to mkdir first when that
+ * fails.
+ *
  * Format:
  *   === FILE: path/to/new-file.txt
  *   file contents here
@@ -12,9 +17,9 @@
  *   ...
  */
 
-import { existsSync, mkdirSync, writeFileSync } from 'fs';
-import { dirname } from 'path';
 import { FILE_PREFIX, type BlockHandler, type CodeBlock } from './types.js';
+import type { ConnectorRegistry } from '../../connectors/registry.js';
+import { runCreateViaRegistry } from './registry-backend.js';
 
 export interface CreateResult {
   type: 'create';
@@ -41,68 +46,34 @@ export function summarizeCreateBlock(content: string): string {
 }
 
 /**
- * Parse and apply a create block: write a new file.
+ * Parse and apply a create block: write a new file via the registry.
  */
-export async function applyCreateBlock(block: CodeBlock): Promise<CreateResult> {
-  const lines = block.content.split('\n');
-  const firstLine = lines[0] ?? '';
-
-  if (!firstLine.startsWith(FILE_PREFIX)) {
-    return { type: 'create', success: false, output: 'Missing === FILE: header', files: [] };
-  }
-
-  const filename = firstLine.slice(FILE_PREFIX.length).trim();
-  if (!filename) {
-    return { type: 'create', success: false, output: 'Empty filename in === FILE: header', files: [] };
-  }
-
-  const fileContent = lines.slice(1).join('\n');
-
-  try {
-    // Create parent directories if needed
-    const dir = dirname(filename);
-    if (dir && dir !== '.') {
-      mkdirSync(dir, { recursive: true });
-    }
-
-    const existed = existsSync(filename);
-    writeFileSync(filename, fileContent, 'utf8');
-
-    const action = existed ? 'overwritten' : 'created';
-    return {
-      type: 'create',
-      success: true,
-      output: `${filename}: ${action} successfully`,
-      files: [filename],
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      type: 'create',
-      success: false,
-      output: `${filename}: ${msg}`,
-      files: [filename],
-    };
-  }
+export async function applyCreateBlock(
+  registry: ConnectorRegistry,
+  block: CodeBlock,
+): Promise<CreateResult> {
+  return runCreateViaRegistry(registry, block);
 }
 
-export const createHandler: BlockHandler = {
-  matches: (block) => block.language === 'create',
-  summarize: (block) => summarizeCreateBlock(block.content),
-  requiresConfirmation: true,
-  confirmOptions: () => ({
-    label: 'Create block detected',
-    prompt: 'Create this file?',
-    verb: 'Creating',
-    errorLabel: 'Create error',
-  }),
-  apply: (block) => applyCreateBlock(block),
-  formatApplyOutput: (result) => result.output,
-  formatResult: (_block, result) => {
-    const r = result as CreateResult;
-    const status = r.success
-      ? `File created: ${r.files.join(', ')}`
-      : 'File creation failed';
-    return `${status}:\n${r.output}`;
-  },
-};
+export function createCreateHandler(registry: ConnectorRegistry): BlockHandler {
+  return {
+    matches: (block) => block.language === 'create',
+    summarize: (block) => summarizeCreateBlock(block.content),
+    requiresConfirmation: true,
+    confirmOptions: () => ({
+      label: 'Create block detected',
+      prompt: 'Create this file?',
+      verb: 'Creating',
+      errorLabel: 'Create error',
+    }),
+    apply: (block) => applyCreateBlock(registry, block),
+    formatApplyOutput: (result) => result.output,
+    formatResult: (_block, result) => {
+      const r = result as CreateResult;
+      const status = r.success
+        ? `File created: ${r.files.join(', ')}`
+        : 'File creation failed';
+      return `${status}:\n${r.output}`;
+    },
+  };
+}

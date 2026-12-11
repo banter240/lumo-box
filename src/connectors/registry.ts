@@ -7,12 +7,16 @@
  * policy routing, enablement and the approval gate host-side.
  */
 
-import type { ConnectorsConfig } from "../app/config.js";
+import type { ConnectorsConfig, ToolPolicy } from "../app/config.js";
 import { getDataDir } from "../app/paths.js";
+import { logger } from "../app/logger.js";
 import { resolve } from "path";
-import { isContainerEnv } from "../app/env.js";
 import { ApprovalGate } from "./approval-gate.js";
-import { createEngineBackends, type EngineRegistry } from "./engine.js";
+import {
+  createEngineBackends,
+  createMcpBackend,
+  type EngineRegistry,
+} from "./engine.js";
 import { ConnectorError } from "./types.js";
 import type {
   ApprovalRequest,
@@ -20,22 +24,27 @@ import type {
   ConnectorManifest,
 } from "./types.js";
 
+/** Why bash is disarmed, for the blocked connector card. */
+function bashDisarmReason(configBashEnabled: boolean): string {
+  if (!configBashEnabled) {
+    return "Enable shell access in the settings";
+  }
+  if (process.env.BOX_DISARM_BASH === "1") {
+    return (
+      "Shell is force-disabled via BOX_DISARM_BASH=1 (deployment kill switch)."
+    );
+  }
+  return "Enable shell access in the settings";
+}
+
 /**
- * Bash armament gate for deployed environments (audit F1 residual).
- *
- * In a container bash shares the app uid and can read everything the app
- * can — including the vault key the process must read. No OS mechanism
- * masks one path from a same-uid child, so deployments must opt in
- * explicitly. Detection mirrors common practice: /.dockerenv or the
- * BOX_CONTAINER marker the compose file could set; BOX_ALLOW_BASH=1 is
- * the operator's explicit consent. Never blocks the desktop/dev runs.
+ * Bash arment gate: config.yaml decides (see connectors.bash.enabled);
+ * whoever controls the config file also controls the container's volume
+ * mounts. BOX_DISARM_BASH=1 is a one-way kill switch: disable only.
  */
-function bashAllowedInDeployment(): boolean {
-  // SSOT: containerized detection lives in env.ts (docker + kubernetes);
-  // BOX_CONTAINER=1 is our explicit compose-level override/marker.
-  const deployed = isContainerEnv() || process.env.BOX_CONTAINER === "1";
-  if (!deployed) return true;
-  return process.env.BOX_ALLOW_BASH === "1";
+function bashAllowedInDeployment(configBashEnabled: boolean): boolean {
+  if (process.env.BOX_DISARM_BASH === "1") return false;
+  return configBashEnabled;
 }
 
 interface ConnectorBackend {
@@ -44,13 +53,28 @@ interface ConnectorBackend {
     enabled: boolean,
     filesystemRoots: readonly string[],
   ): ConnectorManifest;
-  policyFor(toolName: string): "auto" | "ask" | "deny";
+  policyFor(toolName: string): ToolPolicy;
   hasTool(toolName: string): boolean;
   run(toolName: string, input: unknown): Promise<unknown>;
 }
 
 /** Filesystem tools governed by the read policy instead of the write policy. */
 const READ_TOOL_NAMES = new Set(["fs_read", "fs_search"]);
+
+/** Saved per-tool choice if one stands (lapse-aware), else ask — the
+ * MCP arm of desktop get_tool_policy (the declared MCP default is ask
+ * except for read-only catalog tools). */
+function savedToolPolicyOrAsk(
+  engine: EngineRegistry | undefined,
+  connectorId: string,
+  toolName: string,
+): ToolPolicy {
+  const saved = engine?.savedToolPolicy?.(connectorId, toolName);
+  if (saved === "auto_approve") return "auto_approve";
+  if (saved === "disable") return "disable";
+  if (saved === "ask") return "ask";
+  return "ask";
+}
 
 export class ConnectorRegistry {
   private readonly gate: ApprovalGate;
@@ -80,29 +104,29 @@ export class ConnectorRegistry {
     // sessions) is never reachable from tools, even when a root accidentally
     // covers it.
     const protectedPaths = [resolve(getDataDir())];
-    // Audit F1 residual: in a deployed/container environment bash shares the
-    // app uid and can therefore read the vault key the app itself must read.
-    // There is no OS-level path masking short of a full sandbox, so arming
-    // bash there requires an explicit opt-in from whoever controls the
-    // deployment (composable: BOX_CONTAINER=1 auto-detect /.dockerenv).
-    const bashArmed = config.bash.enabled && bashAllowedInDeployment();
-    const engine = createEngineBackends(
+    // config.yaml is the SSOT for bash arment (see bashAllowedInDeployment);
+    // BOX_DISARM_BASH=1 is a one-way kill switch that can only disable.
+    const bashArmed = bashAllowedInDeployment(config.bash.enabled);
+    const engineResult = createEngineBackends(
       {
         filesystem: {
           enabled: config.filesystem.enabled,
           roots: config.filesystem.roots,
-          // "ask" keeps the write tools exposed and routes them through the
-          // approval gate (same as the retired ts backends); only "deny"
-          // removes them from the connector, matching the desktop settings
-          // toggle semantic.
-          write: config.filesystem.write !== "deny",
+          // "ask" keeps write tools exposed and routes them through the
+          // approval gate; only "disable" removes them from the connector,
+          // matching the desktop settings toggle semantic.
+          write: config.filesystem.write !== "disable",
         },
         bash: { enabled: bashArmed },
+        bashBlockedDetail: bashArmed
+          ? undefined
+          : bashDisarmReason(config.bash.enabled),
         protected: protectedPaths,
       },
       engineRegistry,
     );
-    for (const b of engine) {
+    this.engine = engineResult.engine;
+    for (const b of engineResult.backends) {
       this.backends.push({
         id: b.id,
         manifest: (enabled, _filesystemRoots) => ({
@@ -125,6 +149,68 @@ export class ConnectorRegistry {
   }
 
   private readonly filesystemRoots: readonly string[] = [];
+  /** Live addon handle for dynamic MCP registration; undefined on
+   * degraded boot (no addon) — then registerMcp refuses cleanly. */
+  private engine: EngineRegistry | undefined;
+
+  /**
+   * Register or replace an MCP server (desktop registry.replace).
+   * `server` follows the desktop McpServerConfig record shape
+   * (snake_case transport, validated by the addon).
+   */
+  async registerMcp(server: unknown): Promise<string> {
+    if (!this.engine?.addMcpServer) {
+      throw new ConnectorError(
+        "MCP needs the native addon — run npm run build:addon",
+        "not_found",
+      );
+    }
+    const id = await this.engine.addMcpServer(server);
+    // Replace the wrapped backend if this id was registered before
+    // (desktop registry.replace), otherwise append.
+    const mcp = createMcpBackend(this.engine, id);
+    // Desktop get_tool_policy: a saved choice (fingerprint-checked) beats
+    // the declared policy, which for MCP defaults to ask unless a catalog
+    // server declares a tool read-only.
+    const backend: ConnectorBackend = {
+      id: mcp.id,
+      manifest: (enabled, _roots) => ({ ...mcp.manifest(), enabled }),
+      policyFor: (toolName) =>
+        savedToolPolicyOrAsk(this.engine, id, toolName),
+      hasTool: mcp.hasTool,
+      run: mcp.run,
+    };
+    const index = this.backends.findIndex((b) => b.id === id);
+    if (index === -1) this.backends.push(backend);
+    else this.backends.splice(index, 1, backend);
+    this.enabledById.set(id, true);
+    return id;
+  }
+
+  /** Store a per-tool policy choice (desktop set_tool_policy).
+   * Persisted via the addon (connector_state.json); the config.yaml
+   * per-connector policy stays the fallback for tools without a choice. */
+  async chooseToolPolicy(
+    connectorId: string,
+    toolName: string,
+    policy: "auto_approve" | "ask" | "disable",
+  ): Promise<void> {
+    await this.engine?.chooseToolPolicy?.(connectorId, toolName, policy);
+  }
+
+  /** Drop every stored policy/approval/always-allow for a connector
+   * (desktop clear_tool_policies). */
+  async forgetToolChoices(connectorId: string): Promise<void> {
+    await this.engine?.forgetToolChoices?.(connectorId);
+  }
+
+  /** Retire an MCP server (desktop registry.retire). */
+  retireMcp(serverId: string): void {
+    this.engine?.removeMcpServer?.(serverId);
+    const index = this.backends.findIndex((b) => b.id === `mcp-${serverId}`);
+    if (index !== -1) this.backends.splice(index, 1);
+    this.enabledById.delete(`mcp-${serverId}`);
+  }
 
   manifests(): ConnectorManifest[] {
     return this.backends.map((backend) =>
@@ -158,7 +244,13 @@ export class ConnectorRegistry {
     connectorId: string,
     toolName: string,
     input: unknown,
-    context?: { read_only?: boolean; conversationId?: string | null },
+    context?: {
+      read_only?: boolean;
+      conversationId?: string | null;
+      /** The namespaced tool list offered the model included tools from
+       * unvetted (hand-added) MCP servers (desktop offers_unvetted_tools). */
+      offeredUnvetted?: boolean;
+    },
   ): Promise<unknown> {
     const backend = this.backends.find((b) => b.id === connectorId);
     if (!backend) {
@@ -181,14 +273,55 @@ export class ConnectorRegistry {
       );
     }
 
+    // Exposure gate first, like the desktop invoke order: untrusted
+    // content read by the conversation turns into ask/refuse regardless
+    // of the tool policy. "refuse" is immediate; "ask" goes through the
+    // approval prompt below, with the reason on the request.
+    const exposure = this.engine?.exposureGate?.(
+      connectorId,
+      toolName,
+      input,
+      null,
+      context?.conversationId ?? null,
+      context?.offeredUnvetted ?? false,
+    );
+    if (typeof exposure === "string" && exposure.startsWith("refuse:")) {
+      throw new ConnectorError(
+        `${connectorId}__${toolName}: ${exposure.slice("refuse:".length)}`,
+        "denied",
+      );
+    }
+
     const policy = backend.policyFor(toolName);
-    if (policy === "deny" || context?.read_only) {
+    if (policy === "disable" || context?.read_only) {
       throw new ConnectorError(
         `Tool ${connectorId}__${toolName} is blocked by policy`,
         "denied",
       );
     }
-    if (policy === "ask") {
+    const exposureAsk = exposure?.startsWith("ask:") ?? false;
+
+    if (policy === "ask" || exposureAsk) {
+      // Desktop parity: a prior "Always allow" settles asks for the
+      // connector+tool pair without prompting again — session pin first,
+      // then the persisted, fingerprint-checked one (which lapses when an
+      // MCP server changes the tool). The exposure gate applied its own
+      // always-allowed lift inside, so a surviving ask here was not lifted.
+      if (
+        !exposureAsk &&
+        (this.gate.isAlwaysApproved(connectorId, toolName) ||
+          this.engine?.isAlwaysAllowed?.(connectorId, toolName))
+      ) {
+        const result = await backend.run(toolName, input);
+        this.engine?.exposureRecord?.(
+          connectorId,
+          toolName,
+          null,
+          context?.conversationId ?? null,
+          result ?? null,
+        );
+        return result;
+      }
       const approved = await this.gate.ask(
         connectorId,
         toolName,
@@ -202,11 +335,50 @@ export class ConnectorRegistry {
         );
       }
     }
-    return backend.run(toolName, input);
+    // Record what the call exposed, failed ones included — the remote's
+    // error text can carry untrusted content too (desktop Tracker::record).
+    try {
+      const result = await backend.run(toolName, input);
+      this.engine?.exposureRecord?.(
+        connectorId,
+        toolName,
+        null,
+        context?.conversationId ?? null,
+        result ?? null,
+      );
+      return result;
+    } catch (error) {
+      this.engine?.exposureRecord?.(
+        connectorId,
+        toolName,
+        null,
+        context?.conversationId ?? null,
+        null,
+      );
+      throw error;
+    }
   }
 
-  respondApproval(requestId: string, approved: boolean): boolean {
-    return this.gate.respond(requestId, approved);
+  respondApproval(requestId: string, approved: boolean, always?: boolean): boolean {
+    // Snapshot the request before the gate settles it, so the persisted
+    // always-allow lands even when the caller ignores the outcome.
+    const request = this.gate.pendingRequests().find(
+      (pending) => pending.requestId === requestId,
+    );
+    const settled = this.gate.respond(requestId, approved, always);
+    if (settled && approved && always && request) {
+      // Persisted pin; failures degrade to the session pin above only.
+      void this.engine?.alwaysAllow?.(
+        request.connectorId,
+        request.toolName,
+      )?.catch((error: unknown) =>
+        logger.warn(
+          { connectorId: request.connectorId, toolName: request.toolName, error },
+          "registry: persisting always-allow failed",
+        ),
+      );
+    }
+    return settled;
   }
 
   pendingApprovals(): ApprovalRequest[] {

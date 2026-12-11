@@ -41,10 +41,14 @@ function terminalApproval(
     input: process.stdin,
     output: process.stdout,
   });
-  rl.question("Approve? [y/N]: ", (answer) => {
-    const approved = /^[yn]/i.test(answer.trim()) && /^y/i.test(answer.trim());
+  rl.question("Approve? [y/N/a(always)]: ", (answer) => {
+    const trimmed = answer.trim().toLowerCase();
+    const approved = trimmed.startsWith("y") || trimmed.startsWith("a");
+    const always = trimmed.startsWith("a");
     rl.close();
-    registry.respondApproval(request.requestId, approved);
+    // Desktop parity: "a" pins the connector+tool for this CLI session
+    // (ApprovalDecision::Always in src-tauri/tools/approvals.rs).
+    registry.respondApproval(request.requestId, approved, always);
   });
 }
 

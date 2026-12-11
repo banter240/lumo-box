@@ -26,10 +26,13 @@ import { randomUUID } from "crypto";
 import * as readline from "readline";
 import type { AssistantMessageData } from "../lumo-client/index.js";
 import {
-  blockHandlers,
+  createBlockHandlers,
   executeBlocks,
   formatResultsMessage,
 } from "./local-actions/block-handlers.js";
+import {
+  isExecutable,
+} from "./local-actions/code-executor.js";
 import {
   CodeBlockDetector,
   type CodeBlock,
@@ -82,9 +85,11 @@ export class CLIClient {
     options: { requestTitle?: boolean } = {},
   ): Promise<LumoResponse> {
     const localActionsConfig = getLocalActionsConfig();
+    this.registry ??= createCliRegistry();
+    const handlers = createBlockHandlers(this.registry);
     const detector = localActionsConfig.enabled
       ? new CodeBlockDetector((lang) =>
-          blockHandlers.some((h) => h.matches({ language: lang, content: "" })),
+          handlers.some((h) => h.matches({ language: lang, content: "" })),
         )
       : null;
     const blocks: CodeBlock[] = [];
@@ -293,12 +298,14 @@ export class CLIClient {
 
       // Execute blocks until none remain (or user skips all)
       while (lumoResponse.blocks.length > 0) {
-        const results = await executeBlocks(rl, lumoResponse.blocks);
+        this.registry ??= createCliRegistry();
+        const handlers = createBlockHandlers(this.registry);
+        const results = await executeBlocks(rl, lumoResponse.blocks, handlers);
         if (results.length === 0) break; // user skipped all
 
         // Send batch results back to Lumo
         print("─── Sending results to Lumo ───\n");
-        const batchMessage = formatResultsMessage(results);
+        const batchMessage = formatResultsMessage(results, handlers);
         this.store.appendUserMessage(this.conversationId, batchMessage);
 
         lumoResponse = await this.sendToLumo();

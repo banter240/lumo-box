@@ -118,26 +118,26 @@ describe("registry policy routing", () => {
       filesystemEnabled: boolean;
       bashEnabled: boolean;
       roots: string[];
-      write: "auto" | "ask" | "deny";
-      bashPolicy: "auto" | "ask" | "deny";
+      write: "auto_approve" | "ask" | "disable";
+      bashPolicy: "auto_approve" | "ask" | "disable";
     }>,
   ) {
     const filesystemEnabled = overrides?.filesystemEnabled ?? true;
     const bashEnabled = overrides?.bashEnabled ?? true;
     const roots = overrides?.roots ?? ["/fake-root"];
-    const write = overrides?.write ?? "deny";
+    const write = overrides?.write ?? "disable";
     const config = {
       filesystem: {
         enabled: filesystemEnabled,
         roots,
-        read: "auto",
+        read: "auto_approve",
         write,
       },
       bash: {
         enabled: bashEnabled,
         policy: overrides?.bashPolicy ?? "ask",
       },
-      browser: { enabled: false, policy: "auto" },
+      browser: { enabled: false, policy: "auto_approve" },
       approvals: { timeoutSec: 1 },
     } as unknown as WebappConfig["connectors"];
     return new ConnectorRegistry(
@@ -147,7 +147,7 @@ describe("registry policy routing", () => {
       fakeEngineRegistry({
         bashEnabled,
         roots,
-        writeEnabled: write !== "deny",
+        writeEnabled: write !== "disable",
       }),
     );
   }
@@ -246,7 +246,7 @@ describe("registry policy routing", () => {
     // write=deny hides the tools from the manifest but the registry must
     // answer "blocked by policy", not "unknown tool" — the retired ts
     // backend behaved the same way.
-    const reg = registry(undefined, { write: "deny" });
+    const reg = registry(undefined, { write: "disable" });
     const names = reg.namespacedTools().map((t) => t.name);
     expect(names).not.toContain("filesystem__fs_write");
     expect(
@@ -263,12 +263,12 @@ describe("registry policy routing", () => {
 
   it("shows disabled connectors as not enabled instead of hiding them", () => {
     const config = {
-      filesystem: { enabled: false, roots: [], read: "auto", write: "deny" },
+      filesystem: { enabled: false, roots: [], read: "auto_approve", write: "disable" },
       bash: {
         enabled: false,
         policy: "ask",
       },
-      browser: { enabled: false, policy: "auto" },
+      browser: { enabled: false, policy: "auto_approve" },
       approvals: { timeoutSec: 1 },
     } as unknown as WebappConfig["connectors"];
     const reg = new ConnectorRegistry(
@@ -300,7 +300,7 @@ describe("registry policy routing", () => {
 describe("browser connector", () => {
   // Desktop does not register the browser connector; the class is kept as a
   // standalone building block, so these tests exercise it directly.
-  function browser(policy: "auto" | "ask" | "deny" = "auto") {
+  function browser(policy: "auto_approve" | "ask" | "disable" = "auto_approve") {
     return new BrowserConnector(policy);
   }
 
@@ -346,8 +346,8 @@ describe("browser connector", () => {
   });
 });
 
-describe("bash armament gate in deployed environments (audit F1 residual)", () => {
-  const ENV_KEYS = ["BOX_CONTAINER", "BOX_ALLOW_BASH"];
+describe("bash armement: config.yaml is the SSOT", () => {
+  const ENV_KEYS = ["BOX_DISARM_BASH"];
 
   function withEnv(values: Record<string, string | undefined>): () => void {
     const saved = ENV_KEYS.map((k) => [k, process.env[k]] as const);
@@ -369,11 +369,11 @@ describe("bash armament gate in deployed environments (audit F1 residual)", () =
       filesystem: {
         enabled: true,
         roots: ["/fake-root"],
-        read: "auto",
-        write: "deny",
+        read: "auto_approve",
+        write: "disable",
       },
       bash: { enabled: bashEnabled, policy: "ask" },
-      browser: { enabled: false, policy: "auto" },
+      browser: { enabled: false, policy: "auto_approve" },
       approvals: { timeoutSec: 1 },
     } as unknown as WebappConfig["connectors"];
     return new ConnectorRegistry(config, undefined, undefined,
@@ -385,9 +385,10 @@ describe("bash armament gate in deployed environments (audit F1 residual)", () =
     );
   }
 
-  it("stays armed in a non-deployed (desktop/dev) environment", () => {
-    // /.dockerenv does not exist in the test environment; BOX_CONTAINER unset.
-    const restore = withEnv({ BOX_CONTAINER: undefined });
+  it("arms bash when the config enables it — also in containers (config is the SSOT)", () => {
+    // No double gate anymore: whoever controls config.yaml controls shell
+    // access, the same person who controls the container volume mounts.
+    const restore = withEnv({ BOX_DISARM_BASH: undefined });
     try {
       expect(
         gatedRegistry(true).namespacedTools().some((t) => t.name.startsWith("bash__")),
@@ -397,33 +398,22 @@ describe("bash armament gate in deployed environments (audit F1 residual)", () =
     }
   });
 
-  it("disarms bash in a marked container without the explicit opt-in", () => {
-    const restore = withEnv({ BOX_CONTAINER: "1", BOX_ALLOW_BASH: undefined });
+  it("never enables bash when the config disables it", () => {
+    const restore = withEnv({ BOX_DISARM_BASH: undefined });
     try {
       expect(
-        gatedRegistry(true).namespacedTools().some((t) => t.name.startsWith("bash__")),
+        gatedRegistry(false).namespacedTools().some((t) => t.name.startsWith("bash__")),
       ).toBe(false);
     } finally {
       restore();
     }
   });
 
-  it("arms bash in a container with BOX_ALLOW_BASH=1 (operator consent)", () => {
-    const restore = withEnv({ BOX_CONTAINER: "1", BOX_ALLOW_BASH: "1" });
+  it("BOX_DISARM_BASH=1 (kill switch) disarms even when the config enables it", () => {
+    const restore = withEnv({ BOX_DISARM_BASH: "1" });
     try {
       expect(
         gatedRegistry(true).namespacedTools().some((t) => t.name.startsWith("bash__")),
-      ).toBe(true);
-    } finally {
-      restore();
-    }
-  });
-
-  it("never enables bash when config disables it anyway", () => {
-    const restore = withEnv({ BOX_CONTAINER: "1", BOX_ALLOW_BASH: "1" });
-    try {
-      expect(
-        gatedRegistry(false).namespacedTools().some((t) => t.name.startsWith("bash__")),
       ).toBe(false);
     } finally {
       restore();
