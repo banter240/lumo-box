@@ -1,0 +1,32 @@
+Description: Keep local date util without @proton/shared i18n dependencies
+ Local derivative of upstream dca07ffb util/date.ts.
+ .
+ Not ported from upstream: formatShortDate + @proton/shared i18n
+ imports (@proton/shared/lib/date/formatIntlDate, /i18n) — UI-side
+ formatting that the Node bridge does not use and whose shim modules
+ are not vendored in this workspace.
+Author: lumo-tamer
+Origin: other
+---
+diff --git a/util/date.ts b/util/date.ts
+--- a/util/date.ts
++++ b/util/date.ts
+@@ -1,18 +1,3 @@
+-import { formatIntlDate } from '@proton/shared/lib/date/formatIntlDate';
+-import { dateLocale } from '@proton/shared/lib/i18n';
+-
+-const SHORT_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+-    month: 'short',
+-    day: 'numeric',
+-    year: 'numeric',
+-};
+-
+-export const formatShortDate = (date: string | Date, locale = dateLocale.code) => {
+-    const parsedDate = typeof date === 'string' ? new Date(date) : date;
+-
+-    return formatIntlDate(parsedDate, SHORT_DATE_OPTIONS, locale);
+-};
+-
+ export function dateIsoToHuman(isoDateString: string): string {
+     const date = new Date(isoDateString);
+ 

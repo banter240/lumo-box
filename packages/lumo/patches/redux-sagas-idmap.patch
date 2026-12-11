@@ -1,0 +1,28 @@
+Description: Adapt upstream redux sagas/idmap.ts for lumo-box runtime
+ Local derivative of upstream dca07ffb redux/sagas/idmap.ts.
+ .
+ Not ported from upstream (modules do not exist in this workspace,
+ deliberate non-adoption — see docs/HANDOFF-upstream-sync-rest.md):
+ meta/errors slice (addResourceLimitError), lib/generatedArtifactAttachment,
+ lib/serializeCachedAttachment, constants/limits imports,
+ conversationPullState wiring kept from earlier port, spaces
+ pagination is a local feature upstream does not have.
+ Kept local deviations: attachmentDataCache binary restore,
+ waitForAttachment/serializeAttachmentSaga exports, sagaErrors
+ re-imported from './index' barrel (local sagas import from there),
+ isProject flag instead of SpaceType.Project checks where applicable.
+Author: lumo-tamer
+Origin: other
+---
+diff --git a/redux/sagas/idmap.ts b/redux/sagas/idmap.ts
+--- a/redux/sagas/idmap.ts
++++ b/redux/sagas/idmap.ts
+@@ -23,7 +23,7 @@
+     return remoteId;
+ }
+ 
+-function* saveIdMapToIdb({ payload: entry }: { payload: IdMapEntry }): SagaIterator {
++export function* saveIdMapToIdb({ payload: entry }: { payload: IdMapEntry }): SagaIterator {
+     console.log('Saga triggered: saveIdMapToIdb', entry);
+     const dbApi: DbApi = yield getContext('dbApi');
+     yield call([dbApi, dbApi.addRemoteId], entry);
