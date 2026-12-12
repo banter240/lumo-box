@@ -180,6 +180,23 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     });
   });
 
+  // Design note: the mock pipeline (src/mock/mock-api.ts + translateToV2)
+  // never emits a "usage" SSE chunk; per the usage contract
+  // (toOpenAIChatUsage: "omits usage when Proton sent none") the route then
+  // legitimately omits `usage` from the response. The real-prompt_tokens
+  // passthrough is covered by tests/unit/shared.test.ts against the real
+  // wire shape — live verification of usage REQUIRES a real Proton session,
+  // no mock scenario can show it. Don't chase this ghost:
+  // mock ⇒ no usage, real ⇒ real usage.
+  it("carries no usage when the stream sends no usage chunk (mock behavior)", async () => {
+    const { client } = makeClient(() => [cc({ content: "Done read" })]);
+    const res = await client.chatWithHistory([
+      { role: Role.User, content: "hi" },
+    ]);
+    expect(res.message.content).toBe("Done read");
+    expect(res.usage).toBeUndefined();
+  });
+
   it("backs off and retries on 429, then succeeds", async () => {
     let calls = 0;
     const { client, api } = makeClient(() => {
