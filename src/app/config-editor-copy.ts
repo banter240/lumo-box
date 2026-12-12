@@ -581,15 +581,6 @@ const COPY: Record<string, FieldCopy> = {
     more: "Executes arbitrary shell commands — keep ask or deny unless you have a reason.",
     choices: ["auto", "ask", "deny"],
   },
-  "connectors.bash.executors": {
-    label: "Executors",
-    hint: "Language tag -> command list, code appended as last argument. Change only in config.yaml on the host.",
-    more: "These executables run on this machine, so the mapping is host-only like the filesystem roots.",
-  },
-  "connectors.bash.timeoutSec": {
-    label: "Bash timeout (seconds)",
-    hint: "Kill a run after this many seconds.",
-  },
   "connectors.browser.enabled": {
     label: "Browser connector",
     hint: "Let the web app fetch pages server-side (no CORS limits).",
@@ -625,6 +616,11 @@ const COPY: Record<string, FieldCopy> = {
     hint: "127.0.0.1 = this machine only. 0.0.0.0 = reachable from other devices.",
     more: "With 0.0.0.0, other devices can use the API with the API key and open these pages after unlocking them with the API key. Use a long random key. The Docker image overrides this with BOX_HOST=0.0.0.0 so the published port works. Needs a restart.",
   },
+  "server.behindProxy": {
+    label: "Behind reverse proxy",
+    hint: "Enable only when your own proxy forwards the real client address.",
+    more: "When on, rate limiting keys clients by the leftmost X-Forwarded-For entry instead of the socket address — necessary behind a reverse proxy (otherwise one attacker can exhaust the limits for everyone), dangerous when the header is not actually controlled by your proxy. Off = the header is ignored, forging it changes nothing. Needs a restart.",
+  },
   "server.port": {
     label: "Listen port",
     hint: "TCP port this process listens on. Changing this does not update docker-compose.yml.",
@@ -635,6 +631,17 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Bearer token your clients send. Never shown here; leave blank to keep the current key.",
     more: "Clients send Authorization: Bearer <key>. This page never displays the current value. Saving with the field empty keeps the existing key. To read it, open config.yaml on the host.",
     kind: "secret",
+  },
+  "server.queueConcurrency": {
+    label: "Parallel completions",
+    hint: "How many completions may run at once. Requests stay serialized per conversation; 1 = fully serial.",
+    more: "Conversations keep their turn order. Stateless requests without a conversation (e.g. OpenCode) share this pool. The pacing layer still spaces dispatches; this only bounds how many streams overlap upstream.",
+  },
+  "server.pacing.concurrency": {
+    label: "Pacing concurrency mode",
+    hint: "staggered queues simultaneous callers one interval apart; parallel lets each pay only its own human pause.",
+    more: "parallel fits agent fan-outs (several subagents firing at once): every agent costs one pace, not its queue position times the interval. staggered spreads dispatches strictly and is the safer default against traffic-pattern detection.",
+    choices: ["staggered", "parallel"],
   },
   "server.apiModelName": {
     label: "Default model name",
@@ -961,9 +968,19 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Append the Home Assistant instruction pack to the tool-call protocol.",
     more: "When on, the prompt below is appended to forTools/forToolsCompact whenever custom tools are active. Use this instead of editing the base protocol.",
   },
+  "server.customTools.native.instructions.modules.homeAssistant.enabled": {
+    label: "Home Assistant instructions (native)",
+    hint: "Append the Home Assistant knowledge pack in native tool mode.",
+    more: "Native tool calls carry the protocol in the schema, so the native prompt holds domain and workflow knowledge only. The legacy text above never leaks into native mode.",
+  },
   "server.customTools.modules.homeAssistant.prompt": {
     label: "Home Assistant instruction text",
     hint: "HA proxy-tool nesting and workflow hints. Sent only while the toggle above is on.",
+  },
+  "server.customTools.native.instructions.modules.homeAssistant.prompt": {
+    label: "Home Assistant instruction text (native)",
+    hint: "HA workflow hints for native tool mode. Sent only while the toggle above is on.",
+    more: "The schema carries the protocol in native mode; keep HA nesting examples in the legacy prompt and workflow knowledge here.",
   },
   "server.instructions.forToolsCompact": {
     label: "Tool-call protocol (follow-ups)",
@@ -1201,15 +1218,6 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "connectors.bash.enabled",
     showValues: [true],
   },
-  "connectors.bash.executors": {
-    parent: "connectors.bash.enabled",
-    showValues: [true],
-  },
-  "connectors.bash.timeoutSec": {
-    parent: "connectors.bash.enabled",
-    showValues: [true],
-  },
-
   "connectors.browser.policy": {
     parent: "connectors.browser.enabled",
     showValues: [true],

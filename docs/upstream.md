@@ -7,9 +7,17 @@ This document is for contributors maintaining the integration with Proton's WebC
 ## Source
 
 - **Repository:** https://github.com/ProtonMail/WebClients
+- **Branch:** `main`
+- **Last sync:** commit `95849e79cbba9fb86a9f9e8a91b5a31ad7a1dff8` — 2026-11-29 (updated by `sync.sh`; the authoritative pins are `scripts/upstream/last-sync-commit` and the per-package `UPSTREAM` files)
 - **Paths:**
   - `applications/lumo/src/app/` - Lumo application code
-  - `packages/` - Shared packages (`@proton/crypto`, `@proton/shared`, etc.)
+  - `packages/lumo-api-client/` - Extracted Lumo API client package (successor of the former
+    `applications/lumo/src/app/lib/lumo-api-client/` and `keys.ts`; synced via `PKG_FILE_MAP` with
+    import rewrites, see `sync.sh`)
+  - `packages/` - Shared packages (`@proton/crypto`, `@proton/shared`, etc.). Note: the
+    `packages/crypto` and `packages/utils` monorepo dirs were removed upstream in favor of the
+    published `@protontech/crypto` npm package - our vendored copies under `packages/proton/src/`
+    are frozen local shims now.
 - **License:** GPLv3
 
 ## Where does Proton code live? (the map)
@@ -20,7 +28,7 @@ by what you need to do with it:
 | You are looking at…                                          | It lives in…                         | Status                                                                                                 | Why it is not somewhere else                                                                                                       |
 | ------------------------------------------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Vendored WebClients code (1:1 syncs + shims)                 | `packages/lumo/`, `packages/proton/` | DO NOT EDIT; refreshed by `npm run sync-upstream`; provenance in each package's `UPSTREAM` + `LICENSE` | Separate npm workspace so the sync pipeline and path aliases (`@lumo/*`, `@proton/*`) stay machine-stable                          |
-| Vendored desktop webview bundles (bridges, bundled pages)    | `packages/lumo-webview/`             | DO NOT EDIT; refreshed by `scripts/upstream/sync-webview.sh`; provenance in `UPSTREAM`                 | Upstream refresh must overwrite lumo_box glue without touching adapters                                                               |
+| Vendored desktop webview bundles (bridges, bundled pages)    | `packages/lumo-webview/`             | DO NOT EDIT; refreshed by `scripts/upstream/sync-webview.sh`; provenance in `UPSTREAM`                 | Upstream refresh must overwrite lumo_box glue without touching adapters                                                            |
 | Our own wire adapters (protocol mirrors of WebClients logic) | `src/proton/`                        | Editable; each file carries an upstream-reference header                                               | Adapters intentionally diverge (scoped to what the proxy needs); mixing them into `packages/` would break the 1:1 sync guarantee   |
 | Derivative ports of desktop Rust code                        | e.g. `src/skills/skill-cache.ts`     | Editable; provenance header names the upstream file and every intentional divergence                   | Ported to the connector registry, not synced; kept next to the layer it plugs into                                                 |
 | Upstream research clones                                     | `dev/tmp/`                           | Disposable; never imported, never shipped                                                              | Scratch space only — the source of truth is GitHub, pinned per package in `UPSTREAM` files and `scripts/upstream/last-sync-commit` |
@@ -54,10 +62,13 @@ packages/
 │   │   ├── redux-selectors.patch
 │   │   ├── redux-sagas-index.patch
 │   │   └── indexedDb-db.patch
-│   ├── src/                    # Mirrors applications/lumo/src/app/
+│   ├── src/                    # Mirrors applications/lumo/src/app/ (plus
+│   │   │                       # packages/lumo-api-client/ via PKG_FILE_MAP)
 │   │   ├── config.ts           # Shim
-│   │   ├── crypto/             # Synced from upstream
-│   │   ├── lib/                # Synced from upstream
+│   │   ├── crypto/             # Synced where unchanged; index.ts is a shim
+│   │   ├── lib/
+│   │   │   └── lumo-api-client/  # Synced from packages/lumo-api-client/
+│   │   │                          (imports rewritten to local layout)
 │   │   ├── redux/              # Synced + patched
 │   │   └── ...
 │   └── package.json
@@ -65,13 +76,13 @@ packages/
 │   ├── src/                    # Mirrors packages/ structure
 │   │   ├── crypto/
 │   │   │   ├── lib/
-│   │   │   │   ├── proxy/proxy.ts     # Local shim (CryptoProxy)
-│   │   │   │   ├── subtle/aesGcm.ts   # Synced from packages/
-│   │   │   │   ├── subtle/hash.ts     # Synced from packages/
-│   │   │   │   └── utils.ts           # Local shim
+│   │   │   │   ├── proxy/proxy.ts     # Frozen shim (CryptoProxy)
+│   │   │   │   ├── subtle/aesGcm.ts   # Frozen copy (packages/crypto removed upstream)
+│   │   │   │   ├── subtle/hash.ts     # Frozen copy (packages/crypto removed upstream)
+│   │   │   │   └── utils.ts           # Frozen shim
 │   │   │   └── index.ts               # Barrel export
 │   │   ├── shared/lib/                # Local shims
-│   │   └── utils/mergeUint8Arrays.ts  # Local shim
+│   │   └── utils/mergeUint8Arrays.ts  # Frozen copy (packages/utils removed upstream)
 │   └── package.json
 src/
 ├── shims/                      # Non-Proton shims (polyfills, wrappers)
@@ -86,11 +97,15 @@ src/
 
 ## Current State
 
-- **~42 files** synced unchanged from `applications/lumo/src/app/`
-- **3 files** synced unchanged from `packages/` (aesGcm.ts, hash.ts, mergeUint8Arrays.ts)
+- **~30 files** synced unchanged from `applications/lumo/src/app/` (plus ~10 moved to `packages/lumo-api-client/`, see below)
+- **10 moved files** synced from `packages/lumo-api-client/` via the `PKG_FILE_MAP` in `sync.sh`
+  (mapped to `packages/lumo/src/lib/lumo-api-client/…` and `packages/lumo/src/keys.ts` / `types-api.ts`,
+  with import specifiers rewritten to the local layout)
+- **3 frozen files** formerly synced from `packages/` (aesGcm.ts, hash.ts, mergeUint8Arrays.ts —
+  upstream removed `packages/crypto` and `packages/utils` in favor of the `@protontech/crypto` npm package)
 - **4 patches** for Node.js adaptations (mostly IndexedDB transaction fixes)
-- **11 shims** in `lumo/` (local implementations; listed in `sync.sh` as `LUMO_SHIMS`)
-- **4 shims** in `proton/` (for `@proton/*` aliases)
+- **13 shims** in `lumo/` (local implementations; listed in `sync.sh` as `LUMO_SHIMS`)
+- **2 shims** in `proton/` (tracked for upstream changes; the crypto ones are frozen)
 - **9 shims** in `shims/` (polyfills and library wrappers)
 
 ## Updating from Upstream
@@ -102,18 +117,24 @@ npm run sync-upstream
 The script:
 
 1. Downloads files from GitHub and compares with local
-2. Shows changes to shim source files (with GitHub diff links)
-3. Prompts to sync
-4. Copies upstream files and applies patches
-5. On patch conflict: produces git-style conflict markers (`<<<<<<<`, `>>>>>>>`)
+2. Downloads moved files from `packages/lumo-api-client/`, rewrites their import
+   specifiers to the local layout (`../keys` → `../../../keys`,
+   `@protontech/crypto` → `@proton/crypto/lib`, `@proton/lumo-api-client/…` →
+   `@lumo/…`), then compares with local
+3. Shows changes to shim source files (with GitHub diff links)
+4. Warns when rewritten imports don't resolve locally (shim needed)
+5. Prompts to sync
+6. Copies upstream files and applies patches
+7. On patch conflict: produces git-style conflict markers (`<<<<<<<`, `>>>>>>>`)
 
 Review changes with `git diff`, then `npm run build`.
 
 ## File Categories
 
-### Synced Files (LUMO_FILES)
+### Synced Files (LUMO_FILES + PKG_FILE_MAP)
 
-Pulled unchanged and optionally patched. See `sync.sh` for full list.
+Pulled (unchanged for `LUMO_FILES`; with import rewrites for `PKG_FILE_MAP`) and optionally
+patched. See `sync.sh` for the full lists.
 
 ### Patched Files
 
@@ -128,30 +149,40 @@ Pulled unchanged and optionally patched. See `sync.sh` for full list.
 
 Local implementations that replace upstream Lumo app files. The sync script warns when upstream changes.
 
-| File                                     | Purpose                                            |
-| ---------------------------------------- | -------------------------------------------------- |
-| `config.ts`                              | APP_NAME, APP_VERSION, API_URL                     |
-| `crypto/index.ts`                        | Local crypto barrel (also listed in `LUMO_FILES`)  |
-| `lib/lumo-api-client/index.ts`           | Minimal barrel (upstream imports too many modules) |
-| `mocks/handlers.ts`                      | Scenario generators (upstream uses MSW)            |
-| `redux/slices/index.ts`                  | Core slices only (no UI slices)                    |
-| `redux/slices/lumoUserSettings.ts`       | Stub for Node.js                                   |
-| `redux/slices/attachmentLoadingState.ts` | Stub for saga compat                               |
-| `redux/store.ts`                         | Simplified for Node.js (no browser middleware)     |
-| `redux/rootReducer.ts`                   | No @proton/redux-shared-store                      |
-| `util/safeLogger.ts`                     | Console logging                                    |
-| `services/search/searchService.ts`       | Stub                                               |
+| File                                     | Purpose                                                                              |
+| ---------------------------------------- | ------------------------------------------------------------------------------------ |
+| `config.ts`                              | APP_NAME, APP_VERSION, API_URL                                                       |
+| `types.ts`                               | Upstream now imports app-only modules (components/, features/); kept diverged        |
+| `crypto/index.ts`                        | Local crypto barrel (upstream moved to `@protontech/crypto`)                         |
+| `crypto/types.ts`                        | Local additions (AesKwCryptoKey, MasterCryptoKey) not in upstream                    |
+| `lib/lumo-api-client/index.ts`           | Minimal barrel (upstream deleted the app barrel; the package has no index.ts either) |
+| `mocks/handlers.ts`                      | Scenario generators (upstream uses MSW)                                              |
+| `redux/slices/index.ts`                  | Core slices only (no UI slices)                                                      |
+| `redux/slices/lumoUserSettings.ts`       | Stub for Node.js                                                                     |
+| `redux/slices/attachmentLoadingState.ts` | Stub for saga compat                                                                 |
+| `redux/store.ts`                         | Simplified for Node.js (no browser middleware)                                       |
+| `redux/rootReducer.ts`                   | No @proton/redux-shared-store                                                        |
+| `util/safeLogger.ts`                     | Console logging                                                                      |
+| `services/search/searchService.ts`       | Stub                                                                                 |
 
 ### Shims in proton/ (PROTON_SHIMS)
 
 Local implementations for `@proton/*` packages. The sync script warns when upstream changes.
 
+| File                          | Purpose                   |
+| ----------------------------- | ------------------------- |
+| `shared/lib/apps/helper.ts`   | APP_NAME stub             |
+| `shared/lib/fetch/headers.ts` | UID/Authorization headers |
+
+Frozen local copies (upstream removed `packages/crypto`; tracked as `PROTON_FROZEN` in `sync.sh`):
+
 | File                          | Purpose                              |
 | ----------------------------- | ------------------------------------ |
 | `crypto/lib/proxy/proxy.ts`   | CryptoProxy using standard openpgp   |
 | `crypto/lib/utils.ts`         | Partial (utf8/Uint8Array utils only) |
-| `shared/lib/apps/helper.ts`   | APP_NAME stub                        |
-| `shared/lib/fetch/headers.ts` | UID/Authorization headers            |
+| `crypto/lib/subtle/aesGcm.ts` | Formerly synced from packages/crypto |
+| `crypto/lib/subtle/hash.ts`   | Formerly synced from packages/crypto |
+| `utils/mergeUint8Arrays.ts`   | Formerly synced from packages/utils  |
 
 ## Path Aliases
 
@@ -239,21 +270,24 @@ The `@proton/*` packages are internal to Proton's WebClients monorepo (not publi
 
 Our shims use standard `openpgp` and Node.js `crypto.subtle`.
 
-The directory structure mirrors `packages/` so file paths match upstream. Some files (aesGcm.ts, hash.ts) are synced directly; others are local reimplementations.
+The directory structure mirrors `packages/` so file paths match upstream. Upstream has since
+removed `packages/crypto` and `packages/utils` in favor of the published `@protontech/crypto`
+npm package; our vendored copies are now frozen local shims with no upstream tracking — monitor
+`@protontech/crypto` releases manually.
 
 ## About shims/
 
 Non-Proton shims that don't need upstream tracking:
 
-| File                            | Purpose                                  |
-| ------------------------------- | ---------------------------------------- |
-| `console.ts`                    | Redirects console to pino logger         |
+| File                            | Purpose                                |
+| ------------------------------- | -------------------------------------- |
+| `console.ts`                    | Redirects console to pino logger       |
 | `fetch-adapter.ts`              | Bridges upstream API calls to lumo-box |
-| `indexeddb-polyfill.ts`         | SQLite-backed IndexedDB for Node.js      |
-| `uint8array-base64-polyfill.ts` | ES2024 Uint8Array.fromBase64/toBase64    |
-| `lodash-*.ts`                   | ESM wrappers for lodash functions        |
-| `json-stable-stringify.ts`      | CJS/ESM interop                          |
-| `toposort.ts`                   | CJS/ESM interop                          |
+| `indexeddb-polyfill.ts`         | SQLite-backed IndexedDB for Node.js    |
+| `uint8array-base64-polyfill.ts` | ES2024 Uint8Array.fromBase64/toBase64  |
+| `lodash-*.ts`                   | ESM wrappers for lodash functions      |
+| `json-stable-stringify.ts`      | CJS/ESM interop                        |
+| `toposort.ts`                   | CJS/ESM interop                        |
 
 ## Uint8Array.fromBase64 Polyfill
 

@@ -88,6 +88,7 @@ describe("request pacing (computePacingDelay)", () => {
 
   const cfg = (over: Partial<PacingConfig> = {}): PacingConfig => ({
     enabled: true,
+    concurrency: "staggered",
     minIntervalMs: 100,
     minJitterMs: 0,
     maxJitterMs: 0,
@@ -186,6 +187,55 @@ describe("request pacing (computePacingDelay)", () => {
     expect(a).toBe(0);
     expect(b).toBe(100);
     expect(c).toBe(200);
+  });
+
+  it("(parallel) charges each concurrent caller only its own pause", async () => {
+    const { computePacingDelay } = await freshPacer();
+    const now = 1_000_000;
+    const p = cfg({ concurrency: "parallel" });
+    // Three agents fire simultaneously: each gets one pace, plus a small
+    // member offset (interval/4) — NOT 0/100/200 of full intervals.
+    const a = computePacingDelay(p, userPlan(0), now);
+    const b = computePacingDelay(p, userPlan(0), now);
+    const c = computePacingDelay(p, userPlan(0), now);
+    expect(a).toBe(0);
+    expect(b).toBe(25); // memberSpacing = max(1, 100/4)
+    expect(c).toBe(50);
+    // Distinct, ordered, far below the stacked 0/100/200 in wide configs.
+  });
+
+  it("(parallel) charges the interval when the batch window has passed but the interval owes", async () => {
+    const { computePacingDelay } = await freshPacer();
+    const now = 1_000_000;
+    const p = cfg({ concurrency: "parallel", minIntervalMs: 400 });
+    expect(computePacingDelay(p, userPlan(), now)).toBe(0);
+    // Past the batch window (500ms) but inside the owed interval (400ms
+    // since dispatch): a fresh batch anchors behind the interval floor.
+    const arrival = computePacingDelay(p, userPlan(), now + 350);
+    expect(arrival).toBe(50); // floor = lastDispatchAt + 400 = now + 400
+  });
+
+  it("(parallel) member arrivals inside the batch pay no interval stack", async () => {
+    const { computePacingDelay } = await freshPacer();
+    const now = 1_000_000;
+    const p = cfg({ concurrency: "parallel" });
+    computePacingDelay(p, userPlan(), now); // anchor, member 0
+    const b = computePacingDelay(p, userPlan(), now + 5); // member 1
+    const c = computePacingDelay(p, userPlan(), now + 10); // member 2
+    expect(b).toBe(20); // anchor+25 minus arrival 5
+    expect(c).toBe(40); // anchor+50 minus arrival 10
+  });
+
+  it("(parallel) batches arrivals within the window but not after it", async () => {
+    const { computePacingDelay } = await freshPacer();
+    const now = 1_000_000;
+    const p = cfg({ concurrency: "parallel", minIntervalMs: 400 });
+    computePacingDelay(p, userPlan(), now); // anchor 1, members=1
+    const inside = computePacingDelay(p, userPlan(), now + 50); // window join
+    expect(inside).toBeLessThan(400); // member offset only, no interval stack
+    // Long after: fresh batch, nothing owed (idle human).
+    const idleArrival = computePacingDelay(p, userPlan(), now + 10_000);
+    expect(idleArrival).toBe(0);
   });
 
   it("adds the full long pause when chance is 1", async () => {
@@ -338,6 +388,7 @@ describe("burst-aware spacing", () => {
 
   const base: PacingConfig = {
     enabled: true,
+    concurrency: "staggered",
     minIntervalMs: 1000,
     minJitterMs: 0,
     maxJitterMs: 0,
@@ -460,19 +511,22 @@ describe("retry backoff (computeRetryDelay)", () => {
   });
 
   it("doubles the base delay per attempt", async () => {
-    const { computeRetryDelay } = await import("../../src/lumo-client/pacer.js");
+    const { computeRetryDelay } =
+      await import("../../src/lumo-client/pacer.js");
     expect(computeRetryDelay(retryCfg(), 1)).toBe(1000);
     expect(computeRetryDelay(retryCfg(), 2)).toBe(2000);
     expect(computeRetryDelay(retryCfg(), 3)).toBe(4000);
   });
 
   it("caps the delay at maxDelayMs", async () => {
-    const { computeRetryDelay } = await import("../../src/lumo-client/pacer.js");
+    const { computeRetryDelay } =
+      await import("../../src/lumo-client/pacer.js");
     expect(computeRetryDelay(retryCfg(), 10)).toBe(30000);
   });
 
   it("applies symmetric jitter within the fraction", async () => {
-    const { computeRetryDelay } = await import("../../src/lumo-client/pacer.js");
+    const { computeRetryDelay } =
+      await import("../../src/lumo-client/pacer.js");
     const cfg = retryCfg({ jitterFraction: 0.5 });
     const draws = new Set<number>();
     for (let i = 0; i < 40; i++) draws.add(computeRetryDelay(cfg, 1));
@@ -484,8 +538,12 @@ describe("retry backoff (computeRetryDelay)", () => {
   });
 
   it("stays within bounds even at attempt 0 overflow", async () => {
-    const { computeRetryDelay } = await import("../../src/lumo-client/pacer.js");
-    const delay = computeRetryDelay(retryCfg({ maxDelayMs: 2000, jitterFraction: 0.1 }), 30);
+    const { computeRetryDelay } =
+      await import("../../src/lumo-client/pacer.js");
+    const delay = computeRetryDelay(
+      retryCfg({ maxDelayMs: 2000, jitterFraction: 0.1 }),
+      30,
+    );
     expect(delay).toBeGreaterThanOrEqual(1800);
     expect(delay).toBeLessThanOrEqual(2200);
   });
