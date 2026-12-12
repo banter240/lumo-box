@@ -17,6 +17,8 @@ import {
   getConnectorsConfig,
   getWebappConfig,
 } from "../../app/config.js";
+import { isHostOnlySettingKey } from "../../app/host-only-config.js";
+import { isLocalRequest } from "../access.js";
 import { updateConfigYaml } from "../../app/config-file.js";
 import { readJsonFile, writeJsonFileAtomic } from "../../app/json-file.js";
 import { logger } from "../../app/logger.js";
@@ -82,13 +84,14 @@ class Bridge {
       this.readConfig(),
       (request) =>
         this.broadcast(EVT_APPROVAL_REQUEST, approvalRequestPayload(request)),
-      (requestId, outcome) =>
+      (request, outcome) =>
         this.broadcast(EVT_APPROVAL_RESOLVED, {
-          request_id: requestId,
+          request_id: request.requestId,
           // Timeout: no approved field, like the desktop resolver.
           ...(outcome === "timeout"
             ? {}
             : { approved: outcome === "approved" }),
+          conversation_id: request.conversationId ?? null,
         }),
     );
   }
@@ -115,6 +118,7 @@ function approvalRequestPayload(
     connector_id: request.connectorId,
     tool_name: request.toolName,
     input: request.input,
+    conversation_id: request.conversationId ?? null,
   };
 }
 
@@ -298,7 +302,10 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
 
   const commands: Record<
     string,
-    (args: Record<string, unknown>) => unknown | Promise<unknown>
+    (
+      args: Record<string, unknown>,
+      ctx: { isLocal: boolean },
+    ) => unknown | Promise<unknown>
   > = {
     // --- connectors (tools/commands.rs contract) ---
     get_tool_registry: () => bridge.sync().manifests().map(upstreamManifest),
@@ -306,13 +313,15 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
     get_desktop_feature_flags: () => ({ experimentalConnectors: false }),
     set_desktop_feature_flags: () => ({}),
     invoke_tool: async (args) => {
-      const output = await bridge
-        .sync()
-        .invoke(
-          String(args.connectorId ?? ""),
-          String(args.toolName ?? ""),
-          args.input,
-        );
+      const output = await bridge.sync().invoke(
+        String(args.connectorId ?? ""),
+        String(args.toolName ?? ""),
+        args.input,
+        // 0.5.10 wire: the conversation rides along for exposure tracking.
+        typeof args.conversationId === "string"
+          ? { conversationId: args.conversationId }
+          : undefined,
+      );
       // Native envelope: only {value, file_transport} crosses the boundary.
       return { value: output, file_transport: false };
     },
@@ -457,8 +466,25 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
         settings_hotkey_enabled: false,
       };
     },
-    save_app_settings: (args) => {
+    save_app_settings: (args, ctx) => {
+      // Filesystem roots, write mode and bash enablement are host-only
+      // decisions (HOST_ONLY_PATHS regime): a webapp session must not be able
+      // to arm filesystem/bash remotely (security audit F3 — /v1/config PUT
+      // gates exactly these paths; this bridge command was the side door).
+      // Local requests (the host editing settings) stay unrestricted.
       const s = (args.settings ?? {}) as Record<string, unknown>;
+      // SSOT: a setting key is security-relevant exactly when it maps to a
+      // host-only config path (host-only-config.ts) — the same regime that
+      // gates /v1/config writes. New protected settings only need an entry
+      // there, not a second hardcoded list here (audit F3).
+      const wantsSecuritySettings = Object.keys(s).some((key) =>
+        isHostOnlySettingKey(key),
+      );
+      if (wantsSecuritySettings && !ctx.isLocal) {
+        throw new Error(
+          "Filesystem/shell settings are host-only; edit config.yaml on the server.",
+        );
+      }
       // Strings only: a non-string root ("[object Object]" incidents) is
       // client junk and must never reach config.yaml.
       const roots = (
@@ -788,7 +814,9 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       res.status(404).type("text/plain").send(`Unknown command`);
       return;
     }
-    new Promise<unknown>((resolve) => resolve(handler(body.args ?? {}))).then(
+    new Promise<unknown>((resolve) =>
+      resolve(handler(body.args ?? {}, { isLocal: isLocalRequest(req) })),
+    ).then(
       (result) => res.json(result ?? {}),
       (error: unknown) => {
         // Rust commands return Err(String); the vendored bridges surface

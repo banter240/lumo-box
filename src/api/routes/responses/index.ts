@@ -6,9 +6,7 @@ import { convertOpenAIResponseMessages } from "../../message-converter.js";
 import { flattenAndTrackClientTools } from "../../tools/call-id.js";
 import {
   sendInvalidRequest,
-  sendServerError,
-  isAuthError,
-  sendAuthRequired,
+  respondToRouteError,
 } from "../../error-handler.js";
 import {
   conversationIdFromClient,
@@ -146,9 +144,7 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         prepared.prepared.clientTools,
       );
     } catch (error) {
-      logger.error("Error processing response:");
-      logger.error(error);
-      return sendServerError(res);
+      respondToRouteError(res, error);
     }
   });
 

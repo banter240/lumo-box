@@ -1,5 +1,4 @@
 services:
-
   lumo_box:
     # Pin the tag in .env (see .env.example). Git branch on the host does not matter.
     # First boot: if GHCR is empty, `build: .` is the fallback.
@@ -12,6 +11,10 @@ services:
     volumes:
       # NOTE: config.yaml must exist before first run (touch config.yaml).
       # Docker creates a directory if the file doesn't exist, causing errors.
+      # The container runs as uid 1000 (USER node, audit F1): this file and
+      # ./sessions must be owned or writable by uid 1000 on the host, or the
+      # box can no longer persist settings —
+      #   sudo chown 1000:1000 config.yaml && sudo chown -R 1000:1000 sessions
       - ./config.yaml:/app/config.yaml
       - ./sessions:/app/sessions
       # One-click self-update (Settings → Updates / lumo_box update apply) needs
@@ -21,9 +24,20 @@ services:
       # uncomment on a private lumo_box only. See docs/updates.md.
       # - /var/run/docker.sock:/var/run/docker.sock
     secrets:
-      - lumo-vault-key
+      # uid/gid/mode hand the secret to the container's unprivileged user
+      # (Dockerfile USER node == 1000); default would be root-owned 0444,
+      # readable by every process in the container.
+      - source: lumo-vault-key
+        target: lumo-vault-key
+        uid: "1000"
+        gid: "1000"
+        mode: 0400
     environment:
       - NODE_ENV=production
+      # Marks the deployment for the bash armament gate (audit F1 residual):
+      # bash stays disarmed unless BOX_ALLOW_BASH=1 is also set below.
+      - BOX_CONTAINER=1
+      # - BOX_ALLOW_BASH=1  # uncomment to arm shell tools in this container
       # Keep config.yaml + sessions on the mounted /app (same as before).
       - BOX_HOME=/app
       # So Updates knows which GHCR tag this container is pinned to.
@@ -56,13 +70,20 @@ services:
       - PGID=1000
       - TZ=Etc/UTC
       # we use port=9221 here, socat in the image will forward 9222 to it
-      - CHROME_CLI=https://lumo.proton.me --remote-debugging-address=0.0.0.0 --remote-debugging-port=9221 --remote-debugging-allowed-origins=* --disable-dev-shm-usage
+      # allowed-origins: only the host's own DevTools UI origins (audit F2 —
+      # `*` let any website reach the CDP websocket; our Node auth client sends
+      # no Origin header and is unaffected by this list).
+      # Ports must stay in sync with PORTS.CDP (src/app/const.ts): the auth
+      # client connects to the same port.
+      - CHROME_CLI=https://lumo.proton.me --remote-debugging-address=0.0.0.0 --remote-debugging-port=9221 --remote-debugging-allowed-origins=http://127.0.0.1:9222,http://localhost:9222 --disable-dev-shm-usage
     volumes:
       # Persist browser profile and state
       - ./browser-data:/config
     ports:
-      - "9222:9222"  # CDP endpoint (forwarded via socat)
-      - "3001:3001"  # noVNC web interface (access browser GUI)
+      # Loopback-bound (audit F2): CDP grants full browser control, noVNC the
+      # GUI — neither may be reachable from the network.
+      - "127.0.0.1:9222:9222" # CDP endpoint (forwarded via socat)
+      - "127.0.0.1:3001:3001" # noVNC web interface (access browser GUI)
     shm_size: 2gb
     restart: unless-stopped
     security_opt:
@@ -75,16 +96,17 @@ services:
     profiles: ["webui"]
     image: ghcr.io/open-webui/open-webui:main-slim
     container_name: open-webui
-    # Read apiKey from config.yaml at startup and export as OPENAI_API_KEYS env var
-    entrypoint: ["/bin/bash", "-c", "export OPENAI_API_KEYS=$(grep 'apiKey:' /app/config.yaml | head -1 | sed 's/.*apiKey: *\"\\{0,1\\}//;s/\".*//') && exec /app/backend/start.sh"]
+    # API key comes from .env BOX_API_KEY (audit F8): the old entrypoint
+    # grepped apiKey out of a mounted config.yaml — convenient, but it put
+    # the box credential in every environment listing AND required mounting
+    # the whole config next to a third-party container.
     ports:
       - "3080:8080"
     environment:
       - OPENAI_API_BASE_URLS=http://lumo_box:3003/v1
       - ENABLE_OPENAI_API=true
+      - OPENAI_API_KEYS=${BOX_API_KEY:?set BOX_API_KEY in .env (the lumo_box server apiKey)}
     volumes:
-      # access app config for API key
-      - ./config.yaml:/app/config.yaml:ro
       - open-webui-data:/app/backend/data
     restart: unless-stopped
 

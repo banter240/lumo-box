@@ -7,59 +7,30 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import express from "express";
 import type { Server } from "http";
-import { request as httpRequest } from "http";
 import {
   createUiLoginRouter,
   setupAuthMiddleware,
 } from "../../src/api/middleware.js";
-import { UI_SESSION_COOKIE, uiSessionToken } from "../../src/api/access.js";
+import { UI_SESSION_COOKIE } from "../../src/api/access.js";
 import { listen, closeServer } from "../helpers/listen.js";
+import { rawCall as call, cookieFrom } from "../helpers/raw-http.js";
 
 const KEY = "test-key-that-is-long-enough-123";
 const WEBAPP_ON = (_path: string) => true;
 
-/** Raw request so the Host header can be set (fetch forbids it). */
-function call(
-  baseUrl: string,
-  path: string,
-  opts: {
-    method?: string;
-    headers?: Record<string, string>;
-    body?: string;
-  } = {},
-): Promise<{
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  body: string;
-  location?: string;
-}> {
-  const url = new URL(path, baseUrl);
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      {
-        hostname: url.hostname,
-        port: url.port,
-        path: url.pathname + url.search,
-        method: opts.method ?? "GET",
-        headers: opts.headers,
-      },
-      (res) => {
-        let body = "";
-        res.on("data", (c) => (body += c));
-        res.on("end", () =>
-          resolve({
-            status: res.statusCode ?? 0,
-            headers: res.headers,
-            body,
-            location: res.headers.location,
-          }),
-        );
-      },
-    );
-    req.on("error", reject);
-    if (opts.body) req.write(opts.body);
-    req.end();
+/** Unlock via the real login flow; returns the bare cookie pair. */
+async function unlockCookie(baseUrl: string, host: string): Promise<string> {
+  const res = await call(baseUrl, "/ui-login", {
+    method: "POST",
+    headers: {
+      Host: host,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: `key=${KEY}&next=%2F`,
   });
+  const entry = cookieFrom(res, UI_SESSION_COOKIE);
+  if (!entry) throw new Error(`no session cookie: ${res.status}`);
+  return entry.split(";")[0]!;
 }
 
 describe("webapp proxy access control", () => {
@@ -68,6 +39,7 @@ describe("webapp proxy access control", () => {
 
   beforeAll(async () => {
     const app = express();
+    app.use(express.urlencoded({ extended: false }));
     app.use(setupAuthMiddleware(KEY, WEBAPP_ON));
     app.use(createUiLoginRouter(KEY));
     // Stand-in for the catch-all: anything that passes the gate hits this.
@@ -106,10 +78,11 @@ describe("webapp proxy access control", () => {
 
   it("admits other devices with the UI session cookie", async () => {
     const port = new URL(baseUrl).port;
+    const cookie = await unlockCookie(baseUrl, `192.168.1.50:${port}`);
     const res = await call(baseUrl, "/assets/x.js", {
       headers: {
         Host: `192.168.1.50:${port}`,
-        Cookie: `${UI_SESSION_COOKIE}=${uiSessionToken(KEY)}`,
+        Cookie: cookie,
       },
     });
     expect(res.status).toBe(200);

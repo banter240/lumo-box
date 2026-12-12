@@ -33,9 +33,7 @@ import {
   type ToolCallForPersistence,
 } from "../shared.js";
 import {
-  sendServerError,
-  isAuthError,
-  sendAuthRequired,
+  respondToRouteError,
 } from "../../error-handler.js";
 import { getMetrics } from "../../../app/metrics.js";
 import { resolveRequestTier } from "../../request-prep.js";
@@ -337,16 +335,13 @@ export async function handleRequest(
       }
       completionTokens = result.usage?.completion_tokens;
     } catch (error) {
-      logger.error({ error }, "Response error");
+      // The Responses emitter does not terminate the stream itself
+      // (unlike the chat-completions one); end() stays with the caller.
       if (emitter) {
-        emitter.emitError(error as Error);
+        respondToRouteError(res, error, { emitter });
         res.end();
       } else {
-        if (isAuthError(error)) {
-          sendAuthRequired(req, res);
-        } else {
-          sendServerError(res);
-        }
+        respondToRouteError(res, error, { req });
       }
       return;
     }
@@ -413,12 +408,12 @@ export async function handleRequest(
       res.json(response);
     }
   } catch (error) {
-    logger.error({ error }, "Error sending response");
+    // Same non-terminating emitter contract as above: end() stays here.
     if (emitter) {
-      emitter.emitError(error as Error);
+      respondToRouteError(res, error, { emitter });
       res.end();
     } else {
-      sendServerError(res);
+      respondToRouteError(res, error, { req });
     }
   }
 }

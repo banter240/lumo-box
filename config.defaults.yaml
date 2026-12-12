@@ -134,6 +134,11 @@ webapp:
 # (the web app bridge AND the CLI tool loop). One security surface: roots,
 # policies, approvals. All connectors default off.
 connectors:
+  # SECURITY: connectors execute with the FULL server-process permissions and
+  # thereby bypass any client-side sandbox (an AI agent can ask the model to
+  # emit a bash__run call and the server executes it). Keep them disabled for
+  # unattended/overnight agents. If you enable them, prefer policy "ask"
+  # (human approval) over "auto" — "deny" is the hardest default.
   filesystem:
     enabled: false
     # Directories Lumo may touch. Empty = the connector refuses everything.
@@ -147,12 +152,6 @@ connectors:
     enabled: false
     # Policy for every bash__run call: auto | ask | deny
     policy: "ask"
-    # Language tag -> [command, ...args], code appended as last arg.
-    # Host-only: these executables run on this machine.
-    executors:
-      bash: ["bash", "-c"]
-    # Kill a run after this many seconds
-    timeoutSec: 60
   browser:
     enabled: false
     # Policy for browser__fetch (server-side fetch, no CORS limits): auto | ask | deny
@@ -168,7 +167,19 @@ server:
   # (with the API key) and the web UI (after unlocking it with the API key).
   # The Docker image sets BOX_HOST=0.0.0.0, which overrides this.
   host: "127.0.0.1"
+  # Trust X-Forwarded-For for rate-limit identity when the box runs behind
+  # YOUR reverse proxy (host-only: change in config.yaml, not via /config).
+  # Off = forging that header changes nothing; on = only enable when the
+  # proxy overwrites (not appends to) client-supplied XFF values.
+  behindProxy: false
   port: 3003
+  # How many completions may run in parallel. Requests are serialized per
+  # conversation (turn order is preserved); stateless requests without a
+  # conversation mapping (e.g. OpenCode) share the pool. 1 = the old fully
+  # serial behavior. Message + title completitions already overlap on one
+  # account today, and the pacing layer still spaces out dispatches; this
+  # only bounds how many streams overlap.
+  queueConcurrency: 4
   apiKey: "your-secret-api-key-here"
   # Model echoed back when a request omits the model field.
   apiModelName: "lumo"
@@ -225,6 +236,12 @@ server:
   # loops don't fire completions back-to-back like a machine gun.
   pacing:
     enabled: true
+    # How simultaneous callers are spaced:
+    #   staggered: each queued request waits one extra minInterval (serial
+    #     by position; agent 3 of 3 waits 2 intervals of queue position).
+    #   parallel: near-simultaneous callers share one anchor and each pays
+    #     only its own human pause (agent fan-out costs one pace per agent).
+    concurrency: "staggered"
     # Minimum time between the dispatch of two consecutive requests (ms)
     minIntervalMs: 750
     # Random extra delay before each request (ms). jitterSkew > 1 biases the

@@ -50,6 +50,32 @@ RUN set -eu; \
     exit 1
 
 # ============================================================================
+# Rust builder stage - compile the native tools addon (napi)
+# ============================================================================
+# musl-static on purpose: the final image is alpine; the addon must not drag
+# in a glibc runtime. Pure-Rust dependency tree (no openssl/ring), so musl
+# builds cleanly. Same retry pattern as the Go stage: crates.io flakes happen.
+FROM rust:1-alpine AS rust-builder
+
+WORKDIR /build
+RUN apk add --no-cache musl-dev
+
+COPY crates/lumo-tools-core ./crates/lumo-tools-core
+COPY crates/lumo-tools-core-napi ./crates/lumo-tools-core-napi
+
+RUN set -eu; \
+    i=1; \
+    while [ "$i" -le 5 ]; do \
+      echo "cargo build (attempt $i)"; \
+      if cargo build --release --manifest-path crates/lumo-tools-core-napi/Cargo.toml; then exit 0; fi; \
+      echo "cargo build failed (attempt $i), retry in 10s"; \
+      i=$((i + 1)); \
+      sleep 10; \
+    done; \
+    echo "cargo build failed after 5 attempts"; \
+    exit 1
+
+# ============================================================================
 # Builder stage - compile TypeScript
 # ============================================================================
 FROM base AS builder
@@ -84,8 +110,27 @@ COPY config.defaults.yaml ./
 # Copy Go binary from go-builder
 COPY --from=go-builder /build/proton-auth ./dist/proton-auth
 
+# Native tools addon (rust engine behind the connector registry, audit-era
+# replacement of the TS connectors). Loaded at runtime from build/Release/
+# relative to cwd — see src/connectors/engine.ts loadAddon().
+COPY --from=rust-builder /build/crates/lumo-tools-core-napi/target/release/liblumo_tools_core_napi.so \
+     ./build/Release/lumo-tools-core-napi.node
+
 # Make lumo_box available as command
 RUN npm link
+
+# Drop root (security audit F1): the container used to run as root, making
+# bash__run a root shell and putting the vault secret, docker socket and the
+# bind mounts one escaped tool call away from host compromise. We only hand
+# over the directories the app actually writes (BOX_HOME data files, session
+# store, skill cache); dist/ and node_modules/ stay root-owned read-only.
+# uid/gid 1000 == the image's `node` user == the secret ownership in
+# docker-compose.yml. Bind-mounted config.yaml/sessions must be owned or
+# writable by uid 1000 on the host (compose comments document this).
+RUN mkdir -p sessions skill-cache \
+    && chown node:node /app sessions skill-cache
+
+USER node
 
 
 

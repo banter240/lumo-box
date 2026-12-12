@@ -50,9 +50,7 @@ import {
 } from "../../request-prep.js";
 import {
   sendInvalidRequest,
-  sendServerError,
-  isAuthError,
-  sendAuthRequired,
+  respondToRouteError,
 } from "../../error-handler.js";
 
 export function createChatCompletionsRouter(
@@ -213,10 +211,7 @@ export function createChatCompletionsRouter(
         prepared.prepared.clientTools,
       );
     } catch (error) {
-      logger.error("Error processing chat completion:");
-      logger.error(error);
-      if (isAuthError(error)) return sendAuthRequired(req, res);
-      return sendServerError(res);
+      respondToRouteError(res, error, { req });
     }
   });
 
@@ -337,12 +332,7 @@ async function handleChatRequest(
       }
       usage = toOpenAIChatUsage(result.usage);
     } catch (error) {
-      logger.error({ error }, "Chat completion error");
-      if (emitter) {
-        emitter.emitError(error as Error);
-      } else {
-        sendServerError(res);
-      }
+      respondToRouteError(res, error, { emitter });
       return;
     }
   }
@@ -382,11 +372,6 @@ async function handleChatRequest(
       res.json(response);
     }
   } catch (error) {
-    logger.error({ error }, "Error sending chat completion response");
-    if (emitter) {
-      emitter.emitError(error as Error);
-    } else {
-      sendServerError(res);
-    }
+    respondToRouteError(res, error, { emitter });
   }
 }

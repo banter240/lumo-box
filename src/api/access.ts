@@ -8,7 +8,7 @@
  * State-changing UI requests also reject cross-site browsers (CSRF).
  */
 
-import { createHmac, timingSafeEqual } from "crypto";
+import { randomBytes, timingSafeEqual } from "crypto";
 import type { Request } from "express";
 
 export const UI_SESSION_COOKIE = "lumo_box_ui";
@@ -68,11 +68,48 @@ export function hasValidBearer(req: Request, apiKey: string): boolean {
   return key !== undefined && safeEqual(key, apiKey);
 }
 
-/** Cookie value derived from the API key, so the key itself never sits in a cookie. */
-export function uiSessionToken(apiKey: string): string {
-  return createHmac("sha256", apiKey)
-    .update("lumo-box ui session v1")
-    .digest("base64url");
+/**
+ * Server-side UI sessions (audit F5).
+ *
+ * The old cookie was HMAC(apiKey, constant): offline brute-forcable against
+ * the key, valid forever, and revocable only by rotating the key. Sessions
+ * are now opaque 128-bit random tokens validated against an in-memory store:
+ * - nothing derivable from the API key — no offline guessing surface
+ * - expiring (UI_SESSION_MAX_AGE_SEC, enforced server-side, not just cookie)
+ * - revocable (logout drops the token; a restart invalidates everything)
+ * The store is process-global by design — same lifetime class as the box
+ * process itself, and small (one entry per unlocked browser).
+ */
+const uiSessions = new Map<string, { expiresAt: number }>();
+
+function pruneUiSessions(now = Date.now()): void {
+  for (const [token, entry] of uiSessions) {
+    if (now > entry.expiresAt) uiSessions.delete(token);
+  }
+}
+
+export function createUiSession(): string {
+  pruneUiSessions();
+  const token = randomBytes(16).toString("base64url");
+  uiSessions.set(token, {
+    expiresAt: Date.now() + UI_SESSION_MAX_AGE_SEC * 1000,
+  });
+  return token;
+}
+
+export function revokeUiSession(token: string | undefined): void {
+  if (token !== undefined) uiSessions.delete(token);
+}
+
+function isLiveUiSession(token: string | undefined): boolean {
+  if (token === undefined) return false;
+  const entry = uiSessions.get(token);
+  if (!entry) return false;
+  if (Date.now() > entry.expiresAt) {
+    uiSessions.delete(token);
+    return false;
+  }
+  return true;
 }
 
 export function readCookie(req: Request, name: string): string | undefined {
@@ -92,14 +129,13 @@ export function readCookie(req: Request, name: string): string | undefined {
   return undefined;
 }
 
-export function hasValidUiSession(req: Request, apiKey: string): boolean {
-  const value = readCookie(req, UI_SESSION_COOKIE);
-  return value !== undefined && safeEqual(value, uiSessionToken(apiKey));
+export function hasValidUiSession(req: Request): boolean {
+  return isLiveUiSession(readCookie(req, UI_SESSION_COOKIE));
 }
 
-export function uiSessionCookie(apiKey: string, secure: boolean): string {
+export function uiSessionCookie(secure: boolean): string {
   return [
-    `${UI_SESSION_COOKIE}=${uiSessionToken(apiKey)}`,
+    `${UI_SESSION_COOKIE}=${createUiSession()}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Strict",

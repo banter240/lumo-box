@@ -6,6 +6,9 @@ import { clientIp, createAttemptGate } from "./attempt-limit.js";
 import {
   hasValidBearer,
   hasValidUiSession,
+  readCookie,
+  revokeUiSession,
+  UI_SESSION_COOKIE,
   isCrossSiteWrite,
   isLocalRequest,
   safeEqual,
@@ -13,11 +16,7 @@ import {
   uiSessionClearCookie,
   uiSessionCookie,
 } from "./access.js";
-import {
-  isWebappRequestPath,
-  isBridgeRequestPath,
-  isWebappOwnedPath,
-} from "./routes/webapp.js";
+import { isWebappSurfacePath } from "./routes/webapp.js";
 
 function isOpenUiPath(path: string): boolean {
   return (
@@ -54,6 +53,57 @@ function wantsHtml(req: Request): boolean {
 }
 
 /**
+ * Clickjacking/plugin-embedding protection on box-owned paths (audit F7).
+ * Deliberately minimal — frame-ancestors/object-src only: the box's own
+ * pages (signin holding page, config editor) use inline scripts, so a
+ * stricter script-src would break them. Proxied webapp paths keep the
+ * upstream document semantics (full CSP strategy is tracked separately).
+ */
+export function setupBoxHeadersMiddleware(
+  isWebappPath: (path: string) => boolean = isWebappSurfacePath,
+): RequestHandler {
+  return (req, res, next) => {
+    if (!isWebappPath(req.path)) {
+      res.setHeader("X-Frame-Options", "DENY");
+      res.setHeader(
+        "Content-Security-Policy",
+        "frame-ancestors 'none'; object-src 'none'",
+      );
+    }
+    next();
+  };
+}
+
+/**
+ * Cheap header-only gate mounted BEFORE the body parsers (audit F10):
+ * anything the full auth middleware would reject outright must not buffer
+ * up to bodyLimit bytes first. Mirrors setupAuthMiddleware's decision inputs
+ * — never stricter: every request it admits unconditionally (login/logout,
+ * local, session-carriers, valid Bearer, UI/webapp paths) passes through and
+ * gets the real verdict from setupAuthMiddleware afterwards.
+ */
+export function setupPreAuthBodyGate(
+  apiKey: string,
+  webappPath: (path: string) => boolean = isWebappSurfacePath,
+): RequestHandler {
+  return (req, res, next) => {
+    if (req.path === UI_LOGIN_PATH || req.path === UI_LOGOUT_PATH)
+      return next();
+    if (webappPath(req.path)) return next();
+    // Navigation clicks (GET+HTML) carry no body worth guarding; the full
+    // middleware keeps serving them the redirect flow.
+    if (wantsHtml(req)) return next();
+    if (hasValidBearer(req, apiKey)) return next();
+    // Carries a session cookie or comes from this machine: the full
+    // middleware decides; those bodies belong to UI pages, not the API.
+    if (isLocalRequest(req) || readCookie(req, UI_SESSION_COOKIE) !== undefined)
+      return next();
+    getMetrics()?.authFailuresTotal.inc();
+    return res.status(401).json({ error: "Invalid API key" });
+  };
+}
+
+/**
  * API routes need the Bearer key. UI routes (/config, /auth, /logs, /health,
  * /metrics, restart, update) are open from this machine only, or to a browser
  * unlocked with the API key at /ui-login. See ./access.ts.
@@ -64,10 +114,7 @@ function wantsHtml(req: Request): boolean {
  */
 export function setupAuthMiddleware(
   apiKey: string,
-  webappPath: (path: string) => boolean = (path) =>
-    isWebappRequestPath(path) ||
-    isBridgeRequestPath(path) ||
-    isWebappOwnedPath(path),
+  webappPath: (path: string) => boolean = isWebappSurfacePath,
 ): RequestHandler {
   return (req, res, next) => {
     if (req.path === UI_LOGIN_PATH || req.path === UI_LOGOUT_PATH) {
@@ -81,7 +128,7 @@ export function setupAuthMiddleware(
       if (isCrossSiteWrite(req)) {
         return res.status(403).json({ error: "Cross-site request blocked" });
       }
-      if (isLocalRequest(req) || hasValidUiSession(req, apiKey)) {
+      if (isLocalRequest(req) || hasValidUiSession(req)) {
         return next();
       }
       getMetrics()?.authFailuresTotal.inc();
@@ -101,7 +148,7 @@ export function setupAuthMiddleware(
     }
 
     if (isOpenUiPath(req.path)) {
-      if (isLocalRequest(req) || hasValidUiSession(req, apiKey)) {
+      if (isLocalRequest(req) || hasValidUiSession(req)) {
         if (isCrossSiteWrite(req)) {
           logger.warn(
             { path: req.path, origin: req.headers.origin },
@@ -191,13 +238,15 @@ export function createUiLoginRouter(apiKey: string): Router {
       return;
     }
     allowAttempt.success(clientIp(req));
-    res.setHeader("Set-Cookie", uiSessionCookie(apiKey, req.secure));
+    res.setHeader("Set-Cookie", uiSessionCookie(req.secure));
     res.redirect(303, next);
   });
 
-  // Idempotent: clears the UI session cookie so the next page load asks
-  // for the API key again.
-  router.post(UI_LOGOUT_PATH, (_req, res) => {
+  // Idempotent: revokes the server-side session (the token dies, even if
+  // the cookie was copied) and clears the cookie so the next page load
+  // asks for the API key again.
+  router.post(UI_LOGOUT_PATH, (req, res) => {
+    revokeUiSession(readCookie(req, UI_SESSION_COOKIE));
     res.setHeader("Set-Cookie", uiSessionClearCookie());
     res.redirect(303, UI_LOGIN_PATH);
   });
@@ -216,9 +265,7 @@ export function setupReadyMiddleware(isReady: () => boolean): RequestHandler {
       req.path === "/v1/update" ||
       req.path === "/v1/shutdown" ||
       req.path.startsWith("/v1/models/") ||
-      isWebappRequestPath(req.path) ||
-      isBridgeRequestPath(req.path) ||
-      isWebappOwnedPath(req.path)
+      isWebappSurfacePath(req.path)
     ) {
       return next();
     }

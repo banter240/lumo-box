@@ -2,18 +2,41 @@
  * Connector registry: manifests + invoke + policy routing for the enabled
  * connectors. The webapp bridge maps invoke_tool onto invoke(); the OpenAI
  * /v1 tool path can reuse the same surface.
+ *
+ * Execution lives in the native addon (engine.ts); this registry keeps
+ * policy routing, enablement and the approval gate host-side.
  */
 
 import type { ConnectorsConfig } from "../app/config.js";
+import { getDataDir } from "../app/paths.js";
+import { resolve } from "path";
+import { isContainerEnv } from "../app/env.js";
 import { ApprovalGate } from "./approval-gate.js";
-import { BashConnector } from "./bash.js";
-import { FilesystemConnector } from "./filesystem.js";
+import { createEngineBackends, type EngineRegistry } from "./engine.js";
 import { ConnectorError } from "./types.js";
 import type {
   ApprovalRequest,
   ApprovalResponder,
   ConnectorManifest,
 } from "./types.js";
+
+/**
+ * Bash armament gate for deployed environments (audit F1 residual).
+ *
+ * In a container bash shares the app uid and can read everything the app
+ * can — including the vault key the process must read. No OS mechanism
+ * masks one path from a same-uid child, so deployments must opt in
+ * explicitly. Detection mirrors common practice: /.dockerenv or the
+ * BOX_CONTAINER marker the compose file could set; BOX_ALLOW_BASH=1 is
+ * the operator's explicit consent. Never blocks the desktop/dev runs.
+ */
+function bashAllowedInDeployment(): boolean {
+  // SSOT: containerized detection lives in env.ts (docker + kubernetes);
+  // BOX_CONTAINER=1 is our explicit compose-level override/marker.
+  const deployed = isContainerEnv() || process.env.BOX_CONTAINER === "1";
+  if (!deployed) return true;
+  return process.env.BOX_ALLOW_BASH === "1";
+}
 
 interface ConnectorBackend {
   id: string;
@@ -26,6 +49,9 @@ interface ConnectorBackend {
   run(toolName: string, input: unknown): Promise<unknown>;
 }
 
+/** Filesystem tools governed by the read policy instead of the write policy. */
+const READ_TOOL_NAMES = new Set(["fs_read", "fs_search"]);
+
 export class ConnectorRegistry {
   private readonly gate: ApprovalGate;
   private readonly backends: ConnectorBackend[] = [];
@@ -37,9 +63,10 @@ export class ConnectorRegistry {
     config: ConnectorsConfig,
     onAsk: ApprovalResponder = () => {},
     onSettled: (
-      requestId: string,
+      request: ApprovalRequest,
       outcome: "approved" | "denied" | "timeout",
     ) => void = () => {},
+    engineRegistry?: EngineRegistry,
   ) {
     this.gate = new ApprovalGate(
       1000 * config.approvals.timeoutSec,
@@ -48,21 +75,52 @@ export class ConnectorRegistry {
     );
 
     // Desktop registers filesystem, bash, proton_mail, luminance (tools.rs);
-    // there is no browser connector on the desktop either.
-    this.backends.push(
-      new FilesystemConnector(
-        config.filesystem.roots,
-        config.filesystem.read,
-        config.filesystem.write,
-      ),
-      new BashConnector(
-        config.bash.executors,
-        config.bash.timeoutSec,
-        config.bash.policy,
-      ),
+    // there is no browser connector on the desktop either. Protected paths
+    // mirror the desktop's app_directories: Lumo's own data (vault, config,
+    // sessions) is never reachable from tools, even when a root accidentally
+    // covers it.
+    const protectedPaths = [resolve(getDataDir())];
+    // Audit F1 residual: in a deployed/container environment bash shares the
+    // app uid and can therefore read the vault key the app itself must read.
+    // There is no OS-level path masking short of a full sandbox, so arming
+    // bash there requires an explicit opt-in from whoever controls the
+    // deployment (composable: BOX_CONTAINER=1 auto-detect /.dockerenv).
+    const bashArmed = config.bash.enabled && bashAllowedInDeployment();
+    const engine = createEngineBackends(
+      {
+        filesystem: {
+          enabled: config.filesystem.enabled,
+          roots: config.filesystem.roots,
+          // "ask" keeps the write tools exposed and routes them through the
+          // approval gate (same as the retired ts backends); only "deny"
+          // removes them from the connector, matching the desktop settings
+          // toggle semantic.
+          write: config.filesystem.write !== "deny",
+        },
+        bash: { enabled: bashArmed },
+        protected: protectedPaths,
+      },
+      engineRegistry,
     );
+    for (const b of engine) {
+      this.backends.push({
+        id: b.id,
+        manifest: (enabled, _filesystemRoots) => ({
+          ...b.manifest(),
+          enabled,
+        }),
+        policyFor: (toolName) =>
+          b.id === "bash"
+            ? config.bash.policy
+            : READ_TOOL_NAMES.has(toolName)
+              ? config.filesystem.read
+              : config.filesystem.write,
+        hasTool: (toolName) => b.hasTool(toolName),
+        run: b.run,
+      });
+    }
     this.enabledById.set("filesystem", config.filesystem.enabled);
-    this.enabledById.set("bash", config.bash.enabled);
+    this.enabledById.set("bash", bashArmed);
     this.filesystemRoots = config.filesystem.roots;
   }
 
@@ -100,7 +158,7 @@ export class ConnectorRegistry {
     connectorId: string,
     toolName: string,
     input: unknown,
-    scheduleContext?: { read_only?: boolean },
+    context?: { read_only?: boolean; conversationId?: string | null },
   ): Promise<unknown> {
     const backend = this.backends.find((b) => b.id === connectorId);
     if (!backend) {
@@ -124,14 +182,19 @@ export class ConnectorRegistry {
     }
 
     const policy = backend.policyFor(toolName);
-    if (policy === "deny" || scheduleContext?.read_only) {
+    if (policy === "deny" || context?.read_only) {
       throw new ConnectorError(
         `Tool ${connectorId}__${toolName} is blocked by policy`,
         "denied",
       );
     }
     if (policy === "ask") {
-      const approved = await this.gate.ask(connectorId, toolName, input);
+      const approved = await this.gate.ask(
+        connectorId,
+        toolName,
+        input,
+        context?.conversationId ?? null,
+      );
       if (!approved) {
         throw new ConnectorError(
           `Approval denied or timed out for ${connectorId}__${toolName}`,

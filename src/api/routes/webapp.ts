@@ -8,9 +8,11 @@
  * only moves bytes.
  *
  * The app is served from the root because its assets and redirects use
- * absolute paths. Upstream CSP headers are dropped: they are pinned to
- * lumo.proton.me and would break same-origin serving. SRI hashes on the
- * app's scripts stay valid since bodies pass through untouched.
+ * absolute paths. Upstream CSP headers are RETARGETED at our origin instead
+ * of dropped (audit F6, see rewriteCsp): proton.me sources become the box
+ * origin so the policy survives; report-uri/report-to are stripped (they
+ * would leak our origin's browsing data to Proton's collectors). SRI hashes
+ * on the app's scripts stay valid since bodies pass through untouched.
  */
 
 import type { Request, Response as ExpressResponse } from "express";
@@ -58,12 +60,68 @@ const HOP_BY_HOP = new Set([
 /** Response headers never forwarded to the browser. */
 const STRIP_RESPONSE = new Set([
   ...HOP_BY_HOP,
-  "content-security-policy",
-  "content-security-policy-report-only",
   // undici streams the decoded body; lengths and encodings no longer match
   "content-length",
   "content-encoding",
 ]);
+
+/**
+ * CSP strategy (audit F6): the upstream document ships a strict CSP; the
+ * old proxy simply deleted it, leaving the proxied app completely
+ * unprotected. Instead we KEEP the policy and retarget it at our origin:
+ * every upstream (proton.me) source becomes the request origin, so the
+ * app keeps loading through the tunnel while the rest of the policy
+ * (frame-ancestors, object-src, ...) survives byte-for-byte.
+ *
+ * report-uri / report-to are dropped: they point at Proton's collectors
+ * and would leak the user's browsing from OUR origin.
+ */
+const CSP_FETCH_DIRECTIVES = new Set([
+  "script-src",
+  "script-src-elem",
+  "script-src-attr",
+  "style-src",
+  "style-src-elem",
+  "style-src-attr",
+  "img-src",
+  "font-src",
+  "connect-src",
+  "media-src",
+  "worker-src",
+  "child-src",
+  "manifest-src",
+  "frame-src",
+  "default-src",
+]);
+
+export function rewriteCsp(csp: string, requestOrigin: string): string {
+  return csp
+    .split(";")
+    .map((directive) => {
+      const parts = directive.trim().split(/\s+/);
+      const name = (parts[0] ?? "").toLowerCase();
+      if (!name) return "";
+      if (name === "report-uri" || name === "report-to") return "";
+      if (name === "upgrade-insecure-requests") {
+        // Tunnel may legitimately be plain-HTTP on a LAN; upstream sends
+        // this with its HTTPS-only assumptions. Dropping keeps the rest.
+        return "";
+      }
+      if (!CSP_FETCH_DIRECTIVES.has(name)) return directive.trim();
+      const sources = parts.slice(1).map((source) =>
+        // http(s)/ws(s) sources on proton.me domains serve through us now.
+        /^[a-z][a-z0-9+.-]*:\/\/[^ ]*proton\.me/.test(source)
+          ? requestOrigin
+          : source,
+      );
+      if (!sources.includes("'self'") && !sources.includes(requestOrigin)) {
+        sources.unshift(requestOrigin);
+      }
+      return [name, ...sources].join(" ");
+    })
+    .filter((d) => d.length > 0)
+    .join("; ");
+}
 
 /**
  * Rewrite an upstream Set-Cookie so the browser accepts it for OUR origin.
@@ -122,6 +180,30 @@ export function isWebappOwnedPath(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * SSOT for "this request belongs to the proxied web app surface" — the
+ * three path families (proxied pages, bridge, sign-in) that share the
+ * machine-or-unlock gate. Every consumer (auth middleware, pre-auth body
+ * gate, ready gate) routes through here so the set can never drift apart.
+ */
+export function isWebappSurfacePath(path: string): boolean {
+  return (
+    isWebappRequestPath(path) ||
+    isBridgeRequestPath(path) ||
+    isWebappOwnedPath(path)
+  );
+}
+
+/**
+ * SSOT for "the origin the browser used to reach us": Location and CSP
+ * rewrites must agree on it (a drifting pair breaks either redirects or
+ * the retargeted policy).
+ */
+function requestOrigin(req: Request): string {
+  const proto = req.protocol || "http";
+  return `${proto}://${req.get("host") ?? ""}`;
 }
 
 function forwardRequestHeaders(req: Request): Headers {
@@ -288,10 +370,30 @@ function proxyHandler(upstream: string) {
 
     res.status(upstreamRes.status);
 
+    let csp: string | undefined;
     upstreamRes.headers.forEach((value, name) => {
       if (STRIP_RESPONSE.has(name) || name === "set-cookie") return;
+      const lower = name.toLowerCase();
+      if (lower === "content-security-policy") {
+        // Retargeted rather than stripped (audit F6): see rewriteCsp.
+        csp = csp ? `${csp}; ${value}` : value;
+        return;
+      }
+      if (lower === "content-security-policy-report-only") return;
       res.setHeader(name, value);
     });
+    if (csp !== undefined) {
+      try {
+        res.setHeader(
+          "Content-Security-Policy",
+          rewriteCsp(csp, requestOrigin(req)),
+        );
+      } catch {
+        // Malformed CSP fragments survive un-rewritten rather than being
+        // dropped: some policy beats none (audit F6 spirit).
+        res.setHeader("Content-Security-Policy", csp);
+      }
+    }
     // Set-Cookie must survive as separate headers: it carries the app's
     // Proton session onto this origin. Sanitized, or the browser drops it.
     for (const cookie of upstreamRes.headers.getSetCookie()) {
@@ -302,11 +404,9 @@ function proxyHandler(upstream: string) {
     if (upstreamRes.status >= 300 && upstreamRes.status < 400 && location) {
       try {
         const upstreamOrigin = new URL(upstream).origin;
-        const proto = req.protocol || "http";
-        const reqOrigin = `${proto}://${req.get("host") ?? ""}`;
         res.setHeader(
           "Location",
-          rewriteLocation(location, upstreamOrigin, reqOrigin),
+          rewriteLocation(location, upstreamOrigin, requestOrigin(req)),
         );
       } catch {
         res.setHeader("Location", location);
@@ -352,6 +452,18 @@ function proxyHandler(upstream: string) {
     const stream = Readable.fromWeb(
       upstreamRes.body as import("stream/web").ReadableStream,
     );
+    // First-byte timing per proxied response: separates Proton-side
+    // generation lulls from proxy stalls without logging any content.
+    const startedAt = Date.now();
+    let firstByteLogged = false;
+    stream.on("data", () => {
+      if (firstByteLogged) return;
+      firstByteLogged = true;
+      logger.debug(
+        { path: target.pathname, ms: Date.now() - startedAt },
+        "webapp proxy: first upstream byte",
+      );
+    });
     stream.on("error", (error) => {
       logger.warn({ error: String(error) }, "webapp proxy: stream failed");
       res.destroy();
