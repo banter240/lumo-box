@@ -1,3 +1,232 @@
+## [1.1.0-dev.10](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.9...v1.1.0-dev.10) (2026-12-12)
+
+### Features
+
+* feat(client): webapp-parity request budget, compaction, quotas and wire identity
+
+  Upstream parity for how the web client plans and pays requests:
+
+  - title generation and request bodies upstream parity (title rides a
+    separate lumo-lite completion, source text extracted like the webapp)
+  - monotone cache-stable compaction: pure function of the input history;
+    a turn flips full->stub exactly once when it ages out of the recent
+    tail — restubbing would invalidate the Proton prompt cache and
+    rebill the whole history every request
+  - webapp-parity request budget drives compaction (request-budget.ts):
+    reserve 10% (floor 8k, reasoning 25k, cap 25%), kalibrated per
+    conversation from real prompt_tokens (div 1.15, EMA 0.5, clamp 1..2);
+    keepRecent 20%, target 50% of inputBudget
+  - lumo.client_type pins to the desktop identity (configurable via
+    server.clientType)
+  - overflow recalibration + per-request quota logging
+  - /v1/models advertises the budgeted window (inputBudget - 1k) so the
+    agent compacts roughly where the webapp would
+  - upstream limit_reached surfaces as 429/rate_limit_error instead of
+    burning retries while the quota is exhausted
+* feat(config): defaults mirror the web app — primary store and sync on
+
+  The shipped defaults still reflected the inherited Home Assistant
+  proxy heritage: memory-only conversations, sync off. The bridge is
+  the opposite — the whole point is that Proton sees a web/desktop
+  client whose sessions persist and sync.
+
+  - conversations.useFallbackStore: false (was true) and
+    conversations.enableSync: true (was false). Fresh instances now
+    behave like the web app out of the box: the full Redux + IndexedDB
+    store, conversations synced to Proton.
+  - Safe for not-yet-logged-in setups: initializeConversationStore
+    already falls back to the in-memory store when no keyPassword
+    exists or the primary store fails — the new default cannot crash
+    a fresh box.
+  - auth comment: drop the removed 'browser' method from the method
+    hint (enum is login|rclone since the auth refactor).
+  - Web UI coverage verified: walkConfigFields() renders every
+    defaults field automatically; updated the useFallbackStore/
+    enableSync copy to describe the new defaults. Host-only fields
+    (vault paths, server.host, webapp.upstream, connectors arming)
+    stay read-only in the web UI by design.
+
+  webapp.enabled stays true (passthrough is part of the bridge
+  concept); HA/voice-era sections stay — zero runtime cost, and
+  removing them would only widen the upstream merge surface.
+* feat(connectors): desktop tool-policy vocabulary, persisted always-allow, exposure gate in engine
+
+  - CLI local-action blocks run through the connector registry, ending
+    the parallel legacy path
+  - tool-policy vocabulary aligned with the desktop app, per-tool
+    always-allow, policy state persists with fingerprint lapsing
+  - exposure gate implemented in the native engine: tools only surface
+    when the conversation exposes them; invokes are gated accordingly
+  - retired connectors classify fail-closed
+* feat(conversations): agent sessions become real, per-project spaces
+
+  - requests without an explicit conversation id resolve to one persistent
+    conversation per agent session, anchored on the session's opening
+    user prompt (or x-lumo-conversation header) — OpenCode sessions
+    become real chats: persisted, titled, synced
+  - persistence re-anchors on agent compaction resets (/compact replaced
+    the history with [summary, retained tail, new messages]; the sequence
+    matcher previously appended the whole retained tail again)
+  - per-project spaces via the x-lumo-project header (desktop parity):
+    ConversationStore.forProject() + findOrCreateSpace; the fallback
+    store gets per-project partitions too
+  - tool turns persist as user/assistant, not tool_call roles — the
+    webapp saga's convertRoleToApi rejects tool_call, which stalled the
+    upload silently
+* feat(mcp): dynamic MCP registration — desktop connector, napi surface, engine wiring
+
+  Full dynamic MCP registration stack, mirroring the desktop app:
+  - lumo-tools-core gains the desktop MCP connector (catalog, config,
+    credentials, migrations, tool cache, oauth callback)
+  - napi surface for registering/unregistering MCP servers at runtime
+  - the engine wires registration through to the live registry
+* feat(storage): port upstream type system, indexedDb layer and redux core
+
+  2026-12 upstream sync window (95849e7..dca07ffb):
+
+  - types: upstream type system ported to lumo-box
+  - indexedDb synced to upstream HEAD: new skill stores (putSkill,
+    getAllSkills, softDeleteSkill with tombstone/legacyAgentId,
+    setSkillLegacyAgentId), generationRecoveryDb (48h TTL generation
+    recovery) + localFlagsDb wired into DbApi; indexeddbshim auto-commit
+    workarounds preserved and carried into the regenerated
+    indexedDb-db.patch
+  - redux core ported: slices, sagas, messageHelpers
+  - DbApi receives the upstream getMasterKeys callback: a lazy holder
+    reading selectMasterKeysBundle from the store once the master key
+    has been dispatched, so crash-recovery decryption works (the
+    callback was previously absent and generationRecoveryDb threw on
+    use)
+* feat(sync): freeze divergences + full patch suite for gate-safe upstream sync
+
+  - all local deviations from upstream captured as the DEP-3 patch suite
+    (packages/lumo/patches): applied automatically after every sync run,
+    so upstream sync is gate-safe and every divergence is reviewable
+  - sync.sh hardened: refuses dirty trees, tsc build gate after syncing
+    with rollback on failure
+* feat(wire): desktop build metadata in x-pm-appversion + wire parity reference
+
+  - x-pm-appversion now carries desktop build metadata exactly like the
+    real desktop app: 'web-lumo@5.0.0+<semver>' when a desktop version
+    is present, plain web identity otherwise. Upstream merge logic
+    (desktopVersionPattern) ported into the config shim; version comes
+    from LUMO_DESKTOP_VERSION, launcher defaults it to the current
+    lumo-desktop release.
+  - docs/wire-parity.md: full wire-protocol reference — desktop app
+    (Tauri) vs web app vs lumo-box bridge: detection signals, header
+    set, chat-completion body, login/fork flows, identity mapping
+    table with file/line references, deliberate gaps (feature_flags,
+    answer_now) and debugging recipes. English, AI-friendly.
+
+### Bug Fixes
+
+* fix(ci): remove the Go SRP builder from the Docker image
+
+  The auth refactor removed browser extraction and the Go SRP login
+  paths — src/auth/login/go/ no longer exists — but the Dockerfile
+  still built the proton-auth binary from that directory and copied
+  it into the runtime image. CI caught it on the first push attempt:
+  go-builder COPY src/auth/login/go failed, image not found.
+
+  - Dockerfile: drop the go-builder stage and the runtime
+    COPY --from=go-builder (the golang base image goes with it)
+  - config-editor-copy: drop the dead auth.login.binaryPath /
+    appVersion / userAgent entries and the auth.login. prefix hint
+  - host-only-config: drop auth.login.binaryPath (schema field is gone)
+  - integration test: stop asserting 403 for auth.login.binaryPath —
+    the setting no longer parses, so the PUT now correctly fails with
+    400 like every other unknown field
+
+  tsc clean; 1106 green.
+* fix(ci): satisfy clippy in the napi surface
+
+  CI runs cargo clippy -D warnings; the squashed connector work tripped
+  two lints it could not see locally (no cargo on this box until now):
+
+  - unused import McpConnector in lib.rs
+  - four manual iter().any(|s| *s == ...) membership checks — clippy's
+    manual_contains wants sources().contains(&...)
+
+  Behavior identical: fixed order mail,web,shell,service, each name at
+  most once. Verified locally with the exact CI invocation: cargo
+  clippy -D warnings exits 0; npm run test:ci and both cargo test
+  suites green.
+* fix(ci): ship the webview sources the rust addon embeds via include_str!
+
+  The Docker rust-builder copies only crates/, but lumo-tools-core reaches
+  into packages/lumo-webview at compile time: catalog.rs embeds
+  src/shared/connector-catalog.ts (the connector catalog stays one source
+  of truth with the web UI) and oauth.rs embeds
+  src/static/images/lumo-mark.svg for the OAuth callback page. Inside the
+  image those paths do not exist and cargo build fails with
+  "couldn't read ... connector-catalog.ts".
+
+  COPY both files into the rust-builder stage.
+
+  Verified locally this time with a full image build (musl, RUSTFLAGS
+  -crt-static) and a container smoke test: build succeeded, server boots,
+  TLS listener up, auth gate answers 401 for unauthenticated /health —
+  same posture as the production slots.
+* fix(sync): survive remotely deleted spaces and dead IDB transactions
+
+  Hardening of the sync path, one incident class per part:
+
+  - spaces deleted remotely (e.g. in the webapp mid-session) previously
+    left a dead local->remote mapping that 2501-looped every push
+    forever. Reconcile now heals it: the fetch adapter maps 2501 on
+    /spaces/ to a 404 (no retry storm), the remote id is recovered from
+    the failing URL, and init.ts cascades the local space deletion like
+    the tombstone path; findOrCreateSpace recreates the project space
+    fresh on the next request. An hourly pullSpaces acts as backup.
+  - a push saga hitting an indexeddbshim auto-committed shared
+    transaction threw TransactionInactiveError which escaped the saga,
+    surfaced as unhandledRejection and killed the whole process
+    (box.ts fatal handler). StoreOperations now heal dead transactions
+    (shim flag check + error-driven retry on a fresh tx), the saga
+    middleware logs errors instead of exiting, and the root saga is
+    supervised (restart after 5s).
+  - OpenCode's internal title-summarize request (its own title prompt as
+    the only user message) previously hashed into a second junk
+    'New Conversation' chat per session; both routes now route it
+    stateless.
+* fix(tools): never-blank tool results + evidence-based repeat guard; harden sync.sh
+
+  Tool-call repeat loops (grep no-match, permission denied, file not found)
+  had a structural cause on the wire: lumo-box passed empty tool results
+  through as a single blank space, which the model repeatedly re-issued the
+  call for. The desktop app never sees this because its tool loop guarantees
+  a named result via missingResultFor (lumo-api-client core/client.ts).
+
+  - call-id.ts: emptyToolResultContent ports the missingResultFor mechanic
+    verbatim ('The X tool returned no result. Try again.'); both native and
+    legacy mode swap it in for empty/whitespace-only results.
+  - repeat-guard.ts: rebuilt as result-aware detection. Classification reads
+    result semantics hosts already emit ('(no output, exit code 0)',
+    'exit code 1', 'No such file or directory', 'still in progress'):
+    actionable results (empty-success, failure, uniform success) make the
+    repeat warn-worthy; inconclusive ones (waits on CI/releases) are exempt
+    by classification, no longer by brittle name+args regex. Argument
+    comparison is normalized JSON (key-order-safe), the tail walk tolerates
+    parallel batches and interleaved text turns, and waiting tools are
+    matched on the NAME only.
+  - buildStuckWarning: evidence over verdict — states the observation,
+    attaches the last result VERBATIM so the model can judge false flags
+    itself; the classified kind stays internal (logging only) so a
+    misclassification cannot poison the instruction.
+  - config: repeatWarnThreshold restored (schema + defaults + editor copy).
+  - token-estimate: upstream parity — images count flat 2,000 tokens each
+    (IMAGE_TOKEN_ESTIMATE, llm/requestContextUsage.ts) instead of zero
+    after subtracting base64 payload chars.
+
+  sync.sh hardening after the 2026-12-10 full sync produced 238 tsc errors
+  across 20 intertwined files (artifacts/tool_call_id/masterKeyState
+  refactors we have no shims for yet):
+  - refuse to run on a dirty tree (conflict resolution needs a clean base
+    and an attributable diff)
+  - build gate: tsc --noEmit after syncing; on failure the pin is restored
+    and the rollback path is printed, so the repo is never pinned to a
+    commit it cannot build against
+
 ## [1.1.0-dev.9](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.8...v1.1.0-dev.9) (2026-12-07)
 
 ### Features
