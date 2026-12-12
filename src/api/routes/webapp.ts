@@ -128,13 +128,29 @@ export function rewriteCsp(csp: string, requestOrigin: string): string {
  * Upstream pins Domain=.proton.me (browsers drop it for any other host) and
  * marks sessions Secure (lost over plain-HTTP LAN); the app session must
  * live on this origin for the proxied app to stay logged in.
+ *
+ * SameSite=None REQUIRES Secure (spec + Chrome/Firefox enforcement): since
+ * we strip Secure for plain-HTTP serving, a None cookie is silently
+ * discarded by the browser, logging the app out on the next API call.
+ * Downgrade None to Lax in that case.
  */
 export function sanitizeCookie(cookie: string): string {
   const parts = cookie.split(";");
-  const kept = parts.filter((attr) => {
-    const name = attr.split("=")[0]!.trim().toLowerCase();
-    return name !== "domain" && name !== "secure";
-  });
+  const kept = parts
+    .map((attr) => {
+      const [name, ...rest] = attr.split("=");
+      const key = name.trim().toLowerCase();
+      if (key === "samesite" && rest.join("=").toLowerCase() === "none") {
+        // Preserve the original "; " slot spacing (split on ";" keeps the
+        // leading space attached to the NEXT part).
+        return (name.startsWith(" ") ? " " : "") + "SameSite=Lax";
+      }
+      return attr;
+    })
+    .filter((attr) => {
+      const key = attr.split("=")[0]!.trim().toLowerCase();
+      return key !== "domain" && key !== "secure";
+    });
   return kept.join(";");
 }
 
@@ -239,51 +255,167 @@ function rewriteLocation(
   }
 }
 
+/**
+ * Strip integrity attributes from <script> tags in the served HTML.
+ *
+ * The runtime bundle's bytes change (patchRuntimeSri empties the sriHashes
+ * table), so its static HTML integrity attribute would fail the same way
+ * the dynamic one did (runtime rejected, blank page, no chunk loader).
+ * SRI defends the bundle against a mutated ORIGIN; this proxy IS the origin
+ * and mutates deliberately — script SRI cannot coexist with that, so it is
+ * dropped for scripts. Non-script integrity (stylesheets, etc.) is kept.
+ */
+export function stripHtmlScriptIntegrity(html: string): string {
+  return html.replace(/(<script\b[^>]*?)\s+integrity="[^"]*"([^>]*)/gi, "$1$2");
+}
+
 function injectInjectorScript(html: string, src: string): string {
-  return insertAfterHead(html, `<script src="${src}" defer></script>`);
+  // BLOCKING on purpose: the URL-prototype clamp (url-clamp.ts) must be
+  // installed before ANY app script runs, or the app rewrites its own
+  // navigation hosts first and crashes (lumo.0.0.1 guest redirect).
+  // `defer` lost that race against modulepreload/inline boot code once;
+  // the script is tiny, the head position keeps the cost negligible.
+  return insertAfterHead(html, `<script src="${src}"></script>`);
 }
 
 /** The app's fork redemption endpoint (consuming GET). */
 const FORK_RE = /^\/api\/auth\/v4\/sessions\/forks\/([^/]+)$/;
 
-/** The host the proxied app must run on: its SPA derives same-origin
- * URLs by rewriting the first hostname label (127.0.0.1 -> lumo.0.0.1,
- * lumo.lumo.localhost -> wrong origin), so navigations are held to this
- * one canonical host. */
-const CANONICAL_WEBAPP_HOST = "lumo.localhost";
+/**
+ * Same-origin compatibility gate for the proxied web app.
+ *
+ * Upstream (@proton/shared getApiSubdomainUrl, url.ts) picks its URL scheme
+ * from the SERVING HOST: localhost, DoH domains and IP-lookalike hostnames
+ * (ends in a digit or contains a colon) take the SAME-ORIGIN /api path
+ * prefix — no host rewriting at all. Everything else assumes Proton's
+ * subdomain deployment and swaps the first hostname label, producing
+ * unresolvable hosts (myhost.example.org -> lumo.example.org) on foreign
+ * domains.
+ *
+ * So instead of forcing one canonical host (the old lumo.localhost
+ * redirect, which broke REMOTE access: browsers on other machines can
+ * resolve neither *.localhost nor a rewritten label), we now GATE:
+ * navigations are only allowed on hosts whose shape upstream handles
+ * same-origin — localhost, *.localhost, and IPs. Other hostnames
+ * (port-forwarded LAN names, DynDNS) get a clear 400 page instead of a
+ * silent broken app. Accessing via IP works from any machine; that is
+ * the documented remote story.
+ */
+const ALLOWED_HOST_REGEX = /(^|\.)localhost$|\d$/;
 
-/** Redirect target for a navigation arriving on the wrong host, or undefined
- * when the host is already canonical or the request is not a navigation.
+/** Regex source of the same-origin-safe host rule — SINGLE SOURCE for both
+ * the server-side host gate and the injected bundle guard (the patched
+ * getAppHref must classify hosts exactly like isSameOriginSafeHost, or the
+ * app would build URLs for hosts the gate refuses). */
+export const SAME_ORIGIN_SAFE_HOST_SOURCE = ALLOWED_HOST_REGEX.source;
+
+/** True when the app serves same-origin on this host (see gate above).
  * Pure: also used by the unit tests. */
-export function webappCanonicalLocation(
-  host: string | undefined,
-  method: string,
-  accept: string | undefined,
-  originalUrl: string,
-): string | undefined {
-  if (!host) return undefined;
+export function isSameOriginSafeHost(host: string | undefined): boolean {
+  if (!host) return false;
   const colon = host.indexOf(":");
   const hostname = colon === -1 ? host : host.slice(0, colon);
-  if (hostname === CANONICAL_WEBAPP_HOST) return undefined;
-  if (method !== "GET" || !(accept ?? "").includes("text/html")) {
-    return undefined;
-  }
-  // The browser carries the request's #fragment over to a redirect target
-  // without one, so /login#selector&sk redemptions survive the hop.
-  const port = colon === -1 ? "" : host.slice(colon);
-  return `http://${CANONICAL_WEBAPP_HOST}${port}${originalUrl}`;
+  return ALLOWED_HOST_REGEX.test(hostname);
+}
+
+/** Plain-text refusal for a navigation on a non-same-origin-safe host.
+ * Pure: also used by the unit tests. */
+export function webappHostRefusalPage(host: string): string {
+  return (
+    "This host cannot serve the Lumo web app: the app derives same-origin " +
+    `URLs from the serving hostname, and "${host}" is not localhost or an ` +
+    "IP address, so it would build unresolvable subdomain hosts. " +
+    "Use the server's IP (e.g. http://192.168.x.x:PORT) or localhost."
+  );
+}
+
+/**
+ * Server-side patch of the served app bundle's getAppHref (compiled shape
+ * from assets/static/5510.*.chunk.js):
+ *
+ *   {hostname:u,protocol:m,port:A}=c(o), p=u.lastIndexOf("."), f=u.indexOf("."),
+ *   g=[[d, p!==f ? u.substr(f+1) : u].filter(r.A).join(".")+(A.length>0?`:${A}`:""), ...].filter(r.A).join("/")
+ *
+ * Upstream semantics: sibling-app host = <subdomain>.<secondLevelDomain(host)>.
+ * On 127.0.0.1 that fabricates "lumo.0.0.1" — an invalid IPv4, so
+ * navigating there fails ("not a valid URL"), and on a LAN IP every
+ * sibling link is unresolvable. The client cannot fix this:
+ * getAppHref builds plain strings (no URL object for the prototype clamp) and
+ * navigates through Location, whose members are [LegacyUnforgeable].
+ *
+ * Patch: make the fabricated host OUR serving hostname instead. We inject a
+ * shim that, for same-origin-safe hosts (localhost/IP — the hosts we serve),
+ * replaces the label-rewrite result with location.hostname. Port handling and
+ * everything else stays upstream. Foreign deployment hosts never hit the
+ * shim condition, so Proton's own deployment is unaffected.
+ *
+ * The compiled text above is stable across builds so far (webpack module
+ * body of packages/shared/lib/apps/helper.ts); the matcher anchors on
+ * `lastIndexOf(".")`+`indexOf(".")`+`substr(`+`.join(".")` co-occurrence.
+ * If a bundle update drifts, the anchor misses and the chunk passes through
+ * unpatched (fail-open: upstream behavior, logged once).
+ */
+const APP_HREF_HOST_ANCHOR_RE =
+  /\{hostname:(\w+),protocol:(\w+),port:(\w+)\}=\w+\(\w+\),(\w+)=\1\.lastIndexOf\("\."\),(\w+)=\1\.indexOf\("\."\)/;
+
+/** Patch one JS chunk body. Returns the body unchanged when it does not
+ * contain the compiled getAppHref (pure — unit-tested against the minified
+ * minified shape). */
+
+export function patchAppHrefHostRewrite(js: string): string {
+  const m = APP_HREF_HOST_ANCHOR_RE.exec(js);
+  if (!m) return js;
+  // Compiled element 1 of the g array (live shape, chunk 5510.*):
+  //   [sub, p!==f?u.substr(f+1):u].filter(r.A).join(".")+(A.length>0?`...`:"")
+  // DOMAIN PART                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  // PORT PART                                                          ^^^^^^^^^^^^^^
+  // The guarded span is exactly the DOMAIN PART (inner "[" through
+  // join('")): a narrower span leaves the subdomain prepended
+  // ("lumo.127.0.0.1"), a wider one (incl. the port suffix) unbalances the
+  // brackets (SyntaxError). The ternary is balanced by construction around
+  // a bracket-balanced match; the port suffix stays outside, so
+  // non-default ports survive.
+  const [, host, , , lastIdx, firstIdx] = m;
+  // Match starts at the INNER "[": the char class excludes "[", so the
+  // outer array's bracket cannot start the match.
+  const partRe = new RegExp(
+    `\\[[^,\\[\\]]+,${lastIdx}!==${firstIdx}\\?${host}\\.substr\\(${firstIdx}\\+1\\):${host}\\]\\.filter\\([^)]*\\)\\.join\\("[^"]*"\\)`,
+  );
+  const pm = partRe.exec(js.slice(m.index));
+  if (!pm) return js;
+  const part = pm[0];
+  // The injected host classification mirrors isSameOriginSafeHost via
+  // SAME_ORIGIN_SAFE_HOST_SOURCE — one rule, one maintenance point.
+  const guarded = `(/${SAME_ORIGIN_SAFE_HOST_SOURCE}/.test(${host})?${host}:${part})`;
+  const at = m.index + pm.index;
+  return js.slice(0, at) + guarded + js.slice(at + part.length);
+}
+
+/**
+ * Empty webpack's sriHashes DATA OBJECT in the served runtime
+ * (u.sriHashes={18:"sha384-…",30:…}). The chunk loader reads
+ * n.integrity=u.sriHashes[c]; an empty table yields undefined and the
+ * integrity attribute is never set, so our intentionally patched
+ * getAppHref chunk passes. Byte-minimal: only the object literal changes,
+ * the loader code is untouched. Pair with stripping the runtime's
+ * integrity attribute from the HTML (stripHtmlScriptIntegrity) because
+ * the runtime's own bytes change here too.
+ */
+export function patchRuntimeSri(js: string): string {
+  return js.replace(/sriHashes=\{[^}]*\}/, "sriHashes={}");
 }
 
 function proxyHandler(upstream: string) {
   return async (req: Request, res: ExpressResponse): Promise<void> => {
-    const canonical = webappCanonicalLocation(
-      req.get("host"),
-      req.method,
-      req.headers.accept,
-      req.originalUrl,
-    );
-    if (canonical) {
-      res.redirect(302, canonical);
+    if (
+      !isSameOriginSafeHost(req.get("host")) &&
+      req.method === "GET" &&
+      (req.headers.accept ?? "").includes("text/html")
+    ) {
+      res
+        .status(400)
+        .type("text/plain")
+        .send(webappHostRefusalPage(req.get("host") ?? "?"));
       return;
     }
     let target: URL;
@@ -439,10 +571,36 @@ function proxyHandler(upstream: string) {
       res.send(body);
       return;
     }
+    // JS chunks + HTML: the host-rewrite feature, one switch (webapp.
+    // hostRewrite). Both halves must toggle together — the JS patch changes
+    // chunk bytes, which only loads when the SRI gates are neutralized
+    // (stripHtmlScriptIntegrity for the static tags, patchRuntimeSri for
+    // the dynamic chunk loader).
+    const hostRewrite = getWebappConfig().hostRewrite !== false;
+    if (contentType.includes("javascript") && hostRewrite) {
+      // getAppHref (packages/shared/lib/apps/helper.ts) builds
+      // `${protocol}//${subdomain}.${secondLevelDomain}:${port}/${path}`
+      // as a plain string from window.location: on 127.0.0.1 that yields
+      // lumo.0.0.1 (invalid IPv4 -> navigation fails).
+      // The injector cannot intercept navigation (Location members are
+      // [LegacyUnforgeable]), so this is the one place the fix can live:
+      // patch the served JS so the string is never fabricated at all.
+      const js = await upstreamRes.text();
+      const patched = patchRuntimeSri(patchAppHrefHostRewrite(js));
+      if (patched !== js) {
+        logger.info(
+          { bytes: js.length },
+          "webapp proxy: patched getAppHref host rewrite",
+        );
+      }
+      res.setHeader("Content-Type", contentType);
+      res.send(patched);
+      return;
+    }
     if (contentType.includes("text/html")) {
-      const html = injectInjectorScript(
-        await upstreamRes.text(),
-        BRIDGE_INJECT_PATH,
+      const raw = await upstreamRes.text();
+      const html = stripHtmlScriptIntegrity(
+        injectInjectorScript(raw, BRIDGE_INJECT_PATH),
       );
       res.setHeader("Content-Type", contentType);
       res.send(html);

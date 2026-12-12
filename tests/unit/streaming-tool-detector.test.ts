@@ -625,7 +625,7 @@ describe("StreamingToolDetector", () => {
 
 describe("nested fences in tool-call payloads", () => {
   it("re-emits a non-tool fence with its closer on its own line", () => {
-    // Live failure seen in the wild: the model closed a plain code block inline
+    // Failure seen in the wild: the model closed a plain code block inline
     // ('...dev.3)```'), the re-emitted closer glued to the body and the client
     // rendered everything after as fake code, leaving a lone ``` on screen.
     const { allText, allToolCalls } = processAll(new StreamingToolDetector(), [
@@ -740,7 +740,7 @@ describe("nested fences in tool-call payloads", () => {
 });
 
 describe("fence opener gating", () => {
-  // Live failure: a bare inline ``` in prose flipped the detector into
+  // Failure seen in the wild: a bare inline ``` in prose flipped the detector into
   // fence state, buffered the following prose as a fake code body, and
   // swallowed the next real tool call into that buffer instead of
   // executing it.

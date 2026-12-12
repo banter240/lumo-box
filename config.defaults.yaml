@@ -124,6 +124,13 @@ webapp:
   # via /config (changing it would tunnel the browser's Proton session elsewhere).
   upstream: "https://lumo.proton.me"
 
+  # Patch served JS so sibling-app URLs (getAppHref) build same-origin hosts
+  # instead of fabricated subdomain hosts (lumo.0.0.1 etc.), and neutralize
+  # the bundle's SRI so patched chunks still load. Kill switch for the rare
+  # case an upstream bundle update drifts from the pinned patch shapes
+  # (fail-open anyway: no shape match = no patch, behavior = upstream).
+  hostRewrite: true
+
   # Server-side schedule runner (Phase 4). Runs execute via lumo_box's Lumo
   # client with connectors forced read-only; the PWA only edits timings.
   schedules:

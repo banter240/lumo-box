@@ -5,6 +5,7 @@
  * never modified here — updates land via scripts/upstream/sync-webview.sh.
  */
 import "./tauri-transport.js";
+import "./url-clamp.js";
 import "./client-log.js";
 import "./signin-banner.js";
 import "./nav-rail.js";

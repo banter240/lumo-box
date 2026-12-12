@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import {
   isWebappCandidatePath,
   isWebappRequestPath,
-  webappCanonicalLocation,
+  isSameOriginSafeHost,
+  webappHostRefusalPage,
 } from "../../src/api/routes/webapp.js";
 
 // config defaults have webapp.enabled=false; tests use the pure decision fn
@@ -53,38 +54,23 @@ describe("isWebappRequestPath", () => {
   });
 });
 
-describe("webappCanonicalLocation", () => {
-  it("redirects non-canonical hosts, keeping port and path", () => {
-    expect(
-      webappCanonicalLocation(
-        "127.0.0.1:3041",
-        "GET",
-        "text/html,application/xhtml+xml",
-        "/",
-      ),
-    ).toBe("http://lumo.localhost:3041/");
-    expect(
-      webappCanonicalLocation(
-        "lumo.lumo.localhost:3041",
-        "GET",
-        "text/html",
-        "/login",
-      ),
-    ).toBe("http://lumo.localhost:3041/login");
+describe("webapp host gate (same-origin safety)", () => {
+  it("allows localhost, *.localhost and IP hosts", () => {
+    expect(isSameOriginSafeHost("localhost:3041")).toBe(true);
+    expect(isSameOriginSafeHost("lumo.localhost:3041")).toBe(true);
+    expect(isSameOriginSafeHost("127.0.0.1:3041")).toBe(true);
+    expect(isSameOriginSafeHost("192.168.178.69:3003")).toBe(true);
   });
 
-  it("keeps the canonical host through", () => {
-    expect(
-      webappCanonicalLocation("lumo.localhost:3041", "GET", "text/html", "/"),
-    ).toBeUndefined();
+  it("refuses foreign hostnames that upstream would rewrite to dead hosts", () => {
+    expect(isSameOriginSafeHost("myhost.example.org:3041")).toBe(false);
+    expect(isSameOriginSafeHost("example.org")).toBe(false);
+    expect(isSameOriginSafeHost(undefined)).toBe(false);
   });
 
-  it("never redirects non-navigations (assets, API calls, POSTs)", () => {
-    expect(
-      webappCanonicalLocation("127.0.0.1:3041", "GET", "*/*", "/assets/x.js"),
-    ).toBeUndefined();
-    expect(
-      webappCanonicalLocation("127.0.0.1:3041", "POST", "text/html", "/"),
-    ).toBeUndefined();
+  it("explains the remedy in the refusal page", () => {
+    expect(webappHostRefusalPage("myhost.example.org")).toContain(
+      "192.168.x.x",
+    );
   });
 });
