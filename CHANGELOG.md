@@ -1,3 +1,22 @@
+## [1.1.0-dev.12](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.11...v1.1.0-dev.12) (2026-12-12)
+
+### Features
+
+* feat(store): no store machinery without sync
+
+  With enableSync false the primary store was still fully initialized —
+  IDB, Redux, root sagas, boot replication of old messages — a write-only
+  archive nothing reads back (the webapp renders from Proton).
+  initializeConversationStore now short-circuits straight to the fallback
+  store: no IDB, no sagas, no push retries. The machinery starts only
+  when sync is turned on, the only mode that consumes it.
+
+  Also sober up the enableSync comments (defaults + editor copy): plain
+  statement of what off means, no narration.
+
+  Skill-sync intentionally untouched — server skills are fetched
+  regardless of chat sync.
+
 ## [1.1.0-dev.11](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.10...v1.1.0-dev.11) (2026-12-12)
 
 ### Features
