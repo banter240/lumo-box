@@ -11,7 +11,9 @@ import credentialsReducer from './core/credentials';
 import idMapReducer from './core/idmap';
 import messagesReducer from './core/messages';
 import spacesReducer from './core/spaces';
+import { conversationPullStateReducer } from './conversationPullState';
 import initializationReducer from './meta/initialization';
+import { messageLoadFailuresReducer } from './messageLoadFailures';
 
 // Type for attachment loading state
 type AttachmentLoadingStateMap = Record<string, unknown>;
@@ -33,6 +35,8 @@ export const lumoReducers = {
     credentials: credentialsReducer,
     idmap: idMapReducer,
     initialization: initializationReducer,
+    conversationPullState: conversationPullStateReducer,
+    messageLoadFailures: messageLoadFailuresReducer,
     // Stub reducers for slices referenced by selectors but not needed for Node.js
     attachmentLoadingState: (_state: AttachmentLoadingStateMap = {}) => _state,
     user: (_state: UserState = { value: undefined }) => _state,

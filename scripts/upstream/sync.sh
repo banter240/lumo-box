@@ -66,9 +66,9 @@ LUMO_FILES=(
     # diverged shim in LUMO_SHIMS instead. Backend-aligned types-api.ts moved
     # into packages/lumo-api-client/ - see PKG_FILE_MAP.)
 
-    # Serialization
-    serialization.ts
-    messageHelpers.ts
+    # Serialization — tracked as shims in LUMO_SHIMS (local derivatives:
+    # serialization uses our masterKey unwrap flow, messageHelpers excludes
+    # the app-only artifactActionPrompts import)
 
     # IndexedDB
     indexedDb/db.ts
@@ -163,7 +163,9 @@ LUMO_SHIMS=(
     types.ts
     crypto/index.ts
     crypto/types.ts
-    lib/lumo-api-client/index.ts
+    # lib/lumo-api-client/index.ts REMOVED from shims 2026-12-11: upstream
+    # deleted the barrel (see SHIM_MOVE_MAP comment); it is now a pure local
+    # shim with no upstream counterpart, like the PROTON_FROZEN files.
     redux/slices/index.ts
     redux/slices/lumoUserSettings.ts
     redux/slices/attachmentLoadingState.ts
@@ -171,6 +173,8 @@ LUMO_SHIMS=(
     redux/rootReducer.ts
     util/safeLogger.ts
     services/search/searchService.ts
+    serialization.ts
+    messageHelpers.ts
 )
 
 declare -A SHIM_MOVE_MAP=(

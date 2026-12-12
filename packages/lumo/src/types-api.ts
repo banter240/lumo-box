@@ -257,6 +257,7 @@ export type LumoStreamUsage = {
     /** Real size of the prompt, used to calibrate local token estimates. */
     prompt_tokens?: number;
     completion_tokens?: number;
+    total_tokens?: number;
     remaining_limits?: LumoRemainingLimits;
     applied_limit_category?: string;
     image_limit_applied?: boolean;

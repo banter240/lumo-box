@@ -4,7 +4,11 @@ import type { AttachmentMap } from "./redux/slices/core/attachments";
 import type { ConversationMap } from "./redux/slices/core/conversations";
 import type { MessageMap } from "./redux/slices/core/messages";
 import type { SpaceMap } from "./redux/slices/core/spaces";
+import type { ToolImage } from "./lib/lumo-api-client/core/client-tools.js";
+import type { ModelTier } from "./providers/modelTierConstants";
+
 import {
+  type AnswerNowPrompt,
   type EncryptedWireTurn,
   type GenerationResponseMessage,
   Role,
@@ -409,8 +413,13 @@ export type ToolCallBlock = {
 
 export type ToolResultBlock = {
   type: "tool_result";
+  toolImages?: ToolImage[];
   content: string; // JSON string (for serialization/prepareTurns)
   toolResult?: unknown; // Parsed JSON (for easy access, may be invalid/unknown)
+  tool_call_id?: string; // OpenAI tool_call id linking result to its call
+  meta?: {
+    settings: string;
+  };
   sequence?: number; // Optional sequence number for ordering
 };
 
@@ -427,13 +436,249 @@ export type MessagePub = {
 };
 
 export type ThinkingTimelineEvent =
-  | { type: "reasoning"; timestamp: number; content: string }
+  | {
+      type: "reasoning";
+      timestamp: number;
+      content: string;
+      beforeBlockIndex?: number;
+    }
   | { type: "tool_call"; timestamp: number; toolCallIndex: number };
 
 export type ReasoningChunk = {
   content: string;
   sequence: number; // The count from token_data message
 };
+
+// *** Context compaction ***
+
+export type CompactionStrategyName =
+  | "clear_tool_results"
+  | "drop_tool_pairs"
+  | "strip_context"
+  | "drop_old_rounds"
+  | "llm_summary";
+
+export type CompactionStats = {
+  tokensBefore: number; // Estimated tokens of the summarized region before compaction
+  tokensAfter: number; // Estimated tokens of the produced summary
+  tokensRemoved: number; // Estimated reduction of the next request's size, files and deduplication included
+  summarizedMessageCount: number; // Messages collapsed into the summary
+  keptMessageCount: number; // Recent messages preserved verbatim
+  clearedToolResultCount: number; // Tool results cleared/dropped during reduction
+  appliedStrategies: CompactionStrategyName[]; // Strategies that ran, in order
+  usedLlmSummary: boolean; // Whether the final LLM summarization step was needed
+  /** Structured audit trail for trust: which files/tools left active context. */
+  audit?: CompactionAudit;
+};
+
+export type CompactionAudit = {
+  /** Files referenced in the summarized region that no longer count toward context. */
+  removedFiles: string[];
+  /** Tool names whose results were replaced with a placeholder. */
+  clearedTools: string[];
+  /** Tool names whose call/result pairs were removed entirely. */
+  droppedTools: string[];
+};
+
+/**
+ * Metadata stamped on a "compaction boundary" message. The boundary marks the
+ * point where the conversation context was branched: everything in
+ * `summarizedMessageIds` is replaced by `summary` for all subsequent model
+ * requests, while `keptMessageIds` are forwarded verbatim. The original
+ * messages remain in the tree for display/history.
+ */
+export type CompactionMeta = {
+  // 'compacting' while the engine runs, 'done' once the summary is ready.
+  // Absent on older persisted boundaries, which are always considered done.
+  status?: "compacting" | "done";
+  summary: string;
+  summarizedMessageIds: MessageId[];
+  keptMessageIds: MessageId[];
+  stats: CompactionStats;
+  createdAt: string; // ISO date
+};
+
+
+// *** Artifact actions (upstream components/Conversation/artifact/parseArtifacts,
+// inlined here because types.ts is a diverged shim and must not import app-only modules) ***
+
+export const ARTIFACT_TYPES = [
+  "code",
+  "document",
+  "webpage",
+  "presentation",
+] as const;
+
+export type ArtifactType = (typeof ARTIFACT_TYPES)[number];
+
+export function isArtifactType(value: unknown): value is ArtifactType {
+  return (
+    typeof value === "string" &&
+    (ARTIFACT_TYPES as readonly string[]).includes(value)
+  );
+}
+
+export type ArtifactActionKind = "explain" | "improve" | "edit";
+
+// The type is derived from this list so the two can't drift: a field missing here fails
+// `isMessagePriv`, and the message is dropped when the conversation is loaded.
+const DECK_SELECTION_FIELDS = [
+  "title",
+  "subtitle",
+  "bullet",
+  "left",
+  "right",
+  "quote",
+  "attribution",
+  "takeaway",
+  "missingData",
+  "notes",
+] as const;
+
+export type DeckSelectionField = (typeof DECK_SELECTION_FIELDS)[number];
+
+/** One deck field a selection on a JSON slide deck touches (D19). */
+export type DeckSelectionPart = {
+  /** 1-based number of the deck slide (a split slide's parts share it). */
+  slide: number;
+  field: DeckSelectionField;
+  /** 1-based number in the slide's bullets, or in the column for `field: 'left' | 'right'`. */
+  bullet?: number;
+  /** The field's whole text in the deck. */
+  text: string;
+  /** The part of it that was selected. */
+  selected: string;
+};
+
+export function isDeckSelectionPart(
+  value: unknown,
+): value is DeckSelectionPart {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const part = value as DeckSelectionPart;
+  return (
+    typeof part.slide === "number" &&
+    (DECK_SELECTION_FIELDS as readonly string[]).includes(part.field) &&
+    (part.bullet === undefined || typeof part.bullet === "number") &&
+    typeof part.text === "string" &&
+    typeof part.selected === "string"
+  );
+}
+
+/** UI metadata for artifact panel selection actions (Explain / Improve / Edit). */
+export type ArtifactActionMeta = {
+  kind: ArtifactActionKind;
+  artifactId: string;
+  artifactTitle: string;
+  artifactType: ArtifactType;
+  selection: string;
+  /** Present for document edits — the user's freeform change instruction. */
+  userInstruction?: string;
+  /** Present for JSON slide decks: where in the deck the selection is. */
+  deckSelection?: DeckSelectionPart[];
+};
+
+export function isArtifactActionMeta(
+  value: unknown,
+): value is ArtifactActionMeta {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const meta = value as ArtifactActionMeta;
+  return (
+    (meta.kind === "explain" ||
+      meta.kind === "improve" ||
+      meta.kind === "edit") &&
+    typeof meta.artifactId === "string" &&
+    typeof meta.artifactTitle === "string" &&
+    isArtifactType(meta.artifactType) &&
+    typeof meta.selection === "string" &&
+    (meta.userInstruction === undefined ||
+      typeof meta.userInstruction === "string") &&
+    (meta.deckSelection === undefined ||
+      (Array.isArray(meta.deckSelection) &&
+        meta.deckSelection.every(isDeckSelectionPart)))
+  );
+}
+
+/**
+ * Metadata stamped on a message that represents the user directly (manually) editing an
+ * artifact's content. A message carrying this contributes a version to the artifact
+ * registry but never triggers an assistant reply.
+ */
+export type ArtifactManualEditMeta = {
+  artifactId: string;
+  artifactTitle: string;
+  artifactType: ArtifactType;
+};
+
+export function isArtifactManualEditMeta(
+  value: unknown,
+): value is ArtifactManualEditMeta {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const meta = value as ArtifactManualEditMeta;
+  return (
+    typeof meta.artifactId === "string" &&
+    typeof meta.artifactTitle === "string" &&
+    isArtifactType(meta.artifactType)
+  );
+}
+
+/** One submitted question answer, stored independently of the question's input type. */
+export interface QuestionAnswer {
+  /** The id of the question that was answered. */
+  questionId: string;
+  /** The title of the question that was answered. */
+  title: string;
+  /** Submitted answer values. Single-choice answers are stored as a one-item array. */
+  answers?: string[];
+  /** Whether the user left this question unanswered. */
+  skipped?: boolean;
+}
+
+export function isQuestionAnswers(value: unknown): value is QuestionAnswer[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((item: unknown) => {
+      if (typeof item !== "object" || item === null) return false;
+      const answer = item as QuestionAnswer;
+      return (
+        typeof answer.questionId === "string" &&
+        typeof answer.title === "string" &&
+        (answer.answers === undefined ||
+          (Array.isArray(answer.answers) &&
+            answer.answers.every((value: unknown) => typeof value === "string"))) &&
+        (answer.skipped === undefined || typeof answer.skipped === "boolean")
+      );
+    })
+  );
+}
+
+/** User response to a schedule draft, attached to the user's message. */
+export interface CreateScheduleToolResponse {
+  scheduleId?: SpaceId;
+  name: string;
+  metadataLabel?: string;
+  cancelled?: boolean;
+}
+
+export function isCreateScheduleToolResponse(
+  value: any,
+): value is CreateScheduleToolResponse {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value.scheduleId === undefined || typeof value.scheduleId === "string") &&
+    typeof value.name === "string" &&
+    (value.metadataLabel === undefined ||
+      typeof value.metadataLabel === "string") &&
+    (value.cancelled === undefined || typeof value.cancelled === "boolean")
+  );
+}
 
 export type MessagePriv = {
   // Legacy fields (kept for backward compatibility)
@@ -456,9 +701,77 @@ export type MessagePriv = {
 
   // Thinking timeline: events showing when reasoning/tool calls happened
   thinkingTimeline?: ThinkingTimelineEvent[];
+
+  /** The user stopped this response before generation finished. */
+  stoppedByUser?: boolean;
+
+  // Suggested follow-up questions from the model
+  suggestedQuestions?: string[];
+
+  /** Model id/hash that served this response (from SSE `model` field). */
+  modelID?: string;
+
+  /** Model id sent in the chat request, including response mode, e.g. `lumo-max (thinking)`. */
+  requestedModel?: string;
+
+  // Context compaction boundary. When set, this message is a "compaction marker"
+  // rather than ordinary content: it records how the conversation was condensed
+  // and is rendered as a divider in the UI. See CompactionMeta.
+  compaction?: CompactionMeta;
+
+  /** When set, the user message was sent from the artifact panel selection UI. */
+  artifactAction?: ArtifactActionMeta;
+
+  /** Structured question-card answers; content still carries the plain-text model input. */
+  askUserQuestionsToolResponse?: QuestionAnswer[];
+
+  /** Schedule draft response; content carries the plain-text model input. */
+  createScheduleToolResponse?: CreateScheduleToolResponse;
+
+  /** Reserved for explicit create-artifact mode (phase 2). Not used for loading state. */
+  artifactCreateModeActive?: boolean;
+
+  /** Artifact id the user was viewing (latest version) in the panel when this message was sent. */
+  artifactRevisionTargetId?: string;
+
+  /**
+   * When set, this is a synthetic, non-generating message representing the user manually
+   * editing an artifact's content directly (not via the LLM). Rendered as a clickable
+   * timeline marker rather than a normal bubble. See ArtifactManualEditMeta.
+   */
+  artifactManualEdit?: ArtifactManualEditMeta;
+
+  // Exact token usage reported by the backend for the request that produced this
+  // (assistant) message. Used to anchor context-size estimates on real numbers
+  // instead of the local ~4-chars/token approximation. Absent on older messages
+  // and on requests where the backend did not report usage. See MessageUsage.
+  usage?: MessageUsage;
 };
 
-export type Message = MessagePub & MessagePriv;
+/**
+ * Backend-reported token usage for the request that produced an assistant message.
+ *
+ * `promptTokens`/`completionTokens`/`totalTokens` come verbatim from the SSE
+ * `usage` chunk (exact, server-tokenized).
+ * `ctxFilesTokenEstimate` is our own estimate of the file attachments that were active
+ * in that request.
+ *
+ * The version number is here so we can bump it when we change the way we estimate
+ * the token count for files, to avoid under or overestimating the token count for a message.
+ *
+ * All fields are optional: store whatever the backend provided without assuming completeness.
+ */
+export type MessageUsage = {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  ctxFilesTokenEstimate?: number;
+  tokenEstimateVersion?: number;
+};
+
+type MessageExtra = { answerNowPrompt?: AnswerNowPrompt };
+
+export type Message = MessagePub & MessagePriv & MessageExtra;
 export type SerializedMessage = MessagePub & Partial<Encrypted> & LocalFlags;
 export type DeletedMessage = Omit<SerializedMessage, "encrypted"> & Deleted;
 export type SerializedMessageMap = Record<MessageId, SerializedMessage>;
@@ -525,7 +838,19 @@ export function isMessagePriv(value: any): value is MessagePriv {
         (value.blocks === undefined || (Array.isArray(value.blocks) && value.blocks.every(isContentBlock))) &&
         (value.reasoning === undefined || typeof value.reasoning === 'string') &&
         (value.reasoningChunks === undefined || Array.isArray(value.reasoningChunks)) &&
-        (value.thinkingTimeline === undefined || Array.isArray(value.thinkingTimeline))
+        (value.thinkingTimeline === undefined || Array.isArray(value.thinkingTimeline)) &&
+        (value.stoppedByUser === undefined || typeof value.stoppedByUser === 'boolean') &&
+        (value.suggestedQuestions === undefined || Array.isArray(value.suggestedQuestions)) &&
+        (value.modelID === undefined || typeof value.modelID === 'string') &&
+        (value.requestedModel === undefined || typeof value.requestedModel === 'string') &&
+        (value.compaction === undefined || (typeof value.compaction === 'object' && value.compaction !== null)) &&
+        (value.usage === undefined || (typeof value.usage === 'object' && value.usage !== null)) &&
+        (value.artifactAction === undefined || isArtifactActionMeta(value.artifactAction)) &&
+        (value.askUserQuestionsToolResponse === undefined || isQuestionAnswers(value.askUserQuestionsToolResponse)) &&
+        (value.createScheduleToolResponse === undefined || isCreateScheduleToolResponse(value.createScheduleToolResponse)) &&
+        (value.artifactCreateModeActive === undefined || typeof value.artifactCreateModeActive === 'boolean') &&
+        (value.artifactRevisionTargetId === undefined || typeof value.artifactRevisionTargetId === 'string') &&
+        (value.artifactManualEdit === undefined || isArtifactManualEditMeta(value.artifactManualEdit))
     );
 }
 
@@ -547,6 +872,18 @@ export function getMessagePriv(m: MessagePriv): MessagePriv {
     reasoning,
     reasoningChunks,
     thinkingTimeline,
+    stoppedByUser,
+    suggestedQuestions,
+    modelID,
+    requestedModel,
+    compaction,
+    artifactAction,
+    askUserQuestionsToolResponse,
+    createScheduleToolResponse,
+    artifactCreateModeActive,
+    artifactRevisionTargetId,
+    artifactManualEdit,
+    usage,
   } = m;
   return {
     content,
@@ -559,7 +896,42 @@ export function getMessagePriv(m: MessagePriv): MessagePriv {
     reasoning,
     reasoningChunks,
     thinkingTimeline,
+    stoppedByUser,
+    suggestedQuestions,
+    modelID,
+    requestedModel,
+    compaction,
+    artifactAction,
+    askUserQuestionsToolResponse,
+    createScheduleToolResponse,
+    artifactCreateModeActive,
+    artifactRevisionTargetId,
+    artifactManualEdit,
+    usage,
   };
+}
+
+export function isCompactionMessage(message: MessagePriv): boolean {
+  return message.compaction !== undefined;
+}
+
+/** Question-card submissions use their own renderer while remaining ordinary user turns for the model. */
+export function isQuestionAnswerMessage(
+  message: MessagePriv,
+): message is MessagePriv & { askUserQuestionsToolResponse: QuestionAnswer[] } {
+  return message.askUserQuestionsToolResponse !== undefined;
+}
+
+export function isCreateScheduleResponseMessage(
+  message: MessagePriv,
+): message is MessagePriv & {
+  createScheduleToolResponse: CreateScheduleToolResponse;
+} {
+  return message.createScheduleToolResponse !== undefined;
+}
+
+export function isManualArtifactEditMessage(message: MessagePriv): boolean {
+  return message.artifactManualEdit !== undefined;
 }
 
 export function splitMessage(m: Message): {
@@ -591,6 +963,19 @@ export function cleanMessage(message: Message): Message {
     reasoning,
     reasoningChunks,
     thinkingTimeline,
+    stoppedByUser,
+    suggestedQuestions,
+    modelID,
+    requestedModel,
+    compaction,
+    artifactAction,
+    askUserQuestionsToolResponse,
+    createScheduleToolResponse,
+    artifactCreateModeActive,
+    artifactRevisionTargetId,
+    artifactManualEdit,
+    usage,
+    answerNowPrompt,
   } = message;
   return {
     id,
@@ -612,6 +997,27 @@ export function cleanMessage(message: Message): Message {
     ...(reasoning !== undefined && { reasoning }),
     ...(reasoningChunks !== undefined && { reasoningChunks }),
     ...(thinkingTimeline !== undefined && { thinkingTimeline }),
+    ...(stoppedByUser !== undefined && { stoppedByUser }),
+    ...(suggestedQuestions !== undefined && { suggestedQuestions }),
+    ...(modelID !== undefined && { modelID }),
+    ...(requestedModel !== undefined && { requestedModel }),
+    ...(compaction !== undefined && { compaction }),
+    ...(artifactAction !== undefined && { artifactAction }),
+    ...(askUserQuestionsToolResponse !== undefined && {
+      askUserQuestionsToolResponse,
+    }),
+    ...(createScheduleToolResponse !== undefined && {
+      createScheduleToolResponse,
+    }),
+    ...(artifactCreateModeActive !== undefined && {
+      artifactCreateModeActive,
+    }),
+    ...(artifactRevisionTargetId !== undefined && {
+      artifactRevisionTargetId,
+    }),
+    ...(artifactManualEdit !== undefined && { artifactManualEdit }),
+    ...(usage !== undefined && { usage }),
+    ...(answerNowPrompt !== undefined && { answerNowPrompt }),
   };
 }
 
@@ -684,7 +1090,9 @@ export function isEmptyMessagePriv(value: MessagePriv): boolean {
     (value.blocks === undefined || value.blocks.length === 0) &&
     value.reasoning === undefined &&
     value.reasoningChunks === undefined &&
-    value.thinkingTimeline === undefined
+    value.thinkingTimeline === undefined &&
+    value.stoppedByUser === undefined &&
+    value.artifactAction === undefined
   );
 }
 
@@ -703,8 +1111,44 @@ export type ConversationPub = {
   starred?: boolean;
 };
 
+// Local minimal defs: upstream imports ScheduleRun from the lumo-api-client
+// desktop-schedules module and ScheduleOutcome from services/schedules/types;
+// neither exists in this workspace (schedule runs are not consumed here), so
+// the shapes are inlined from upstream dca07ffb instead.
+export type ScheduleRun = {
+  id: string;
+  name: string;
+  startedAt: string;
+  finishedAt?: string;
+  outcome?: string;
+};
+export type ScheduleOutcome = "succeeded" | "failed" | "interrupted";
+
+type ScheduleRunMetadata = {
+  run: ScheduleRun;
+  status: "running" | ScheduleOutcome;
+  finishedAt?: string;
+  /** Messages belonging to the original execution, excluding later chat replies. */
+  messageIds: string[];
+  promptMessageId?: string;
+};
+
+export type ArtifactAssetPointer = {
+  attachmentId: AttachmentId;
+  syncedMessageId: MessageId;
+};
+
 export type ConversationPriv = {
   title: string;
+  scheduleRun?: ScheduleRunMetadata;
+  modelTier?: ModelTier;
+  answerNowUsed?: boolean;
+  agentId?: string; // id of an active custom agent (see LumoUserSettings.customAgents)
+  // Per-conversation override of LumoUserSettings.automaticArtifactCreation, set from the composer
+  // tool menu. Undefined means the conversation follows the global default.
+  artifactCreation?: boolean;
+  /** Latest synced GeneratedDoc asset per artifact id (model slug) in this chat. */
+  artifactAssets?: Record<string, ArtifactAssetPointer>;
 };
 
 export type LocalFlags = {
@@ -753,8 +1197,17 @@ export function getConversationPub(c: ConversationPub): ConversationPub {
 }
 
 export function getConversationPriv(c: ConversationPriv): ConversationPriv {
-  const { title } = c;
-  return { title };
+  const { title, modelTier, answerNowUsed, agentId, artifactCreation, artifactAssets, scheduleRun } = c;
+  return {
+    title,
+    ...(scheduleRun !== undefined && { scheduleRun }),
+    ...(modelTier !== undefined && { modelTier }),
+    ...(answerNowUsed !== undefined && { answerNowUsed }),
+    ...(agentId && { agentId }),
+    // Explicit `false` is meaningful (the user turned creation off for this chat), so don't drop it.
+    ...(artifactCreation !== undefined && { artifactCreation }),
+    ...(artifactAssets !== undefined && { artifactAssets }),
+  };
 }
 
 export function splitConversation(c: Conversation): {
@@ -768,16 +1221,38 @@ export function splitConversation(c: Conversation): {
 }
 
 export function cleanConversation(conversation: Conversation): Conversation {
-  const { id, spaceId, createdAt, updatedAt, title, starred, status, ghost } =
-    conversation;
+  const {
+    id,
+    spaceId,
+    createdAt,
+    updatedAt,
+    title,
+    modelTier,
+    answerNowUsed,
+    agentId,
+    artifactCreation,
+    artifactAssets,
+    scheduleRun,
+    starred,
+    status,
+    ghost,
+  } = conversation;
   return {
     id,
     spaceId,
     createdAt,
     updatedAt,
     title,
+    ...(scheduleRun !== undefined && { scheduleRun }),
+    ...(modelTier !== undefined && { modelTier }),
+    ...(answerNowUsed !== undefined && { answerNowUsed }),
+    ...(agentId && { agentId }),
+    ...(artifactCreation !== undefined && { artifactCreation }),
+    ...(artifactAssets !== undefined && { artifactAssets }),
     ...(starred && { starred: true }),
-    status: status ?? ConversationStatus.COMPLETED,
+    // `status` is local-only, so a conversation coming back from the server never carries one.
+    // Defaulting it to COMPLETED invented a "generation finished" that never happened.
+    ...(status && { status }),
     ...(ghost && { ghost: true }),
   };
 }
@@ -1080,6 +1555,9 @@ export type FinishMessageAction = {
   content: string;
   status: Status;
   role: Role;
+  modelID?: string;
+  requestedModel?: string;
+  stoppedByUser?: boolean;
 };
 
 export type PopulateInitialStateAction = {
@@ -1091,12 +1569,46 @@ export type PopulateInitialStateAction = {
 
 // *** Credentials ***
 
+/** Decrypted AES master keys keyed by their server-side master key ID. */
+export type MasterKeysById = Record<string, Base64>;
+
+export type MasterKeysBundle = {
+  primaryMasterKeyId: string;
+  primaryMasterKey: Base64;
+  masterKeys: MasterKeysById;
+};
+
+export type MasterKeyFailureReason =
+  "undecryptable_envelopes" | "no_primary_envelope" | "unknown";
+
+export type MasterKeyFailure = {
+  message: string;
+  reason: MasterKeyFailureReason;
+};
+
+export type MasterKeyState =
+  | { status: "loading" }
+  | {
+      status: "ready";
+      primaryMasterKeyId: string;
+      primaryMasterKey: Base64;
+      masterKeys: MasterKeysById;
+    }
+  | { status: "ineligible" }
+  | { status: "failed"; message: string; reason: MasterKeyFailureReason };
+
 export type Credentials = {
-  masterKey: Base64; // CryptoKey (Wrap)
+  masterKeyState: MasterKeyState;
 };
 
 export function isCredentials(obj: any): obj is Credentials {
-  return obj && typeof obj === "object" && typeof obj.masterKey === "string";
+  return (
+    obj &&
+    typeof obj === "object" &&
+    typeof obj.masterKeyState === "object" &&
+    obj.masterKeyState !== null &&
+    typeof obj.masterKeyState.status === "string"
+  );
 }
 
 export type MasterKey = {

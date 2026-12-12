@@ -1,122 +1,529 @@
 Description: Adapt selectors for Node.js
- Removes react-redux Selector type, @proton/account UserState,
- personalization selectors, and uses .sort() instead of .toSorted().
+ Removes react-redux Selector type and UI-only selectors/imports
+ (personalization, username initials, schedules, chat history, generated
+ images, sidepanel date groups) — the lumo-box runtime has no React UI.
+ Adds Node-friendly masterKeyState selectors (selectMasterKeyState,
+ selectMasterKey as Base64 | undefined narrowing helper,
+ selectMasterKeysBundle as a plain function — upstream switched to
+ reselect's createSelector, we keep it dependency-free).
+ LumoSelector type is (state) => T instead of react-redux Selector.
+ .sort() instead of .toSorted() for older Node runtimes.
 Origin: other
 ---
- redux/selectors.ts | 54 ++++++++++++++---------------------------------
- 1 file changed, 16 insertions(+), 38 deletions(-)
+ redux/selectors.ts | 0
+ 1 file changed
 
 diff --git a/redux/selectors.ts b/redux/selectors.ts
 --- a/redux/selectors.ts
 +++ b/redux/selectors.ts
-@@ -1,6 +1,8 @@
+@@ -1,110 +1,145 @@
 -import type { Selector } from 'react-redux';
 -
--import type { UserState } from '@proton/account';
+-import { createSelector } from '@reduxjs/toolkit';
+-import { differenceInCalendarDays, startOfDay } from 'date-fns';
 +/**
 + * Node.js-adapted Redux selectors for lumo-tamer
 + *
 + * Removes dependency on react-redux Selector type and UI-related selectors.
 + */
-
- import type { LocalId, RemoteId, ResourceType } from '../remote/types';
- import type { Attachment, AttachmentId, Conversation, Message, Space } from '../types';
-@@ -8,14 +10,12 @@
- import { listify, mapIds, setify } from '../util/collections';
- import { sortByDate } from '../util/date';
- import { objectFilterV } from '../util/objects';
--import { getInitials } from '../util/username';
- import { EMPTY_ATTACHMENT_MAP } from './slices/core/attachments';
- import { EMPTY_CONVERSATION_MAP } from './slices/core/conversations';
- import { EMPTY_MESSAGE_MAP } from './slices/core/messages';
--import { isNonEmptyPersonalization } from './slices/personalization';
+ 
+-import type { ScheduleDetails } from '../features/schedules/types';
+-import type { ConversationDateGroupKey } from '../layouts/sidepanel/helpers';
+-import { getConversationDateGroupKey } from '../layouts/sidepanel/helpers';
+-import { isGeneratedImageAttachment } from '../lib/imageAttachment';
+-import type { LocalId, RemoteId, ResourceType } from '../remote/types';
++import type { LocalId, RemoteId, ResourceType } from "../remote/types";
++import { createSelector } from "@reduxjs/toolkit";
+ import type {
+-    Attachment,
+-    AttachmentId,
+-    Base64,
+-    Conversation,
+-    ConversationId,
+-    MasterKeysBundle,
+-    Message,
+-    MessageId,
+-    Space,
+-    SpaceId,
+-} from '../types';
+-import { SpaceType } from '../types';
+-import { listify, mapIds, setify } from '../util/collections';
+-import { sortByDate } from '../util/date';
+-import { objectFilterV } from '../util/objects';
+-import type { AttachmentMap } from './slices/core/attachments';
+-import { EMPTY_ATTACHMENT_MAP } from './slices/core/attachments';
+-import { EMPTY_CONVERSATION_MAP } from './slices/core/conversations';
+-import type { MessageMap } from './slices/core/messages';
+-import { EMPTY_MESSAGE_MAP } from './slices/core/messages';
+-import { selectSpaceMap } from './slices/core/spaces';
 -import type { LumoState, LumoState as RootState } from './store';
-+import type { LumoState } from './store';
-
++  Attachment,
++  AttachmentId,
++  Base64,
++  Conversation,
++  MasterKeysBundle,
++  Message,
++  Space,
++} from "../types";
++import {
++  type ConversationId,
++  type MessageId,
++  Role,
++  type SpaceId,
++} from "../types";
++import { listify, mapIds, setify } from "../util/collections";
++import { sortByDate } from "../util/date";
++import { objectFilterV } from "../util/objects";
++import { EMPTY_ATTACHMENT_MAP } from "./slices/core/attachments";
++import { EMPTY_CONVERSATION_MAP } from "./slices/core/conversations";
++import { EMPTY_MESSAGE_MAP, type MessageMap } from "./slices/core/messages";
++import type { LumoState } from "./store";
+ 
 -export type LumoSelector<T> = Selector<LumoState, T>;
 +export type LumoSelector<T> = (state: LumoState) => T;
-
+ 
  /*
   * Helper that wraps any selector to accept optional input, returning
-@@ -24,43 +24,36 @@
- export const makeOptional =
-     <TArg, TResult>(selector: (arg: TArg) => LumoSelector<TResult>, fallback: TResult) =>
-     (arg: TArg | null | undefined): LumoSelector<TResult> =>
+  * a predefined fallback value if input is null/undefined.
+  */
+-const makeOptional =
+-    <TArg, TResult>(selector: (arg: TArg) => LumoSelector<TResult>, fallback: TResult) =>
+-    (arg: TArg | null | undefined): LumoSelector<TResult> =>
 -    (state: RootState) =>
-+    (state: LumoState) =>
-         arg !== null && arg !== undefined ? selector(arg)(state) : fallback;
-
+-        arg !== null && arg !== undefined ? selector(arg)(state) : fallback;
++export const makeOptional =
++  <TArg, TResult>(
++    selector: (arg: TArg) => LumoSelector<TResult>,
++    fallback: TResult,
++  ) =>
++  (arg: TArg | null | undefined): LumoSelector<TResult> =>
++  (state: LumoState) =>
++    arg !== null && arg !== undefined ? selector(arg)(state) : fallback;
+ 
  /*
-- * Selectors from the shared Proton state.
-- */
--
--export const selectDisplayName = (state: UserState) => state.user.value?.DisplayName;
--export const selectDisplayNameInitials = (state: UserState) => getInitials(selectDisplayName(state));
--
--/*
   * Selectors specific to Lumo.
   */
-
+ 
 -export const selectMessages = (state: RootState) => state.messages;
--export const selectMasterKey = (state: RootState) => state.credentials.masterKey;
+-export const selectMasterKeyState = (state: RootState) => state.credentials.masterKeyState;
++export const selectMessages = (state: LumoState) => state.messages;
++export const selectMasterKeyState = (state: LumoState) =>
++  state.credentials.masterKeyState;
+ 
+ /**
+  * Narrowing helper. Returns the key only when it is actually available, so existing
+- * `if (!masterKey)` read sites keep their current behaviour: they treat every non-ready state as
+- * "no key". Anything that needs to distinguish "not yet" from "failed" — the UI, and the saga
+- * helper in `sagas/masterKey.ts` — should read `selectMasterKeyState` instead.
++ * `if (!masterKey)` read sites keep their current behaviour: they treat every non-ready
++ * state as "no key".
+  */
+-export const selectMasterKey = (state: RootState): Base64 | undefined => {
+-    const masterKeyState = state.credentials.masterKeyState;
+-    return masterKeyState.status === 'ready' ? masterKeyState.primaryMasterKey : undefined;
++export const selectMasterKey = (state: LumoState): Base64 | undefined => {
++  const masterKeyState = state.credentials.masterKeyState;
++  return masterKeyState.status === "ready"
++    ? masterKeyState.primaryMasterKey
++    : undefined;
+ };
+ 
+-export const selectMasterKeysBundle = createSelector(
+-    [selectMasterKeyState],
+-    (masterKeyState): MasterKeysBundle | undefined => {
+-        if (masterKeyState.status !== 'ready') {
+-            return undefined;
+-        }
+-        return {
+-            primaryMasterKeyId: masterKeyState.primaryMasterKeyId,
+-            primaryMasterKey: masterKeyState.primaryMasterKey,
+-            masterKeys: masterKeyState.masterKeys,
+-        };
+-    }
+-);
 -export const selectConversations = (state: RootState) => state.conversations;
 -export const selectAttachments = (state: RootState) => state.attachments;
-+export const selectMessages = (state: LumoState) => state.messages;
-+export const selectMasterKey = (state: LumoState) => state.credentials.masterKey;
++export const selectMasterKeysBundle = (
++  state: LumoState,
++): MasterKeysBundle | undefined => {
++  const masterKeyState = state.credentials.masterKeyState;
++  if (masterKeyState.status !== "ready") {
++    return undefined;
++  }
++  return {
++    primaryMasterKeyId: masterKeyState.primaryMasterKeyId,
++    primaryMasterKey: masterKeyState.primaryMasterKey,
++    masterKeys: masterKeyState.masterKeys,
++  };
++};
 +export const selectConversations = (state: LumoState) => state.conversations;
 +export const selectAttachments = (state: LumoState) => state.attachments;
-
+ 
  export const selectMessageById =
-     (id: MessageId): LumoSelector<Message | undefined> =>
+-    (id: MessageId): LumoSelector<Message | undefined> =>
 -    (state: RootState): Message | undefined =>
-+    (state: LumoState): Message | undefined =>
-         state.messages[id];
-
+-        state.messages[id];
++  (id: MessageId): LumoSelector<Message | undefined> =>
++  (state: LumoState): Message | undefined =>
++    state.messages[id];
+ 
  export const selectConversationById =
-     (id: ConversationId): LumoSelector<Conversation | undefined> =>
+-    (id: ConversationId): LumoSelector<Conversation | undefined> =>
 -    (state: RootState) =>
-+    (state: LumoState) =>
-         state.conversations[id];
-
+-        state.conversations[id];
++  (id: ConversationId): LumoSelector<Conversation | undefined> =>
++  (state: LumoState) =>
++    state.conversations[id];
+ 
  export const selectSpaceById =
-     (id: SpaceId): LumoSelector<Space | undefined> =>
+-    (id: SpaceId): LumoSelector<Space | undefined> =>
 -    (state: RootState) =>
-+    (state: LumoState) =>
-         state.spaces[id];
-
+-        state.spaces[id];
++  (id: SpaceId): LumoSelector<Space | undefined> =>
++  (state: LumoState) =>
++    state.spaces[id];
+ 
  export const selectAttachmentById =
-     (id: SpaceId): LumoSelector<Attachment | undefined> =>
+-    (id: SpaceId): LumoSelector<Attachment | undefined> =>
 -    (state: RootState) =>
-+    (state: LumoState) =>
-         state.attachments[id];
-
- export const selectAttachmentByIdOptional = makeOptional(selectAttachmentById, undefined);
-@@ -103,7 +96,8 @@
- export const selectProvisionalAttachments = (state: LumoState) =>
-     listify(state.attachments)
-         .filter((a: Attachment) => !a.spaceId)
--        .toSorted(sortByDate('asc', 'uploadedAt'));
-+        .slice()
-+        .sort(sortByDate('asc', 'uploadedAt'));
-
- export const selectLocalIdFromRemote =
-     (type: ResourceType, remoteId: RemoteId) =>
-@@ -114,18 +108,3 @@
-     (type: ResourceType, localId: LocalId) =>
-     (state: LumoState): RemoteId | undefined =>
-         state.idmap.local2remote[type][localId];
+-        state.attachments[id];
 -
--export const selectPersonalizationSettings = (state: LumoState) => state.personalization;
--export const selectHasModifiedPersonalization = (state: LumoState) =>
--    isNonEmptyPersonalization(selectPersonalizationSettings(state));
+-export const selectAttachmentByIdOptional = makeOptional(selectAttachmentById, undefined);
++  (id: SpaceId): LumoSelector<Attachment | undefined> =>
++  (state: LumoState) =>
++    state.attachments[id];
++
++export const selectAttachmentByIdOptional = makeOptional(
++  selectAttachmentById,
++  undefined,
++);
+ 
+ export const selectMessagesByConversationId =
+-    (conversationId: ConversationId | null | undefined) => (state: LumoState) =>
+-        conversationId
+-            ? objectFilterV(state.messages, (m: Message) => m.conversationId === conversationId, EMPTY_MESSAGE_MAP)
+-            : EMPTY_MESSAGE_MAP;
++  (conversationId: ConversationId | null | undefined) => (state: LumoState) =>
++    objectFilterV(
++      state.messages,
++      (m: Message) => m.conversationId === conversationId,
++      EMPTY_MESSAGE_MAP,
++    );
++
++export const selectConversationsBySpaceId =
++  (spaceId: SpaceId | null | undefined) => (state: LumoState) =>
++    objectFilterV(
++      state.conversations,
++      (c: Conversation) => c.spaceId === spaceId,
++      EMPTY_CONVERSATION_MAP,
++    );
++
++export const selectMessagesBySpaceId =
++  (spaceId: SpaceId | null | undefined) => (state: LumoState) => {
++    const conversationIds = setify(
++      mapIds(selectConversationsBySpaceId(spaceId)(state)),
++    );
++    return objectFilterV(
++      state.messages,
++      (m: Message) => conversationIds.has(m.conversationId),
++      EMPTY_MESSAGE_MAP,
++    );
++  };
++
++export const selectAttachmentsBySpaceId =
++  (spaceId: SpaceId | null | undefined) => (state: LumoState) =>
++    objectFilterV(
++      state.attachments,
++      (c: Attachment) => c.spaceId === spaceId,
++      EMPTY_ATTACHMENT_MAP,
++    );
+ 
+ /**
+  * Groups every non-placeholder message by conversationId in a single pass, sorted newest-first
+@@ -112,225 +147,81 @@
+  * messages for many/all conversations at once — looking a conversation up here is O(1) instead
+  * of re-scanning the whole message map per conversation.
+  */
+-export const groupMessagesByConversationId = (messages: MessageMap): Record<ConversationId, Message[]> => {
+-    const grouped: Record<ConversationId, Message[]> = {};
+-
+-    Object.values(messages).forEach((message: Message) => {
+-        if (message.placeholder) {
+-            return;
+-        }
+-        (grouped[message.conversationId] ??= []).push(message);
+-    });
+-
+-    Object.values(grouped).forEach((conversationMessages) => {
+-        conversationMessages.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+-    });
+-
+-    return grouped;
+-};
+-
+-export const selectMessagesGroupedByConversationId = createSelector([selectMessages], groupMessagesByConversationId);
++export const groupMessagesByConversationId = (
++  messages: MessageMap,
++): Record<ConversationId, Message[]> => {
++  const grouped: Record<ConversationId, Message[]> = {};
++
++  Object.values(messages).forEach((message: Message) => {
++    if (message.placeholder) {
++      return;
++    }
++    (grouped[message.conversationId] ??= []).push(message);
++  });
++
++  Object.values(grouped).forEach((conversationMessages) => {
++    conversationMessages.sort(
++      (a, b) =>
++        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
++    );
++  });
+ 
+-export const selectConversationsBySpaceId = (spaceId: SpaceId | null | undefined) => (state: LumoState) =>
+-    objectFilterV(state.conversations, (c: Conversation) => c.spaceId === spaceId, EMPTY_CONVERSATION_MAP);
+-
+-export const selectMessagesBySpaceId = (spaceId: SpaceId | null | undefined) => (state: LumoState) => {
+-    const conversationIds = setify(mapIds(selectConversationsBySpaceId(spaceId)(state)));
+-    return objectFilterV(state.messages, (m: Message) => conversationIds.has(m.conversationId), EMPTY_MESSAGE_MAP);
++  return grouped;
+ };
+ 
+-export const selectAttachmentsBySpaceId = (spaceId: SpaceId | null | undefined) => (state: LumoState) =>
+-    objectFilterV(state.attachments, (c: Attachment) => c.spaceId === spaceId, EMPTY_ATTACHMENT_MAP);
+-
+-const selectAttachmentLoadingState = (attachmentId: AttachmentId) => (state: LumoState) =>
+-    state.attachmentLoadingState[attachmentId];
+-
+-export const selectAttachmentLoadingStateOptional = makeOptional(selectAttachmentLoadingState, undefined);
+-
+-export const selectSpaceByIdOptional = makeOptional(selectSpaceById, undefined);
+-
+-export const selectSpaceByConversationId =
+-    (conversationId: ConversationId) =>
+-    (state: LumoState): Space | undefined => {
+-        const conversation = selectConversationById(conversationId)(state);
+-        return conversation && state.spaces[conversation.spaceId];
+-    };
+-
+-export const selectProvisionalAttachments = (state: LumoState) =>
+-    listify(state.attachments)
+-        .filter((a: Attachment) => !a.spaceId && !a.conversationContext)
+-        .toSorted(sortByDate('asc', 'uploadedAt'));
++export const selectMessagesGroupedByConversationId = createSelector(
++  [selectMessages],
++  groupMessagesByConversationId,
++);
+ 
+ /** All attachment IDs referenced by messages — must survive composer provisional cleanup. */
+ export const selectMessageAttachmentIds = createSelector(
+-    (state: LumoState) => state.messages,
+-    (messages): AttachmentId[] => {
+-        const ids = new Set<AttachmentId>();
+-        for (const message of Object.values(messages)) {
+-            message.attachments?.forEach((att) => ids.add(att.id));
+-        }
+-        return [...ids];
++  (state: LumoState) => state.messages,
++  (messages): AttachmentId[] => {
++    const ids = new Set<AttachmentId>();
++    for (const message of Object.values(messages)) {
++      message.attachments?.forEach((att) => ids.add(att.id));
+     }
++    return [...ids];
++  },
+ );
+ 
+-export const selectLocalIdFromRemote =
+-    (type: ResourceType, remoteId: RemoteId) =>
+-    (state: LumoState): LocalId | undefined =>
+-        state.idmap.remote2local[type][remoteId];
+-
+-export const selectRemoteIdFromLocal =
+-    (type: ResourceType, localId: LocalId) =>
+-    (state: LumoState): RemoteId | undefined =>
+-        state.idmap.local2remote[type][localId];
 -
 -export const selectContextFilters = (state: any) => state.contextFilters.filters;
 -
--export const selectContextFiltersForMessage = (messageId: string) => (state: any) => {
--    return state.contextFilters.filters.find((filter: any) => filter.messageId === messageId);
--};
+-/*
+- * Memoized selectors — use with shallowEqual in useLumoSelector to avoid
+- * re-renders when the derived data hasn't meaningfully changed.
+- */
 -
--export const selectIsFileExcluded = (messageId: string, filename: string) => (state: any) => {
--    const filter = state.contextFilters.filters.find((filter: any) => filter.messageId === messageId);
--    return filter ? filter.excludedFiles.includes(filename) : false;
+-const selectChatHistoryDateField = (state: LumoState) => state.lumoUserSettings.chatHistoryDateField ?? 'updatedAt';
++export const selectAttachmentLoadingState =
++  (attachmentId: AttachmentId) => (state: LumoState) =>
++    state.attachmentLoadingState[attachmentId];
+ 
+-// Sorted array of starred (non-ghost) conversations, always by creation date.
+-// Sidebar favorites use this order regardless of the history sort preference.
+-export const selectStarredConversationsSorted = createSelector([selectConversations], (conversations) =>
+-    Object.values(conversations)
+-        .filter((c: Conversation) => !c.ghost && !c.scheduleRun && c.starred === true)
+-        .sort(sortByDate<Conversation>('desc', 'createdAt'))
++export const selectAttachmentLoadingStateOptional = makeOptional(
++  selectAttachmentLoadingState,
++  undefined,
+ );
+ 
+-// Conversation count per spaceId. Does NOT change when only titles stream —
+-// use with shallowEqual so project lists skip re-renders during streaming.
+-export const selectConversationCountsBySpaceId = createSelector([selectConversations], (conversations) => {
+-    const counts: Record<string, number> = {};
+-    Object.values(conversations).forEach((c: Conversation) => {
+-        if (c.spaceId) {
+-            counts[c.spaceId] = (counts[c.spaceId] ?? 0) + 1;
+-        }
+-    });
+-    return counts;
+-});
+-
+-// Attachment count per spaceId (excluding errored/processing attachments).
+-export const selectAttachmentCountsBySpaceId = createSelector([selectAttachments], (attachments) => {
+-    const counts: Record<string, number> = {};
+-    Object.values(attachments).forEach((a: Attachment) => {
+-        if (a.spaceId && !a.error && !a.processing) {
+-            counts[a.spaceId] = (counts[a.spaceId] ?? 0) + 1;
+-        }
+-    });
+-    return counts;
+-});
+-
+-// Minimal per-conversation row for the chat history list — contains only stable
+-// fields (id, groupKey, spaceId, createdAt). title and status are intentionally
+-// excluded so this selector's output does NOT change during LLM streaming.
+-// Pair with historyRowsEqual so ChatHistory skips re-renders while tokens stream.
+-export interface ConversationHistoryRow {
+-    id: string;
+-    groupKey: ConversationDateGroupKey;
+-    spaceId?: string;
+-    createdAt: string;
+-}
+-
+-export const selectHistoryConversationRows = createSelector(
+-    [selectConversations, selectChatHistoryDateField],
+-    (conversations, dateField): ConversationHistoryRow[] => {
+-        const now = startOfDay(new Date());
+-        return Object.values(conversations)
+-            .filter((c: Conversation) => !c.ghost && !c.scheduleRun && !c.starred)
+-            .sort(sortByDate<Conversation>('desc', dateField))
+-            .map((c: Conversation) => {
+-                const dateValue = (c[dateField as keyof Conversation] as string | undefined) ?? c.updatedAt;
+-                const dayDiff = differenceInCalendarDays(now, startOfDay(new Date(dateValue)));
+-                return {
+-                    id: c.id,
+-                    groupKey: getConversationDateGroupKey(dayDiff),
+-                    spaceId: c.spaceId,
+-                    createdAt: c.createdAt,
+-                };
+-            });
+-    }
+-);
++export const selectSpaceByIdOptional = makeOptional(selectSpaceById, undefined);
+ 
+-// Element-wise equality for ConversationHistoryRow[]. Stable during streaming
+-// because title and status are excluded from rows — only structural fields compared.
+-export const historyRowsEqual = (a: ConversationHistoryRow[], b: ConversationHistoryRow[]): boolean => {
+-    if (a.length !== b.length) {
+-        return false;
+-    }
+-    for (let i = 0; i < a.length; i++) {
+-        if (
+-            a[i].id !== b[i].id ||
+-            a[i].groupKey !== b[i].groupKey ||
+-            a[i].spaceId !== b[i].spaceId ||
+-            a[i].createdAt !== b[i].createdAt
+-        ) {
+-            return false;
+-        }
+-    }
+-    return true;
 -};
++export const selectAllUserMessages = (state: LumoState) =>
++  objectFilterV(state.messages, (m: Message) => m.role === Role.User);
+ 
+-function messageHasGeneratedImages(message: Message, attachments: AttachmentMap): boolean {
+-    return (message.attachments ?? []).some((shallow) => {
+-        const attachment = attachments[shallow.id] ?? shallow;
+-        return isGeneratedImageAttachment(attachment);
+-    });
+-}
+-
+-export const selectMessageHasGeneratedImages =
+-    (messageId: MessageId): LumoSelector<boolean> =>
+-    (state) => {
+-        const message = state.messages[messageId];
+-        if (!message) {
+-            return false;
+-        }
+-
+-        return messageHasGeneratedImages(message, state.attachments);
+-    };
+-
+-/** Schedule details keyed by schedule space ID. */
+-export type ScheduleMap = Record<SpaceId, ScheduleDetails>;
+-
+-/** Selects schedules keyed by space ID, inserted in latest-update order. */
+-export const selectSchedules = createSelector([selectSpaceMap], (spaces): ScheduleMap =>
+-    Object.fromEntries(
+-        Object.values(spaces)
+-            .filter((space) => space.spaceType === SpaceType.Schedule)
+-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+-            .map((space) => [space.id, space.schedule])
+-    )
+-);
++export const selectFavoritedConversations = (state: LumoState) =>
++  objectFilterV(state.conversations, (c: Conversation) => !!c.starred);
+ 
+-/** The most recently created run conversation for each schedule, keyed by its schedule space ID. */
+-export const selectLatestRunsByScheduleId = createSelector(
+-    [selectConversations, selectSpaceMap],
+-    (conversations, spaces) => {
+-        const latestRuns: Partial<Record<SpaceId, Conversation>> = {};
+-
+-        for (const conversation of Object.values(conversations)) {
+-            if (spaces[conversation.spaceId]?.spaceType !== SpaceType.Schedule) {
+-                continue;
+-            }
+-            const previous = latestRuns[conversation.spaceId];
+-            if (!previous || Date.parse(conversation.createdAt) > Date.parse(previous.createdAt)) {
+-                latestRuns[conversation.spaceId] = conversation;
+-            }
+-        }
++export const selectSpaceByConversationId =
++  (conversationId: ConversationId) =>
++  (state: LumoState): Space | undefined => {
++    const conversation = selectConversationById(conversationId)(state);
++    return conversation && state.spaces[conversation.spaceId];
++  };
+ 
+-        return latestRuns;
+-    }
+-);
++export const selectProvisionalAttachments = (state: LumoState) =>
++  listify(state.attachments)
++    .filter((a: Attachment) => !a.spaceId)
++    .slice()
++    .sort(sortByDate("asc", "uploadedAt"));
+ 
+-/** Sidebar schedules ordered by latest run creation time, or schedule creation time when there are no runs. */
+-export const selectSchedulesSortedByLatestRun = createSelector(
+-    [selectSchedules, selectLatestRunsByScheduleId, selectSpaceMap],
+-    (schedules, latestRuns, spaces) =>
+-        Object.entries(schedules).sort(
+-            ([a], [b]) =>
+-                Date.parse(latestRuns[b]?.createdAt ?? spaces[b].createdAt) -
+-                Date.parse(latestRuns[a]?.createdAt ?? spaces[a].createdAt)
+-        )
+-);
++export const selectLocalIdFromRemote =
++  (type: ResourceType, remoteId: RemoteId) =>
++  (state: LumoState): LocalId | undefined =>
++    state.idmap.remote2local[type][remoteId];
++
++export const selectRemoteIdFromLocal =
++  (type: ResourceType, localId: LocalId) =>
++  (state: LumoState): RemoteId | undefined =>
++    state.idmap.local2remote[type][localId];

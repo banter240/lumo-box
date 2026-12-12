@@ -1,17 +1,27 @@
-import {createAction, createReducer} from '@reduxjs/toolkit';
-import {v4 as uuidv4} from 'uuid';
+import { createAction, createReducer, prepareAutoBatched } from '@reduxjs/toolkit';
+import { v4 as uuidv4 } from 'uuid';
 
-import {appendTextToBlocks, setToolCallInBlocks, setToolResultInBlocks} from '../../../messageHelpers';
-import type {Priority} from '../../../remote/scheduler';
-import type {IdMapEntry, RemoteMessage} from '../../../remote/types';
+import { countAttachmentToken, countAttachmentTokenVersion } from '../../../llm/utils';
+import {
+    appendTextToBlocks,
+    isToolCallStreamingUpdate,
+    setToolCallInBlocks,
+    setToolResultInBlocks,
+} from '../../../messageHelpers';
+import type { Priority } from '../../../remote/scheduler';
+import type { IdMapEntry, RemoteMessage } from '../../../remote/types';
 import type {
     ChunkAction,
     FinishMessageAction,
     Message,
     MessageId,
     MessagePub,
+    MessageUsage,
     ShallowAttachment,
+    ToolResultBlock,
 } from '../../../types';
+import type { LumoStreamUsage } from '../../../types-api';
+import type { LumoDispatch, LumoState } from '../../store';
 
 export type PushMessageRequest = {
     id: MessageId;
@@ -29,12 +39,36 @@ export type AddImageAttachmentAction = {
     attachment: ShallowAttachment;
 };
 
+export type SetSuggestedQuestionsAction = {
+    messageId: MessageId;
+    questions: string[];
+};
+
+export type SetMessageUsageAction = {
+    messageId: MessageId;
+    usage: MessageUsage;
+};
+
+export type SetToolResultAction = ChunkAction & {
+    toolImages?: ToolResultBlock['toolImages'];
+    callId?: string;
+    meta?: {
+        settings: string;
+    };
+};
+
 // Low-level Redux store operations without side effects.
 export const addMessage = createAction<MessagePub>('lumo/message/add');
-export const appendChunk = createAction<ChunkAction>('lumo/message/appendChunk');
-export const appendReasoning = createAction<ChunkAction>('lumo/message/appendReasoning');
-export const setToolCall = createAction<ChunkAction>('lumo/message/setToolCall');
-export const setToolResult = createAction<ChunkAction>('lumo/message/setToolResult');
+// Streaming dispatches these once per token; auto-batching coalesces subscriber notifications to one per frame.
+export const appendChunk = createAction('lumo/message/appendChunk', prepareAutoBatched<ChunkAction>());
+export const appendReasoning = createAction('lumo/message/appendReasoning', prepareAutoBatched<ChunkAction>());
+export const setToolCall = createAction('lumo/message/setToolCall', prepareAutoBatched<ChunkAction>());
+export const setToolResult = createAction<SetToolResultAction>('lumo/message/setToolResult');
+export const setSuggestedQuestions = createAction<SetSuggestedQuestionsAction>('lumo/message/setSuggestedQuestions');
+export const setAnswerNowPrompt = createAction<{ messageId: MessageId; prompt: Message['answerNowPrompt'] }>(
+    'lumo/message/setAnswerNowPrompt'
+);
+export const setMessageUsage = createAction<SetMessageUsageAction>('lumo/message/setUsage');
 export const addImageAttachment = createAction<AddImageAttachmentAction>('lumo/message/addImageAttachment');
 export const finishMessage = createAction<FinishMessageAction>('lumo/message/finish');
 export const deleteMessage = createAction<MessageId>('lumo/message/delete');
@@ -78,7 +112,17 @@ const messagesReducer = createReducer<MessageMap>(EMPTY_MESSAGE_MAP, (builder) =
 
             // Update blocks
             message.blocks ??= [];
-            message.blocks = appendTextToBlocks(message.blocks, chunk.content);
+            const lastEvent = message.thinkingTimeline?.at(-1);
+            // Preserve a boundary when prose resumes directly after reasoning.
+            if (
+                lastEvent?.type === 'reasoning' &&
+                lastEvent.beforeBlockIndex === message.blocks.length &&
+                message.blocks.at(-1)?.type === 'text'
+            ) {
+                message.blocks.push({ type: 'text', content: chunk.content });
+            } else {
+                message.blocks = appendTextToBlocks(message.blocks, chunk.content);
+            }
         })
         .addCase(appendReasoning, (state, action) => {
             const chunk = action.payload;
@@ -91,14 +135,14 @@ const messagesReducer = createReducer<MessageMap>(EMPTY_MESSAGE_MAP, (builder) =
             message.thinkingTimeline ??= [];
             message.reasoningChunks ??= [];
 
-            const lastEvent = message.thinkingTimeline[message.thinkingTimeline.length - 1];
-            const isNewReasoningBlock = !lastEvent || lastEvent.type !== 'reasoning';
-
-            if (isNewReasoningBlock) {
+            const lastEvent = message.thinkingTimeline.at(-1);
+            const beforeBlockIndex = message.blocks?.length ?? 0;
+            if (lastEvent?.type !== 'reasoning' || lastEvent.beforeBlockIndex !== beforeBlockIndex) {
                 message.thinkingTimeline.push({
                     type: 'reasoning',
                     timestamp: Date.now(),
                     content: chunk.content,
+                    beforeBlockIndex,
                 });
             } else {
                 lastEvent.content += chunk.content;
@@ -121,15 +165,19 @@ const messagesReducer = createReducer<MessageMap>(EMPTY_MESSAGE_MAP, (builder) =
             }
 
             message.thinkingTimeline ??= [];
-            const toolCallIndex = (message.blocks?.filter(b => b.type === 'tool_call').length ?? 0);
-            message.thinkingTimeline.push({
-                type: 'tool_call',
-                timestamp: Date.now(),
-                toolCallIndex,
-            });
+            message.blocks ??= [];
+            const existingToolCallCount = message.blocks.filter((block) => block.type === 'tool_call').length;
+            const isStreamingToolCallUpdate = isToolCallStreamingUpdate(message.blocks, chunk.content);
+
+            if (!isStreamingToolCallUpdate) {
+                message.thinkingTimeline.push({
+                    type: 'tool_call',
+                    timestamp: Date.now(),
+                    toolCallIndex: existingToolCallCount,
+                });
+            }
 
             message.toolCall = chunk.content;
-            message.blocks ??= [];
             message.blocks = setToolCallInBlocks(message.blocks, chunk.content);
         })
         .addCase(setToolResult, (state, action) => {
@@ -145,7 +193,38 @@ const messagesReducer = createReducer<MessageMap>(EMPTY_MESSAGE_MAP, (builder) =
 
             // Update blocks
             message.blocks ??= [];
-            message.blocks = setToolResultInBlocks(message.blocks, chunk.content);
+            message.blocks = setToolResultInBlocks(
+                message.blocks,
+                chunk.content,
+                chunk.meta,
+                chunk.callId,
+                chunk.toolImages
+            );
+        })
+        .addCase(setSuggestedQuestions, (state, action) => {
+            const { messageId, questions } = action.payload;
+            const message = state[messageId];
+            if (!message) {
+                console.warn(`setSuggestedQuestions: message ${messageId} not found`);
+                return;
+            }
+            message.suggestedQuestions = questions;
+        })
+        .addCase(setAnswerNowPrompt, (state, action) => {
+            const message = state[action.payload.messageId];
+            if (message) {
+                message.answerNowPrompt = action.payload.prompt;
+            }
+        })
+        .addCase(setMessageUsage, (state, action) => {
+            const { messageId, usage } = action.payload;
+            const message = state[messageId];
+            if (!message) {
+                console.warn(`setMessageUsage: message ${messageId} not found`);
+                return;
+            }
+            // Merge so partial updates don't clobber previously stored fields.
+            message.usage = { ...message.usage, ...usage };
         })
         .addCase(addImageAttachment, (state, action) => {
             const { messageId, attachment } = action.payload;
@@ -156,12 +235,12 @@ const messagesReducer = createReducer<MessageMap>(EMPTY_MESSAGE_MAP, (builder) =
             }
             message.attachments ??= [];
             // Remove non-serializable fields before storing in Redux
-            const { imagePreview, data, ...serializableAttachment } = attachment as any;
+            const { imagePreview, data, pageImages, ...serializableAttachment } = attachment as any;
             message.attachments.push(serializableAttachment);
         })
         .addCase(finishMessage, (state, action) => {
             const finishAction = action.payload;
-            const { messageId, content, status } = finishAction;
+            const { messageId, content, status, modelID, requestedModel, stoppedByUser } = finishAction;
             const message = state[messageId];
             if (!message) {
                 console.warn(`cannot modify message ${messageId}: not found in Redux state`);
@@ -175,38 +254,96 @@ const messagesReducer = createReducer<MessageMap>(EMPTY_MESSAGE_MAP, (builder) =
             }
             message.placeholder = false;
             message.status = status;
+            if (stoppedByUser) {
+                message.stoppedByUser = true;
+            }
+            if (modelID !== undefined) {
+                message.modelID = modelID;
+            }
+            if (requestedModel !== undefined) {
+                message.requestedModel = requestedModel;
+            }
         })
         .addCase(deleteAllMessages, () => {
             return EMPTY_MESSAGE_MAP;
         })
-        .addCase(pushMessageRequest, (state, action) => {
+        .addCase(pushMessageRequest, (state) => {
             return state;
         })
-        .addCase(pushMessageSuccess, (state, action) => {
+        .addCase(pushMessageSuccess, (state) => {
             return state;
         })
-        .addCase(pushMessageNoop, (state, action) => {
+        .addCase(pushMessageNoop, (state) => {
             return state;
         })
-        .addCase(pushMessageNeedsRetry, (state, action) => {
+        .addCase(pushMessageNeedsRetry, (state) => {
             return state;
         })
-        .addCase(pushMessageFailure, (state, action) => {
+        .addCase(pushMessageFailure, (state) => {
             return state;
         })
-        .addCase(locallyRefreshMessageFromRemoteRequest, (state, action) => {
+        .addCase(locallyRefreshMessageFromRemoteRequest, (state) => {
             return state;
         })
-        .addCase(pullMessageRequest, (state, action) => {
+        .addCase(pullMessageRequest, (state) => {
             return state;
         })
-        .addCase(pullMessageSuccess, (state, action) => {
+        .addCase(pullMessageSuccess, (state) => {
             return state;
         })
-        .addCase(pullMessageFailure, (state, action) => {
+        .addCase(pullMessageFailure, (state) => {
             return state;
         });
 });
+
+/**
+ * Persist backend-reported usage onto an assistant message.
+ *
+ * Token counts are mapped to `message.usage`; using the message's `contextFiles`,
+ * computes `ctxFilesTokenEstimate` (our estimate of the file attachments that were
+ * active in that request) so a file-independent baseline can be reconstructed later.
+ * Stores nothing when usage is absent or carries no token counts, and never throws
+ * on missing/partial data.
+ */
+export function recordMessageUsage(messageId: MessageId, usage: LumoStreamUsage | undefined) {
+    return (dispatch: LumoDispatch, getState: () => LumoState): void => {
+        if (!usage) {
+            return;
+        }
+
+        const { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: totalTokens } = usage;
+
+        const hasTokenCounts =
+            promptTokens !== undefined || completionTokens !== undefined || totalTokens !== undefined;
+        if (!hasTokenCounts) {
+            return;
+        }
+
+        const state = getState();
+        const message = state.messages[messageId];
+
+        let ctxFilesTokenEstimate: number | undefined;
+        const tokenEstimateVersion: number = countAttachmentTokenVersion;
+        const contextFiles = message?.contextFiles;
+        if (contextFiles && contextFiles.length > 0) {
+            const attachments = state.attachments;
+            ctxFilesTokenEstimate = contextFiles.reduce((sum, id) => {
+                const attachment = attachments[id];
+                return sum + (attachment ? countAttachmentToken(attachment) : 0);
+            }, 0);
+        }
+
+        const next: MessageUsage = {
+            ...(promptTokens !== undefined && { promptTokens }),
+            ...(completionTokens !== undefined && { completionTokens }),
+            ...(totalTokens !== undefined && { totalTokens }),
+            ...(ctxFilesTokenEstimate !== undefined && { ctxFilesTokenEstimate }),
+            ...(tokenEstimateVersion !== undefined && { tokenEstimateVersion }),
+        };
+
+        dispatch(setMessageUsage({ messageId, usage: next }));
+    };
+}
 
 export function newMessageId(): MessageId {
     return uuidv4();

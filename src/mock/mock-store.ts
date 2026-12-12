@@ -80,7 +80,13 @@ export async function initializeMockStore(
   const mockMasterKey = Buffer.from(
     "mock-master-key-32bytes!12345678",
   ).toString("base64");
-  store.dispatch(addMasterKey(mockMasterKey));
+  store.dispatch(
+    addMasterKey({
+      primaryMasterKeyId: "mock-primary",
+      primaryMasterKey: mockMasterKey,
+      masterKeys: { "mock-primary": mockMasterKey },
+    }),
+  );
 
   // Wait for Redux to load from IDB
   await waitForReduxLoaded(store);

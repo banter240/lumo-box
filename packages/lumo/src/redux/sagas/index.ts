@@ -4,7 +4,6 @@ import {
   all,
   call,
   cancel,
-  delay,
   getContext,
   put,
   select,
@@ -15,22 +14,15 @@ import {
 } from "redux-saga/effects";
 
 import type { AesGcmCryptoKey } from "../../crypto/types";
-import {
-  ASSET_STORE,
-  ATTACHMENT_STORE,
-  CONVERSATION_STORE,
-  type DbApi,
-  MESSAGE_STORE,
-  REMOTE_ID_STORE,
-  SPACE_STORE,
-  type UnsyncedMaps,
-} from "../../indexedDb/db";
+import { type DbApi, type UnsyncedMaps } from "../../indexedDb/db";
 import { SearchService } from "../../services/search/searchService";
 import {
   type Attachment,
+  type AttachmentId,
   type Conversation,
   type ConversationId,
   type Message,
+  type SerializedAttachment,
   type Space,
   type SpaceId,
   getSpaceDek,
@@ -257,33 +249,24 @@ export function* loadReduxFromIdb(): SagaIterator {
   console.log("Saga triggered: loadReduxFromIdb");
   const dbApi: DbApi = yield getContext("dbApi");
 
-  // Use Promise.all with separate transactions to avoid indexeddbshim auto-commit issue
-  // See: docs/upstream-storage-research.md "IndexedDB Transaction Auto-Commit Issue"
+  // indexeddbshim auto-commits shared transactions at the first await, so
+  // each store is read in its own transaction (see
+  // docs/upstream-storage-research.md). Attachments are loaded lazily by id
+  // below to keep a single payload in memory (upstream behaviour).
   const getAllIdbData = () =>
     Promise.all([
       dbApi.getAllIdMaps(),
       dbApi.getAllSpaces(),
       dbApi.getAllConversations(),
       dbApi.getAllMessages(),
-      dbApi.getAllAttachments(),
-      dbApi.getAllAssets(),
-    ]).then(
-      ([
-        idMapEntries,
-        spaces,
-        conversations,
-        messages,
-        attachments,
-        assets,
-      ]) => ({
-        idMapEntries,
-        spaces,
-        conversations,
-        messages,
-        attachments,
-        assets,
-      }),
-    );
+      dbApi.getAllAttachmentIds(),
+    ]).then(([idMapEntries, spaces, conversations, messages, attachmentIds]) => ({
+      idMapEntries,
+      spaces,
+      conversations,
+      messages,
+      attachmentIds,
+    }));
 
   const allIdbData = yield call(getAllIdbData);
   const { idMapEntries, spaces, conversations, messages } = allIdbData;
@@ -374,13 +357,18 @@ export function* loadReduxFromIdb(): SagaIterator {
     }
   }
 
-  // Load attachments from IDB
-  const { attachments } = allIdbData;
-  for (const serializedAttachment of attachments) {
+  // Attachments hold file bytes, so they are read one at a time to keep a
+  // single payload in memory.
+  const attachmentIds: AttachmentId[] = allIdbData.attachmentIds;
+  for (const attachmentId of attachmentIds) {
     try {
-      const { id, spaceId, deleted } = serializedAttachment;
-      if (deleted) continue;
-      const spaceDek = spaceDekMap[spaceId];
+      const serializedAttachment: SerializedAttachment | undefined = yield call(
+        [dbApi, dbApi.getAttachmentById],
+        attachmentId,
+      );
+      if (!serializedAttachment || serializedAttachment.deleted) continue;
+      const { id, spaceId } = serializedAttachment;
+      const spaceDek = spaceId === undefined ? undefined : spaceDekMap[spaceId];
       if (!spaceDek) {
         console.warn(
           `deserializing attachment ${id} failed: cannot get space dek for space ${spaceId}`,
@@ -570,8 +558,6 @@ export function* rootSaga(opts?: { crashIfErrors: boolean }) {
         function*() { yield takeEvery(pullSpacesPageResponse, processPullSpacesPage)},
         function*() { yield takeEvery(pullSpacesSuccess, logPullSpacesSuccess)},
         function*() { yield takeEvery(pullSpacesFailure, logPullSpacesFailure)},
-        function*() { yield takeEvery(pullSpaceRequest, pullSpace)},
-        function*() { yield takeEvery(pullSpaceSuccess, processPullSpaceResult)},
         function*() { yield takeEvery(locallyDeleteSpaceFromLocalRequest, softDeleteSpaceFromLocal)},
         function*() { yield takeEvery(locallyDeleteSpaceFromRemoteRequest, softDeleteSpaceFromRemote)},
         function*() { yield takeEvery(locallyRefreshSpaceFromRemoteRequest, refreshSpaceFromRemote)},

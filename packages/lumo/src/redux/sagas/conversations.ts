@@ -44,6 +44,7 @@ import {
     type PushConversationSuccess,
     pushConversationSuccess,
 } from '../slices/core/conversations';
+import { conversationPullSettled, conversationPullStarted } from '../slices/conversationPullState';
 import {addIdMapEntry} from '../slices/core/idmap';
 import {locallyRefreshMessageFromRemoteRequest} from '../slices/core/messages';
 import type {LumoState} from '../store';
@@ -413,6 +414,7 @@ export function* pullConversation({
 }): SagaIterator<void> {
     console.log('Saga triggered: pullConversation', localId);
     const type = 'conversation';
+    yield put(conversationPullStarted(localId));
     try {
         const lumoApi: LumoApi = yield getContext('lumoApi');
         const remoteId: RemoteId | undefined = yield select((s: LumoState) => s.idmap.local2remote[type][localId]);
@@ -431,6 +433,9 @@ export function* pullConversation({
     } catch (e) {
         console.error('Error pulling conversation:', e);
         yield put(pullConversationFailure(localId));
+    } finally {
+        // Also runs on early returns and cancellation, so the loading state cannot get stuck.
+        yield put(conversationPullSettled(localId));
     }
 }
 

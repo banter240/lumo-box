@@ -8,3 +8,15 @@ keys.patch
 redux-selectors.patch
 redux-sagas-index.patch
 indexedDb-db.patch
+redux-sagas-idmap.patch
+redux-sagas-conversations.patch
+redux-sagas-messages.patch
+redux-sagas-spaces.patch
+redux-sagas-attachments.patch
+redux-slices-spaces.patch
+redux-slices-attachments.patch
+redux-util-date.patch
+redux-init.patch
+redux-idbutil.patch
+redux-conv.patch
+redux-types-api.patch

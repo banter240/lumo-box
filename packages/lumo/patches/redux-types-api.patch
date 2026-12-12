@@ -1,0 +1,20 @@
+Description: Extend upstream lumo-api-client types-api with total_tokens
+ The upstream application's own types-api.ts (applications/lumo/src/app/
+ types-api.ts) defines LumoStreamUsage with a total_tokens field that the
+ published package copy (packages/lumo-api-client/types-api.ts) lacks.
+ The synced messages slice (recordMessageUsage) consumes total_tokens,
+ so it is added here to mirror the application-side definition.
+Author: lumo-tamer
+Origin: other
+---
+diff --git a/types-api.ts b/types-api.ts
+--- a/types-api.ts
++++ b/types-api.ts
+@@ -257,6 +257,7 @@
+     /** Real size of the prompt, used to calibrate local token estimates. */
+     prompt_tokens?: number;
+     completion_tokens?: number;
++    total_tokens?: number;
+     remaining_limits?: LumoRemainingLimits;
+     applied_limit_category?: string;
+     image_limit_applied?: boolean;
