@@ -371,6 +371,12 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Chars of a coached reply held back before streaming resumes. 0 streams everything live; bounce-worthy openings may reach the client first.",
     examples: sample("2000"),
   },
+  "server.customTools.recovery.repeatWarnThreshold": {
+    label: "Stuck-loop warning (rounds)",
+    hint: "Identical tool-call rounds (same tool + arguments) at the tail of the history before a stuck-loop warning is injected. Default 3.",
+    more: "Agent tool loops close outside the proxy; a confused model can re-issue the exact same call for dozens of rounds. When the trailing history shows this many identical rounds, a warning rides the non-persisted instruction channel telling the model to change approach. Waiting calls (sleep/poll/watch idioms) never count. 0 disables.",
+    examples: sample("3"),
+  },
   "server.customTools.mode": {
     label: "Tool transport",
     hint: "legacy = tool JSON in a prompt code block (proven). native = real function calling via the request tools array.",
@@ -952,7 +958,7 @@ const COPY: Record<string, FieldCopy> = {
   "server.compaction.enabled": {
     label: "Context compaction",
     hint: "Stub old tool results in re-sent histories to a one-line header.",
-    more: "Agent sessions re-send the whole conversation on every request, and old tool outputs dominate the prompt. Once stubbed, older results stop costing input tokens. The recent window stays byte-identical; nothing persisted or synced is touched. Off by default.",
+    more: "Agent sessions re-send the whole conversation on every request, and old tool outputs dominate the prompt. Once stubbed, older results stop costing input tokens. The recent window stays byte-identical; nothing persisted or synced is touched. On by default.",
   },
   "server.compaction.keepRecentTurns": {
     label: "Recent window (turns)",
@@ -964,15 +970,35 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Tool results shorter than this are left alone; a stub saves nothing there.",
     examples: sample("1000"),
   },
+  "server.terse.enabled": {
+    label: "Terse replies",
+    hint: "Append a short instruction that keeps replies concise, saving tokens. On by default.",
+    more: "Mirrors Lumo Code's /terse for the API and our CLI. A few tokens, only on qualifying requests.",
+  },
+  "server.terse.appliesTo": {
+    label: "Apply to",
+    hint: "no-system = only when the client sends no system prompt (voice assistants, scripts, our CLI). always = even under client system prompts (agents: may conflict with their own verbosity rules).",
+    choices: ["no-system", "always"],
+  },
+  "server.terse.prompt": {
+    label: "Terse instruction",
+    hint: "The standing instruction appended when terse is active. Keep it short — it rides every qualifying request.",
+  },
+
   "server.enableWebSearch": {
     label: "Native web search",
-    hint: "Lumo native web_search, weather, stock, crypto. Off so Lumo does not search unless you turn it on. On matches the Lumo website.",
-    more: "On: Lumo may call native web_search / weather / stock / crypto like the website. That mixes with custom tools and is a common source of misrouted calls. Off unless you want those extras.",
+    hint: "Lumo native web_search, weather, stock, crypto. On by default (desktop parity); the model decides per request whether to search.",
+    more: "On: Lumo may call native web_search / weather / stock / crypto like the website — tools ride every request and the toggle is the single budget control (no per-message intent gating). That mixes with custom tools and can cause misrouted calls; set false to keep Lumo off the open web.",
   },
   "server.enableImageTools": {
     label: "Native image tools",
     hint: "Lumo generate_image, edit_image, describe_image. On by default (desktop parity). Uses your Lumo image allowance.",
     more: "On: image tools ride every real user request like the Lumo website — the MODEL decides whether to call them, no keyword gating. Only helper requests (title/summary) and runaway agent tool loops (see imageToolsLoopCap) are excluded. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups. Off = no image tools advertised at all, image spending stays zero.",
+  },
+  "server.imagesDelivery": {
+    label: "Image delivery",
+    hint: "How generated images reach the client: file-path reference or inline base64 data URL.",
+    more: 'reference (default): the client gets "![lumo:<id>](file://...)" — a few tokens; the bytes live in a temp file and are reloaded when the history comes back. data-url: inline base64 markdown, for clients that render images straight from the message text. Agents (OpenCode) should keep reference: inline base64 sits in their history token accounting forever.',
   },
   "server.imageToolsLoopCap": {
     label: "Image loop cap",
@@ -1052,10 +1078,12 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Shorter protocol on follow-up turns. Copy any HA nesting you added to the first-turn block.",
     more: "Follow-up turns. Tool schemas are still sent in full; this is only the reminder. If you customized forTools, copy the same nesting rules here.",
   },
+  // Legacy transport only: hidden in native mode (native always uses a
+  // genuine system message — see resolveInjectInto in request-prep.ts).
   "server.instructions.injectInto": {
     label: "Where to inject instructions",
-    hint: "Where to inject instructions when there are no client tools. With tools the proxy always uses last.",
-    more: "first: cheaper, may be forgotten in long chats. last: attached to every turn (website behaviour, more tokens). Ignored when the request includes tools[] — those always inject last so the protocol cannot fall out of the window.",
+    hint: "Legacy transport: user-turn injection point (first or last). Native mode always uses a real system message — no toggle.",
+    more: 'first: cheaper, may be forgotten in long chats. last: attached to every turn (website behaviour, more tokens). Only used in legacy custom-tools mode or for requests without client tools; native-mode requests always send instructions as role:"system".',
     choices: INJECT_INTO,
   },
   "server.instructions.forJsonFormat": {
@@ -1224,6 +1252,13 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
   },
   // Tool-transport worlds: the mode toggle gates each world's fields.
   // Legacy settings appear only in legacy mode, native only in native mode.
+  // injectInto is legacy-only: native always injects as a system message
+  // (resolveInjectInto in request-prep.ts) — hiding the toggle avoids
+  // suggesting a knob that does nothing in the default (native) world.
+  "server.instructions.injectInto": {
+    parent: "server.customTools.mode",
+    showValues: ["legacy"],
+  },
   "server.customTools.modules.homeAssistant.enabled": {
     parent: "server.customTools.mode",
     showValues: ["legacy"],
@@ -1576,7 +1611,8 @@ export function fieldCategory(path: string): string {
   if (
     path === "server.enableWebSearch" ||
     path === "server.enableImageTools" ||
-    path === "server.imageToolsLoopCap"
+    path === "server.imageToolsLoopCap" ||
+    path === "server.imagesDelivery"
   )
     return "toolsGeneral";
   if (path.startsWith("server.metrics.")) return "metrics";

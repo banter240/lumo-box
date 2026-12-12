@@ -26,3 +26,23 @@ describe("pacing config validation (zod refinements)", () => {
     ).toThrow(/longPauseMaxMs/);
   });
 });
+
+describe("tls.enabled legacy boolean migration", () => {
+  it("accepts the new auto/on/off enum", () => {
+    for (const enabled of ["auto", "on", "off"]) {
+      expect(
+        () => parseServerUserConfig({ server: { tls: { enabled } } }),
+        enabled,
+      ).not.toThrow();
+    }
+  });
+
+  it("coerces a legacy boolean instead of failing validation", () => {
+    expect(() =>
+      parseServerUserConfig({ server: { tls: { enabled: true } } }),
+    ).not.toThrow();
+    expect(() =>
+      parseServerUserConfig({ server: { tls: { enabled: false } } }),
+    ).not.toThrow();
+  });
+});
