@@ -378,13 +378,19 @@ server:
   # Terse mode: short standing instruction that keeps replies concise.
   terse:
     enabled: true
+    # agentic = apply only when the client brings its own tools[]
+    #   (agents like OpenCode/Lumo Code: many turns, reply length burns
+    #   the per-turn output cap). Human-facing clients never see it —
+    #   their reply IS the product.
     # no-system = apply only when the client sends NO system prompt (voice
     #   assistants, scripts, our CLI); clients with their own verbosity
     #   rules are left alone.
     # always = append even under client system prompts (may conflict).
-    appliesTo: "no-system"
-    # The instruction itself; rides only qualifying requests.
-    prompt: "Keep replies concise. Skip preambles, recaps, and restating the task."
+    appliesTo: "agentic"
+    # The instruction itself; rides only qualifying requests. Carries its
+    # own escape clause so an explicit user request for detail, length or
+    # a format wins over the standing brevity rule.
+    prompt: "Keep replies concise. Skip preambles, recaps, and restating the task. If the request explicitly asks for detail, length, or a specific format, honor that instead."
 
   # Native web_search (and weather, stock, cryptocurrency). On by default:
   # desktop parity — the toggle is the single budget control and the model

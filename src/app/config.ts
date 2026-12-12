@@ -449,7 +449,10 @@ const terseConfigSchema = z.object({
   //   path: voice assistants, curl/scripts, our own CLI) — clients with
   //   their own verbosity rules are left alone.
   // always = append even under client system prompts (may conflict).
-  appliesTo: z.enum(["no-system", "always"]),
+  // agentic = only when the client brings its own tools[] (agents like
+  //   OpenCode/Lumo Code); human-facing clients (voice, chat integrations,
+  //   scripts) never see it — their reply IS the product.
+  appliesTo: z.enum(["no-system", "always", "agentic"]),
   prompt: z.string(),
 });
 

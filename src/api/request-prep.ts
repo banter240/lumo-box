@@ -266,16 +266,21 @@ const NATIVE_TOOL_PIN_INSTRUCTION =
  * "no-system": only when the client sends NO system prompt (conflicting
  * verbosity rules cause friction).
  * "always": append even under client system prompts.
+ * "agentic": only when the client brings its own tools[] — agent traffic
+ * (OpenCode, Lumo Code) where turn length burns the per-turn output cap;
+ * human-facing clients (voice, chat integrations, scripts) never see it.
  *
  * Suppressed in JSON mode: brevity advice could nudge the model toward
  * dropping required fields. */
 export function terseInstruction(
   hasClientSystem: boolean,
   jsonMode: boolean,
+  hasClientTools = false,
 ): string | undefined {
   const config = getTerseConfig();
   if (!config.enabled || jsonMode) return undefined;
   if (hasClientSystem && config.appliesTo === "no-system") return undefined;
+  if (config.appliesTo === "agentic" && !hasClientTools) return undefined;
   const prompt = config.prompt.trim();
   return prompt.length > 0 ? prompt : undefined;
 }
@@ -346,6 +351,7 @@ export function prepareToolsAndInstructions(
     const terse = terseInstruction(
       Boolean(clientInstructions),
       Boolean(extraInstructions),
+      effective.length > 0,
     );
     return {
       tools: effective,
@@ -371,7 +377,8 @@ export function prepareToolsAndInstructions(
   }
 
   // Legacy/no-tools path: terse rides the same gating (no client system
-  // prompt → append; JSON mode suppressed via extraInstructions).
+  // prompt → append; JSON mode suppressed via extraInstructions). Agentic
+  // mode never fires here — this path means the client brought no tools.
   const terse = terseInstruction(
     Boolean(clientInstructions),
     Boolean(extraInstructions),

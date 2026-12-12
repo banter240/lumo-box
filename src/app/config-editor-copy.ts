@@ -971,14 +971,13 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.terse.appliesTo": {
     label: "Apply to",
-    hint: "no-system = only when the client sends no system prompt (voice assistants, scripts, our CLI). always = even under client system prompts (agents: may conflict with their own verbosity rules).",
-    choices: ["no-system", "always"],
+    hint: "agentic = only when the client brings its own tools (agents like OpenCode); their many turns burn the output cap. no-system = only when the client sends no system prompt (voice assistants, scripts, our CLI). always = every request (may conflict with client verbosity rules).",
+    choices: ["agentic", "no-system", "always"],
   },
   "server.terse.prompt": {
     label: "Terse instruction",
     hint: "The standing instruction appended when terse is active. Keep it short — it rides every qualifying request.",
   },
-
   "server.enableWebSearch": {
     label: "Native web search",
     hint: "Lumo native web_search, weather, stock, crypto. On by default; the model decides per request whether to search.",

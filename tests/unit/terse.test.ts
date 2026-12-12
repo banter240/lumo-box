@@ -3,37 +3,71 @@
  *
  * Config contract (shared, lifted from server.terse):
  * - enabled: on by default
- * - appliesTo: "no-system" (default) = only when the client sends NO system
- *   prompt; "always" = append even under client system prompts
+ * - appliesTo: "agentic" (default) = only when the client brings its own
+ *   tools[] (agents: many turns, reply length burns the per-turn output
+ *   cap); "no-system" = only when the client sends NO system prompt;
+ *   "always" = every request
  * - suppressed in JSON mode (extraInstructions set via buildJsonFormatInstruction)
  *
  * These tests run against the real config defaults (enabled: true,
- * appliesTo: "no-system"), which is what config.defaults.yaml ships.
+ * appliesTo: "agentic"), which is what config.defaults.yaml ships.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   terseInstruction,
   prepareToolsAndInstructions,
 } from "../../src/api/request-prep.js";
+import { getServerConfig } from "../../src/app/config.js";
 
-describe("terseInstruction", () => {
-  it("fires without a client system prompt (no-system default)", () => {
-    const out = terseInstruction(false, false);
+/** Flip appliesTo for one case; restores the shipped default afterwards. */
+function withAppliesTo(
+  value: "agentic" | "no-system" | "always",
+  fn: () => void,
+) {
+  const terse = getServerConfig().terse as { appliesTo: string };
+  const prev = terse.appliesTo;
+  terse.appliesTo = value;
+  try {
+    fn();
+  } finally {
+    terse.appliesTo = prev;
+  }
+}
+
+describe("terseInstruction (agentic default)", () => {
+  it("fires when the client brings tools (agentic traffic)", () => {
+    const out = terseInstruction(true, false, true);
     expect(out).toBeTruthy();
     expect(out).toContain("concise");
   });
 
-  it("is suppressed when the client sends a system prompt (no-system)", () => {
-    expect(terseInstruction(true, false)).toBeUndefined();
+  it("is suppressed when the client brings no tools", () => {
+    // Human-facing clients (voice, chat integrations, scripts): their
+    // reply IS the product — never tell the model to shorten it.
+    expect(terseInstruction(true, false, false)).toBeUndefined();
+    expect(terseInstruction(false, false, false)).toBeUndefined();
   });
 
   it("is suppressed in JSON mode", () => {
-    expect(terseInstruction(false, true)).toBeUndefined();
+    expect(terseInstruction(false, true, true)).toBeUndefined();
+  });
+});
+
+describe("terseInstruction (explicit appliesTo modes)", () => {
+  it("no-system: fires only without a client system prompt", () => {
+    withAppliesTo("no-system", () => {
+      expect(terseInstruction(false, false, false)).toBeTruthy();
+      expect(terseInstruction(true, false, true)).toBeUndefined();
+    });
   });
 
-  it("json mode wins over system-present", () => {
-    expect(terseInstruction(true, true)).toBeUndefined();
+  it("always: fires regardless of system prompt and tools", () => {
+    withAppliesTo("always", () => {
+      expect(terseInstruction(true, false, true)).toBeTruthy();
+      expect(terseInstruction(true, false, false)).toBeTruthy();
+      expect(terseInstruction(false, false, false)).toBeTruthy();
+    });
   });
 });
 
@@ -47,22 +81,17 @@ describe("prepareToolsAndInstructions terse integration", () => {
     },
   };
 
-  it("appends terse when no system prompt and tools ride along (native)", () => {
-    const prepared = prepareToolsAndInstructions([fnTool], "auto", undefined);
-    expect(prepared.instructions).toContain("concise");
-  });
-
-  it("appends terse on the no-tools fallback path", () => {
-    const prepared = prepareToolsAndInstructions(undefined, "auto", undefined);
-    expect(prepared.instructions).toContain("concise");
-  });
-
-  it("does not append terse when a client system prompt is present", () => {
+  it("appends terse when the client brings tools, even under its system prompt (native)", () => {
     const prepared = prepareToolsAndInstructions(
       [fnTool],
       "auto",
       "You are a coding agent. Be verbose in final answers.",
     );
+    expect(prepared.instructions).toContain("concise");
+  });
+
+  it("does not append terse when the client brings no tools (agentic default)", () => {
+    const prepared = prepareToolsAndInstructions(undefined, "auto", undefined);
     expect(prepared.instructions).not.toContain("Skip preambles");
   });
 
@@ -74,5 +103,16 @@ describe("prepareToolsAndInstructions terse integration", () => {
       'Respond ONLY with valid JSON matching this schema: {"a": 1}',
     );
     expect(prepared.instructions).not.toContain("Skip preambles");
+  });
+
+  it("always mode: appends terse even without tools", () => {
+    withAppliesTo("always", () => {
+      const prepared = prepareToolsAndInstructions(
+        undefined,
+        "auto",
+        undefined,
+      );
+      expect(prepared.instructions).toContain("concise");
+    });
   });
 });
