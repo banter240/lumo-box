@@ -32,6 +32,10 @@ ENV RUSTFLAGS="-C target-feature=-crt-static"
 
 COPY crates/lumo-tools-core ./crates/lumo-tools-core
 COPY crates/lumo-tools-core-napi ./crates/lumo-tools-core-napi
+# include_str!() reaches into the webview package: connector-catalog.ts is
+# parsed at build time (catalog.rs) and lumo-mark.svg is baked into oauth.rs.
+COPY packages/lumo-webview/src/shared/connector-catalog.ts ./packages/lumo-webview/src/shared/connector-catalog.ts
+COPY packages/lumo-webview/src/static/images/lumo-mark.svg ./packages/lumo-webview/src/static/images/lumo-mark.svg
 
 RUN set -eu; \
     i=1; \
