@@ -13,43 +13,6 @@ COPY package*.json ./
 COPY tsconfig.json ./
 
 # ============================================================================
-# Go builder stage - compile static Go binary
-# ============================================================================
-FROM golang:1.25-alpine AS go-builder
-
-WORKDIR /build
-# proxy.golang.org flakes in GHA with HTTP/2 INTERNAL_ERROR on zip downloads.
-ENV GOPROXY=https://proxy.golang.org,direct
-ENV GODEBUG=http2client=0
-
-COPY src/auth/login/go/go.mod src/auth/login/go/go.sum ./
-RUN set -eu; \
-    i=1; \
-    while [ "$i" -le 5 ]; do \
-      echo "go mod download (attempt $i)"; \
-      if go mod download; then exit 0; fi; \
-      echo "go mod download failed (attempt $i), retry in 10s"; \
-      i=$((i + 1)); \
-      sleep 10; \
-    done; \
-    echo "go mod download failed after 5 attempts"; \
-    exit 1
-
-COPY src/auth/login/go ./
-# CGO_ENABLED=0 produces a static binary - runs on Alpine, Debian, or native
-RUN set -eu; \
-    i=1; \
-    while [ "$i" -le 5 ]; do \
-      echo "go build (attempt $i)"; \
-      if CGO_ENABLED=0 go build -o proton-auth; then exit 0; fi; \
-      echo "go build failed (attempt $i), retry in 10s"; \
-      i=$((i + 1)); \
-      sleep 10; \
-    done; \
-    echo "go build failed after 5 attempts"; \
-    exit 1
-
-# ============================================================================
 # Rust builder stage - compile the native tools addon (napi)
 # ============================================================================
 # musl-static on purpose: the final image is alpine; the addon must not drag
@@ -113,9 +76,6 @@ COPY --from=builder /app/dist ./dist
 
 # Copy config defaults (required at runtime)
 COPY config.defaults.yaml ./
-
-# Copy Go binary from go-builder
-COPY --from=go-builder /build/proton-auth ./dist/proton-auth
 
 # Native tools addon (rust engine behind the connector registry, audit-era
 # replacement of the TS connectors). Loaded at runtime from build/Release/

@@ -15,7 +15,6 @@
 export const HOST_ONLY_PATHS: ReadonlySet<string> = new Set([
   "updates.repository",
   "updates.dockerSocket",
-  "auth.login.binaryPath",
   "auth.browser.cdpEndpoint",
   "auth.browser.userDataDir",
   "auth.vault.path",

@@ -119,7 +119,6 @@ describe("config page", () => {
     for (const changes of [
       { "updates.repository": "attacker/evil" },
       { "updates.dockerSocket": "/tmp/other.sock" },
-      { "auth.login.binaryPath": "/bin/sh" },
       { "log.filePath": "/etc/cron.d/x" },
       { "log.messageContent": true },
       { "server.host": "0.0.0.0" },
