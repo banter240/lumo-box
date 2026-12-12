@@ -230,7 +230,7 @@ async function handleChatRequest(
   conversationId: ConversationId | undefined,
   streaming: boolean,
   instructions: string | undefined,
-  injectInstructionsInto: "first" | "last",
+  injectInstructionsInto: "first" | "last" | "system",
   effectiveTools?: OpenAIChatRequest["tools"],
   clientTools?: FunctionTool[],
 ): Promise<void> {

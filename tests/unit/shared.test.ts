@@ -418,9 +418,10 @@ describe("toOpenAIChatUsage", () => {
 });
 
 describe("resolveInjectInto", () => {
-  it("forces last when tools are present to keep protocol fresh", () => {
-    // When custom tools are enabled, force 'last' so the protocol
-    // stays near the response and doesn't fall out of attention window.
-    expect(resolveInjectInto(3)).toBe("last");
+  it("native mode: always system, with or without tools", () => {
+    // Native always rides a genuine system message; the toggle never applies.
+    expect(resolveInjectInto(3)).toBe("system");
+    expect(resolveInjectInto(0)).toBe("system");
+    expect(resolveInjectInto(undefined)).toBe("system");
   });
 });

@@ -34,11 +34,12 @@ const SHARED_KEYS = [
   "commands",
   "pacing",
   "compaction",
+  "terse",
 ] as const;
 
 // Sections whose defaults live under `server:` in the YAML but validate at the
 // shared level (CLI inherits them). Lift in BOTH merge stages.
-const LIFTED_SECTIONS = ["pacing", "compaction"] as const;
+const LIFTED_SECTIONS = ["pacing", "compaction", "terse"] as const;
 
 const liftServerSections = (merged: Record<string, unknown>): void => {
   const serverSection = merged.server as Record<string, unknown> | undefined;
@@ -112,6 +113,10 @@ const customToolsConfigSchema = z.object({
   // (upstream clientTools support, WebClients chat-completions.ts).
   mode: z.enum(["legacy", "native"]).default("native"),
   modules: z.record(z.string(), customToolsModuleSchema).optional(),
+  // Inject the code-mode discovery hint when the request carries a
+  // code-mode executor tool (OpenCode). Costs ~60 tokens only for those
+  // requests; false disables the hint entirely.
+  codeModeHint: z.boolean().optional().default(true),
   legacy: z
     .object({ instructions: customToolsInstructionsSchema.optional() })
     .optional(),
@@ -145,7 +150,10 @@ const metricsConfigSchema = z.object({
 // port, making the proxied web app usable from remote devices (WebCrypto
 // secure-context requirement).
 const tlsConfigSchema = z.object({
-  enabled: z.enum(["auto", "on", "off"]),
+  // Legacy boolean from before the auto/on/off enum; coerced, not rejected.
+  enabled: z
+    .union([z.enum(["auto", "on", "off"]), z.boolean()])
+    .transform((v) => (typeof v === "boolean" ? (v ? "on" : "off") : v)),
   /** Operator-provided PEM cert; empty = generate a self-signed one. */
   certFile: z.string(),
   /** Operator-provided PEM key; empty = generate alongside the cert. */
@@ -393,6 +401,18 @@ const compactionConfigSchema = z.object({
   minToolResultChars: z.number().int().min(0),
 });
 
+// Terse mode, shared between server and CLI: a short standing
+// instruction that keeps replies concise to save tokens.
+const terseConfigSchema = z.object({
+  enabled: z.boolean(),
+  // no-system = apply only when the client sends NO system prompt (fallback
+  //   path: voice assistants, curl/scripts, our own CLI) — clients with
+  //   their own verbosity rules are left alone.
+  // always = append even under client system prompts (may conflict).
+  appliesTo: z.enum(["no-system", "always"]),
+  prompt: z.string(),
+});
+
 const updatesConfigSchema = z.object({
   enabled: z.boolean(),
   channel: z.enum(["stable", "dev"]),
@@ -415,6 +435,7 @@ const sharedMergedFields = {
   updates: updatesConfigSchema,
   pacing: pacingConfigSchema,
   compaction: compactionConfigSchema,
+  terse: terseConfigSchema,
   webapp: webappConfigSchema,
   connectors: connectorsConfigSchema,
   skills: skillsConfigSchema,
@@ -652,6 +673,8 @@ export type CompactionConfig = z.infer<typeof compactionConfigSchema>;
 export const getPacingConfig = (): PacingConfig => getConfig().pacing;
 export const getCompactionConfig = (): CompactionConfig =>
   getConfig().compaction;
+export type TerseConfig = z.infer<typeof terseConfigSchema>;
+export const getTerseConfig = (): TerseConfig => getConfig().terse;
 
 // Server-specific getters
 export function getServerConfig(): ServerMergedConfig {

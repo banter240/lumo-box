@@ -958,7 +958,7 @@ const COPY: Record<string, FieldCopy> = {
   "server.compaction.enabled": {
     label: "Context compaction",
     hint: "Stub old tool results in re-sent histories to a one-line header.",
-    more: "Agent sessions re-send the whole conversation on every request, and old tool outputs dominate the prompt. Once stubbed, older results stop costing input tokens. The recent window stays byte-identical; nothing persisted or synced is touched. Off by default.",
+    more: "Agent sessions re-send the whole conversation on every request, and old tool outputs dominate the prompt. Once stubbed, older results stop costing input tokens. The recent window stays byte-identical; nothing persisted or synced is touched. On by default.",
   },
   "server.compaction.keepRecentTurns": {
     label: "Recent window (turns)",
@@ -970,6 +970,21 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Tool results shorter than this are left alone; a stub saves nothing there.",
     examples: sample("1000"),
   },
+  "server.terse.enabled": {
+    label: "Terse replies",
+    hint: "Append a short instruction that keeps replies concise, saving tokens. On by default.",
+    more: "Mirrors Lumo Code's /terse for the API and our CLI. A few tokens, only on qualifying requests.",
+  },
+  "server.terse.appliesTo": {
+    label: "Apply to",
+    hint: "no-system = only when the client sends no system prompt (voice assistants, scripts, our CLI). always = even under client system prompts (agents: may conflict with their own verbosity rules).",
+    choices: ["no-system", "always"],
+  },
+  "server.terse.prompt": {
+    label: "Terse instruction",
+    hint: "The standing instruction appended when terse is active. Keep it short — it rides every qualifying request.",
+  },
+
   "server.enableWebSearch": {
     label: "Native web search",
     hint: "Lumo native web_search, weather, stock, crypto. On by default (desktop parity); the model decides per request whether to search.",
@@ -1058,10 +1073,12 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Shorter protocol on follow-up turns. Copy any HA nesting you added to the first-turn block.",
     more: "Follow-up turns. Tool schemas are still sent in full; this is only the reminder. If you customized forTools, copy the same nesting rules here.",
   },
+  // Legacy transport only: hidden in native mode (native always uses a
+  // genuine system message — see resolveInjectInto in request-prep.ts).
   "server.instructions.injectInto": {
     label: "Where to inject instructions",
-    hint: "Where to inject instructions when there are no client tools. With tools the proxy always uses last.",
-    more: "first: cheaper, may be forgotten in long chats. last: attached to every turn (website behaviour, more tokens). Ignored when the request includes tools[] — those always inject last so the protocol cannot fall out of the window.",
+    hint: "Legacy transport: user-turn injection point (first or last). Native mode always uses a real system message — no toggle.",
+    more: 'first: cheaper, may be forgotten in long chats. last: attached to every turn (website behaviour, more tokens). Only used in legacy custom-tools mode or for requests without client tools; native-mode requests always send instructions as role:"system".',
     choices: INJECT_INTO,
   },
   "server.instructions.forJsonFormat": {
@@ -1230,6 +1247,13 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
   },
   // Tool-transport worlds: the mode toggle gates each world's fields.
   // Legacy settings appear only in legacy mode, native only in native mode.
+  // injectInto is legacy-only: native always injects as a system message
+  // (resolveInjectInto in request-prep.ts) — hiding the toggle avoids
+  // suggesting a knob that does nothing in the default (native) world.
+  "server.instructions.injectInto": {
+    parent: "server.customTools.mode",
+    showValues: ["legacy"],
+  },
   "server.customTools.modules.homeAssistant.enabled": {
     parent: "server.customTools.mode",
     showValues: ["legacy"],

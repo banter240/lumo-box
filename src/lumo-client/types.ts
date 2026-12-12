@@ -156,7 +156,7 @@ export interface LumoClientOptions {
   /** Instructions to inject into user turn before sending to Lumo. */
   instructions?: string;
   /** Where to inject instructions: 'first' or 'last' user turn. Default: 'first'. */
-  injectInstructionsInto?: "first" | "last";
+  injectInstructionsInto?: "first" | "last" | "system";
   /** Model tier (Lite/Max). Defaults to 'auto'. */
   modelTier?: LumoModelTier;
   /** Thinking mode: request reasoning (reasoning_effort:'high'). */

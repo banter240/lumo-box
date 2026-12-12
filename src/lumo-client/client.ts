@@ -89,7 +89,7 @@ import {
 } from "../proton/image-encryption.js";
 import { compactTurns } from "./compaction.js";
 import { persistGeneratedImage } from "../app/generated-images.js";
-import { dropCollidingClientTools } from "./native-tools.js";
+import { dropCollidingClientTools, hasHostWebTools } from "./native-tools.js";
 import { detectRepeatedToolCall, buildStuckWarning } from "./repeat-guard.js";
 
 /** Native image tool arguments (describe/edit take an image_id) written as text. */
@@ -727,7 +727,7 @@ export class LumoClient {
       endpoint = LUMO_CHAT_ENDPOINT,
       requestTitle = false,
       instructions,
-      injectInstructionsInto = "first",
+      injectInstructionsInto = "first" as "first" | "last" | "system",
       modelTier = this.defaultOptions?.modelTier ?? "auto",
       enableReasoning = this.defaultOptions?.enableReasoning ?? false,
       onReasoning = this.defaultOptions?.onReasoning,
@@ -863,7 +863,14 @@ export class LumoClient {
     // was only advertised when the user's message contained trigger words,
     // so Lumo reported "web search toggle OFF" mid-research. The config
     // toggle (enableWebSearch) remains the single budget control.
-    const offerWebTools = getEnableWebSearch();
+    //
+    // EXCEPTION: when the client brings its OWN web fetch/search tools
+    // (OpenCode webfetch/websearch), the native web pair is withheld —
+    // functional duplicates invite misrouted calls.
+    // weather/stock/cryptocurrency still ride along (no host equivalents).
+    const offerWebTools =
+      getEnableWebSearch() &&
+      !(nativeMode && hasHostWebTools(activeClientTools));
     if (offerWebTools && !useNativeTools)
       logger.info("Offering web search tools on this agent request");
 

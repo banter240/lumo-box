@@ -39,6 +39,40 @@ export function selectNativeTools(options: {
 }
 
 /**
+ * FUNCTIONAL web-tool collision gate.
+ *
+ * dropCollidingClientTools above handles NAME collisions; this one handles
+ * FUNCTIONAL duplicates: a client that brings its own web fetch/search tools
+ * (OpenCode: `webfetch`, `websearch`) must not ALSO see Lumo's native
+ * web_search/web_extract — two overlapping tools invite misrouted calls.
+ * weather/stock/cryptocurrency have no common host equivalents and are
+ * unaffected.
+ *
+ * Match is on the tool name (after alias mapping); shared prefix / exact
+ * against known host web tools. Conservative: only well-known agent-client
+ * names, so exotic host tools don't silently disable natives.
+ */
+const HOST_WEB_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "webfetch",
+  "websearch",
+  "web_fetch",
+  "web_search",
+  "web__fetch",
+  "browser_fetch",
+  "browser__fetch",
+]);
+
+/** True when the client tools include a host-side web fetch/search tool. */
+export function hasHostWebTools<T extends { function: { name: string } }>(
+  clientTools: T[] | undefined,
+): boolean {
+  if (!clientTools?.length) return false;
+  return clientTools.some((t) =>
+    HOST_WEB_TOOL_NAMES.has(fromWireToolName(t.function.name)),
+  );
+}
+
+/**
  * Drop client (host) tools that collide with a native tool offered on THIS
  * request. Hosts may advertise their own generate_image (routed to an
  * external image backend the proxy does not control) next to Lumo's native

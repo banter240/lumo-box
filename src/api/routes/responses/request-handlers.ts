@@ -183,7 +183,7 @@ export async function handleRequest(
   conversationId: ConversationId | undefined,
   streaming: boolean,
   instructions: string | undefined,
-  injectInstructionsInto: "first" | "last",
+  injectInstructionsInto: "first" | "last" | "system",
   clientTools?: FunctionTool[],
 ): Promise<void> {
   const id = generateResponseId();
