@@ -12,7 +12,7 @@ use lumo_tools_core::connector_state::{
 };
 use lumo_tools_core::connectors::bash::BashConnector;
 use lumo_tools_core::connectors::filesystem::FilesystemConnector;
-use lumo_tools_core::connectors::mcp::{self, McpConnector};
+use lumo_tools_core::connectors::mcp;
 use lumo_tools_core::error::ToolError;
 use lumo_tools_core::registry::connector::Connector;
 use lumo_tools_core::settings::AccountSettings;
@@ -405,10 +405,10 @@ impl FacadeRegistry {
             "none".to_string()
         } else {
             let mut parts = Vec::new();
-            if exposed.sources().iter().any(|s| *s == "mail") { parts.push("mail"); }
-            if exposed.sources().iter().any(|s| *s == "web") { parts.push("web"); }
-            if exposed.sources().iter().any(|s| *s == "shell") { parts.push("shell"); }
-            if exposed.sources().iter().any(|s| *s == "service") { parts.push("service"); }
+            if exposed.sources().contains(&"mail") { parts.push("mail"); }
+            if exposed.sources().contains(&"web") { parts.push("web"); }
+            if exposed.sources().contains(&"shell") { parts.push("shell"); }
+            if exposed.sources().contains(&"service") { parts.push("service"); }
             parts.join(",")
         })
     }
