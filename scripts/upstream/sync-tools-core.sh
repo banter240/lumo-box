@@ -138,14 +138,33 @@ for patch in "$CRATE"/patches/*.patch; do
         continue
     fi
     # Non-interactive; fuzz 0 so upstream drift fails loudly instead of
-    # smearing hunks into shifted contexts.
-    if ! patch --quiet -p0 -F0 -N -d "$CRATE" \
-         "src/$target_rel" < "$patch" >/dev/null 2>&1; then
+    # smearing hunks into shifted contexts. Output goes to a log: swallowed
+    # on success, printed in FULL on failure — patch's offset/hunk-count
+    # warnings are the diagnosis, they must not vanish with >/dev/null.
+    # -V never + POSIXLY_CORRECT: GNU patch's default backup-if-mismatch
+    # writes .orig files even with -V never under some mismatch shapes;
+    # POSologyCorrect forces the simple never-policy. Belt and suspenders
+    # against backup litter — backups are resolution debris here.
+    log=$(mktemp)
+    if ! POSIXLY_CORRECT=1 patch --quiet -V never --no-backup-if-mismatch -p0 -F0 -N -d "$CRATE" \
+         "src/$target_rel" < "$patch" >"$log" 2>&1; then
         echo "ERROR: patch conflict: $(basename "$patch") -> $target_rel" >&2
+        sed 's/^/       /' "$log"
         echo "       resolve .rej next to the file, re-record the patch, re-run." >&2
         fail=1
     fi
+    rm -f "$log"
 done
+
+# Rejects mean a seam patch did not apply — always fatal. (patch's .orig
+# backups would also land here, but --no-backup-file above prevents them;
+# an .orig sneaking in anyway means someone ran patch by hand.)
+leftovers=$(find "$CRATE/src" -name '*.rej' -print)
+if [ -n "$leftovers" ]; then
+    echo "ERROR: patch rejects left behind (resolve them, re-record the patch, re-run):" >&2
+    printf '       %s\n' $leftovers >&2
+    fail=1
+fi
 if [ "$fail" -ne 0 ]; then
     echo "sync aborted: resolve the conflicts above, then re-run." >&2
     exit 1
@@ -163,6 +182,19 @@ Verified upstream extraction. Allowed local modifications are listed in
 UPSTREAM.md (test strip, import rewrites, seam patches in patches/).
 Refresh: bash scripts/upstream/sync-tools-core.sh <ref>
 EOF
+
+# Fail-loud contract, step 0 of the checklist, now enforced HERE: a broken
+# hunk count in a hand-edited .patch (one inserted line, header one short)
+# applied TRUNCATED and the sync still reported success — only the next
+# cargo check caught it. A sync that cannot compile has not synced.
+if command -v cargo >/dev/null 2>&1; then
+    echo "verifying: cargo check (broken seam patches fail the sync) ..."
+    if ! cargo check --quiet --manifest-path "$CRATE/Cargo.toml" 2>/dev/null; then
+        echo "ERROR: crate does not compile after sync — a seam patch is wrong." >&2
+        echo "       Re-check @@ hunk counts in any hand-edited .patch file." >&2
+        exit 1
+    fi
+fi
 
 # keep UPSTREAM.md pointing at the new pin
 cd "$ROOT"

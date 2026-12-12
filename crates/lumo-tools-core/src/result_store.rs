@@ -315,9 +315,9 @@ impl ResultStore {
         }
         let offset = integer(input, "offset", 0)?;
         let limit = integer(input, "limit", MAX_PAGE_BYTES)?.min(MAX_PAGE_BYTES);
-        if limit <= 512 {
+        if limit == 0 {
             return Err(ToolError::InvalidInput(
-                "limit must be greater than 512 bytes (including the page header)".into(),
+                "limit must be greater than zero bytes".into(),
             ));
         }
         if offset > entry.content.len() || !entry.content.is_char_boundary(offset) {
@@ -327,10 +327,10 @@ impl ResultStore {
         }
         let end = entry
             .content
-            .floor_char_boundary(offset.saturating_add(limit - 512).min(entry.content.len()));
+            .floor_char_boundary(offset.saturating_add(limit).min(entry.content.len()));
         if end == offset && offset < entry.content.len() {
             return Err(ToolError::InvalidInput(
-                "limit is too small to include the next UTF-8 character and page header".into(),
+                "limit is too small to include the next UTF-8 character".into(),
             ));
         }
         let next = (end < entry.content.len()).then_some(end);

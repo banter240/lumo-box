@@ -23,7 +23,7 @@
  
  const MAX_FILE_SIZE_BYTES: u64 = 5 * 1024 * 1024;
  const DEFAULT_MAX_RESULTS: usize = 50;
-@@ -51,3 +48,1165 @@
+@@ -51,3 +48,1166 @@
  }
  
  impl FilesystemConnector {
@@ -185,6 +185,7 @@
 +    ToolRisk {
 +        exposes: Exposure::PRIVATE,
 +        sends_data: false,
++        own_account_only: false,
 +        changes_files: !matches!(tool_name, "fs_search" | "fs_read"),
 +    }
 +}

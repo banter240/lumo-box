@@ -206,6 +206,7 @@ pub(crate) fn risk(tool_name: &str) -> ToolRisk {
     ToolRisk {
         exposes: Exposure::PRIVATE,
         sends_data: false,
+        own_account_only: false,
         changes_files: !matches!(tool_name, "fs_search" | "fs_read"),
     }
 }
