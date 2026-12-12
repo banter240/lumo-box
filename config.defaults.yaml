@@ -1,6 +1,6 @@
 # Authentication configuration
 auth:
-  # login = /auth (Proton sign-in or password). browser = sidecar/CDP extract. rclone = paste config.
+  # login = /auth (Proton sign-in or password). rclone = paste config.
   method: "login"
 
   # Encrypted vault for secure token storage (AES-256-GCM)
@@ -59,12 +59,16 @@ conversations:
   deriveIdFromUser: false
 
   # Use fallback in-memory store instead of the primary store
-  # When true (the default), uses the in-memory store.
-  # When false, uses the primary Redux + IndexedDB store.
-  useFallbackStore: true
+  # Default false: the primary Redux + IndexedDB store IS the bridge —
+  # conversations persist like the web/desktop app and sync to Proton.
+  # Falls back to the in-memory store automatically while not logged in
+  # (no keyPassword yet) or if the primary store fails to initialize.
+  useFallbackStore: false
 
-  # Enable syncing conversations to Proton servers (browser auth, or login that got Lumo scope)
-  enableSync: false
+  # Sync conversations to Proton servers — the whole point of the
+  # bridge: sessions appear in the web app. Requires login with Lumo
+  # scope; without sync the box still works, just invisibly.
+  enableSync: true
   # Project name for conversations (created if doesn't exist)
   projectName: lumo-box
 

@@ -506,13 +506,13 @@ const COPY: Record<string, FieldCopy> = {
   },
   "conversations.useFallbackStore": {
     label: "In-memory conversation store",
-    hint: "In-memory store (default). Off uses Proton IndexedDB. Leave on unless you know.",
-    more: "On: simple in-memory store (the default, matches what most clients need). Off: Proton Redux + IndexedDB under databasePath. Turn off only if you are debugging the upstream store.",
+    hint: "Off (default): the full web-app store (Redux + IndexedDB) — chats persist and sync. On: memory-only fallback.",
+    more: "Off is the bridge default: the same store the web/desktop app uses (Redux + IndexedDB under databasePath), so conversations persist and sync to Proton. While not logged in (no keyPassword) or if that store fails to start, the box falls back to in-memory automatically. On forces the simple in-memory store — nothing persists, nothing syncs; useful for debugging the upstream stack.",
   },
   "conversations.enableSync": {
     label: "Sync chats to Proton",
-    hint: "Push threads to Proton so they show up on lumo.proton.me. Only available with Lumo-scoped login.",
-    more: "Only works when auth.method is login (Proton keys in the vault). rclone has no Lumo scope. Without scope, chat still works; Proton will not store the thread.",
+    hint: "On (default): sessions appear in the web app. Off: the box works, but Proton stores nothing.",
+    more: "On by default — syncing sessions to Proton is the bridge's purpose. Requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Without scope, chat still works; Proton will not store the thread.",
   },
   "conversations.projectName": {
     label: "Proton project name",
