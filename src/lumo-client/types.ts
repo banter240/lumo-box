@@ -123,7 +123,11 @@ import type { LumoModelTier } from "./model-tier.js";
 export type { LumoModelTier };
 
 /** Terminal states of a completion (OpenAI finish_reason parity). */
-export type FinishState = "stop" | "length" | "content_filter";
+export type FinishState =
+  | "stop"
+  | "length"
+  | "content_filter"
+  | "limit_reached";
 
 /**
  * Usage/limit info from the chat/completions `usage` SSE chunk.
@@ -175,6 +179,10 @@ export interface LumoClientOptions {
    * `tools` array; the model answers with structured tool_calls instead of
    * JSON code blocks. Ignored when the config mode is legacy. */
   clientTools?: FunctionTool[];
+  /** Conversation identity for per-conversation budget calibration
+   * (webapp parity: requestCalibration.ts keyed by conversationId). Drives
+   * budget-driven compaction; without it the legacy window heuristic runs. */
+  conversationId?: string;
 }
 
 /** Result from a chat request. */

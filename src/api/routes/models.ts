@@ -6,16 +6,29 @@ import {
 } from "../../lumo-client/model-tier.js";
 import { MODELS } from "../../app/const.js";
 import { contextWindowFor, refreshModelWindows } from "../model-windows.js";
+import { getRequestBudget } from "../../lumo-client/request-budget.js";
 
 function modelCard(id: string) {
+  // Advertise the BUDGETED window, not the raw one (webapp compaction
+  // parity): OpenCode sizes its own compaction against this figure and
+  // historically compacted far too late when we advertised the raw 262144
+  // (the "58% at 150k" mystery — Proton's real window is ~131k). The
+  // webapp compacts at inputBudget = (window - reserve)/calibration, so
+  // advertising that number makes OpenCode trigger its compaction at the
+  // same point the webapp would, and the two compaction systems stop
+  // fighting each other. If OpenCode is configured with an explicit
+  // window, its own setting wins anyway.
+  const rawWindow = contextWindowFor(id, MODELS.CONTEXT_WINDOW);
+  const budget = getRequestBudget({ window: rawWindow });
   return {
     id,
     object: "model" as const,
     created: MODELS.CREATED_EPOCH,
     owned_by: "proton",
-    // Live per-model window when Proton reports one; the constant is only
-    // the calibrated fallback (mock mode, pre-login, endpoint down).
-    context_window: contextWindowFor(id, MODELS.CONTEXT_WINDOW),
+    // inputBudget ≈ (raw - 10% reserve) / 1.15 — the point the webapp
+    // would compact at, minus a small margin for interop (OpenCode keeps
+    // its own reserve on top).
+    context_window: Math.max(1_000, budget.inputBudget - 1_000),
     max_tokens: MODELS.MAX_OUTPUT_TOKENS,
   };
 }

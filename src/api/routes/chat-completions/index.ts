@@ -351,11 +351,36 @@ async function handleChatRequest(
       accumulatedText = stripJsonFences(accumulatedText);
     }
     if (emitter) {
+      // Quota exhausted: end as an OpenAI rate_limit_error instead of a
+      // clean finish — agents (OpenCode) would treat a normal stop as
+      // success and fire the next request immediately, burning retries
+      // against an exhausted bucket (webapp pauses the composer here).
+      if (finishState === "limit_reached") {
+        emitter.emitRateLimit(
+          "Lumo quota exhausted for this limit period (upstream unavailable_limit_reached). " +
+            "Wait for the limit window to reset before retrying.",
+        );
+        return;
+      }
       if (jsonMode) {
         emitter.emitContentDelta(accumulatedText);
       }
       emitter.emitDone(toolCalls, usage, finishState);
     } else {
+      // Quota exhausted: 429 with the OpenAI rate-limit error shape, so
+      // non-streaming agents back off instead of treating it as success.
+      if (finishState === "limit_reached") {
+        res.status(429).json({
+          error: {
+            message:
+              "Lumo quota exhausted for this limit period (upstream unavailable_limit_reached). " +
+              "Wait for the limit window to reset before retrying.",
+            type: "rate_limit_error",
+            code: "unavailable_limit_reached",
+          },
+        });
+        return;
+      }
       const response: OpenAIChatResponse = {
         id,
         object: "chat.completion",

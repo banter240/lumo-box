@@ -112,4 +112,32 @@ describe("compactTurns", () => {
     ];
     expect(compactTurns(turns)).toBe(turns);
   });
+
+  it("keeps a stub stubbed when the turn re-enters the recent window (cache stability)", () => {
+    vi.mocked(getCompactionConfig).mockReturnValueOnce({
+      enabled: true,
+      keepRecentTurns: 2,
+      minToolResultChars: 1000,
+    });
+    const first = [
+      longResult("bash", 5000),
+      textTurn("a"),
+      textTurn("b"),
+    ];
+    const once = compactTurns(first);
+    expect(once[0].content!.length).toBeLessThan(first[0].content!.length);
+
+    // Second request: history has GROWN, but keepRecentTurns=2 again puts
+    // the old turn inside the window arithmetic. Monotone rule: the stub
+    // from the first pass must survive byte-identically, or the resent
+    // prefix changes shape and busts the backend prompt cache.
+    const second = [...once, textTurn("c"), textTurn("d")];
+    vi.mocked(getCompactionConfig).mockReturnValueOnce({
+      enabled: true,
+      keepRecentTurns: 2,
+      minToolResultChars: 1000,
+    });
+    const twice = compactTurns(second);
+    expect(twice[0]).toBe(once[0]);
+  });
 });

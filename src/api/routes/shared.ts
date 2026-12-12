@@ -132,6 +132,9 @@ export async function runCompletionAndPersist(
     enableReasoning: boolean;
     onReasoning?: (content: string) => void;
     clientTools?: FunctionTool[];
+    /** Threads through for per-conversation budget calibration. Null and
+     * undefined both mean stateless (mapping keeps shared.ts strict). */
+    conversationId?: string | null;
   },
 ): Promise<ChatResult> {
   const result = await deps.queue.add(
@@ -146,6 +149,7 @@ export async function runCompletionAndPersist(
         coachAnnounceWithoutTool: ctx.hasCustomTools,
         useNativeTools: true,
         clientTools: options.clientTools,
+        conversationId: options.conversationId ?? conversationId ?? undefined,
       }),
     // Serialize per conversation; stateless requests (undefined) only
     // contend for the global concurrency budget.
