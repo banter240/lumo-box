@@ -129,6 +129,15 @@ export async function initializeConversationStore(
 ): Promise<InitializeStoreResult> {
   const { protonApi, uid, authProvider, conversationsConfig } = options;
 
+  // No sync, no store machinery: without enableSync the primary store is a
+  // write-only local archive — nothing reads it back (the webapp renders
+  // from Proton). Skip IDB, Redux and the sagas entirely.
+  if (!conversationsConfig.enableSync) {
+    logger.info("Sync disabled — using fallback store, store machinery not started");
+    activeStore = getFallbackStore();
+    return { isPrimary: false };
+  }
+
   // Check if fallback is explicitly requested
   if (conversationsConfig.useFallbackStore) {
     logger.info("Using fallback store (explicitly configured)");

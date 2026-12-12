@@ -65,10 +65,9 @@ conversations:
   # (no keyPassword yet) or if the primary store fails to initialize.
   useFallbackStore: false
 
-  # Sync conversations to Proton servers — the whole point of the
-  # bridge: sessions appear in the web app. Requires login with Lumo
-  # scope; without sync the box still works, just invisibly.
-  enableSync: true
+  # Sync conversations to Proton spaces (chats in the webapp). With sync
+  # off, no store machinery starts at all: no IDB, no Redux, no push sagas.
+  enableSync: false
   # Project name for conversations (created if doesn't exist)
   projectName: lumo-box
 
