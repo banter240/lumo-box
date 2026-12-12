@@ -448,18 +448,6 @@ const COPY: Record<string, FieldCopy> = {
       { label: "Example 2 — file on disk", value: "/data/vault-key" },
     ],
   },
-  "auth.login.binaryPath": {
-    label: "proton-auth binary",
-    hint: "Path to the proton-auth Go binary used by password login.",
-  },
-  "auth.login.appVersion": {
-    label: "Login app version header",
-    hint: "App-version header sent with password login (Drive fallback / CAPTCHA dodge).",
-  },
-  "auth.login.userAgent": {
-    label: "Login User-Agent",
-    hint: "User-Agent sent with password login.",
-  },
   "test.mock.enabled": {
     label: "Mock Proton responses",
     hint: "Skip Proton and return canned replies. Development only.",
@@ -1206,13 +1194,6 @@ const PREFIX_COPY: Array<[string, FieldCopy]> = [
     {
       hint: "Where the encrypted token vault and its key live. Docker uses the secret file.",
       more: "The vault holds refresh tokens. The key lives in the OS keychain on a desktop, or in keyFilePath on Docker. Losing the key makes the vault unreadable; you will need to log in again.",
-    },
-  ],
-  [
-    "auth.login.",
-    {
-      hint: "Go SRP binary and Drive-fallback headers if Lumo-scope hits CAPTCHA.",
-      more: "Used only for method login. App version / User-Agent mimic the Drive client so Proton is less likely to throw a CAPTCHA. Leave the shipped values unless Proton starts blocking them.",
     },
   ],
   [
