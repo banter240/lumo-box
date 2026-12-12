@@ -60,7 +60,7 @@ pub struct ToolDefinition {
 
 impl ToolDefinition {
     /// Hash of what the model and the gate are told about the tool, the policy aside.
-    pub(crate) fn fingerprint(&self) -> String {
+    pub fn fingerprint(&self) -> String {
         use sha2::{Digest, Sha256};
         fn sorted(value: &Value) -> Value {
             match value {

@@ -626,14 +626,15 @@ const COPY: Record<string, FieldCopy> = {
   },
   "connectors.filesystem.read": {
     label: "Read policy",
-    hint: "auto runs fs_read and fs_search without asking.",
-    choices: ["auto", "ask", "deny"],
+    hint: "auto_approve runs fs_read and fs_search without asking.",
+    more: "Desktop vocabulary (ToolPolicy in connector_state.rs): auto_approve / ask / disable.",
+    choices: ["auto_approve", "ask", "disable"],
   },
   "connectors.filesystem.write": {
     label: "Write policy",
-    hint: "auto runs fs_write and fs_edit without asking. Deny is enforced on the server.",
-    more: "Defaults to deny: writing files on the host should always be an explicit decision.",
-    choices: ["auto", "ask", "deny"],
+    hint: "auto_approve runs fs_write and fs_edit without asking.",
+    more: "Defaults to disable: writing files on the host should always be an explicit decision.",
+    choices: ["auto_approve", "ask", "disable"],
   },
   "connectors.bash.enabled": {
     label: "Bash connector",
@@ -642,9 +643,9 @@ const COPY: Record<string, FieldCopy> = {
   },
   "connectors.bash.policy": {
     label: "Bash policy",
-    hint: "auto runs bash__run without asking, ask shows an approval card.",
-    more: "Executes arbitrary shell commands — keep ask or deny unless you have a reason.",
-    choices: ["auto", "ask", "deny"],
+    hint: "auto_approve runs bash__run without asking, ask shows an approval card.",
+    more: "Executes arbitrary shell commands — keep ask or disable unless you have a reason.",
+    choices: ["auto_approve", "ask", "disable"],
   },
   "connectors.browser.enabled": {
     label: "Browser connector",
@@ -653,8 +654,9 @@ const COPY: Record<string, FieldCopy> = {
   },
   "connectors.browser.policy": {
     label: "Fetch policy",
-    hint: "auto fetches without asking, ask shows an approval card first.",
-    choices: ["auto", "ask", "deny"],
+    hint: "auto_approve fetches without asking, ask shows an approval card first.",
+    more: "Desktop vocabulary (ToolPolicy in connector_state.rs): auto_approve / ask / disable.",
+    choices: ["auto_approve", "ask", "disable"],
   },
   "connectors.approvals.timeoutSec": {
     label: "Approval timeout (seconds)",

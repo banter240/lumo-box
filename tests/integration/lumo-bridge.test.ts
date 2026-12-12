@@ -18,9 +18,9 @@ import { setupAuthMiddleware } from "../../src/api/middleware.js";
 import { listen, closeServer } from "../helpers/listen.js";
 
 const connectors = (): WebappConfig["connectors"] => ({
-  filesystem: { enabled: true, roots: ["/tmp"], read: "auto", write: "deny" },
+  filesystem: { enabled: true, roots: ["/tmp"], read: "auto_approve", write: "disable" },
   bash: { enabled: false, policy: "ask" },
-  browser: { enabled: true, policy: "auto" },
+  browser: { enabled: true, policy: "auto_approve" },
   approvals: { timeoutSec: 1 },
 });
 
@@ -300,7 +300,7 @@ describe("tauri command bridge", () => {
           filesystem: {
             enabled: true,
             roots: ["/tmp"],
-            read: "auto",
+            read: "auto_approve",
             write: "ask",
           },
         }),

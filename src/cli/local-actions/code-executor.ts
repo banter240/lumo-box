@@ -2,11 +2,16 @@
  * Code block executor for CLI
  *
  * Executes bash code blocks and streams output to callback.
+ *
+ * Execution goes through bash__run in the connector registry, so approval
+ * gate and policy apply here too. The executor config still maps language
+ * -> interpreter command.
  */
 
-import { spawn } from 'child_process';
 import type { CodeBlock, BlockHandler } from './types.js';
 import { getLocalActionsConfig } from '../../app/config.js';
+import type { ConnectorRegistry } from '../../connectors/registry.js';
+import { runCodeViaRegistry } from './registry-backend.js';
 
 export interface ExecutionResult {
   type: 'execution';
@@ -37,80 +42,37 @@ export function isExecutable(language: string | null): boolean {
 }
 
 /**
- * Execute a code block and stream output to callback
+ * Execute a code block through the connector registry (bash__run).
+ * Streaming is not available on the gated path (one envelope per call),
+ * so output arrives once; the CLI prints it as a batch.
  */
 export async function executeBlock(
+  registry: ConnectorRegistry,
   block: CodeBlock,
-  onOutput: (chunk: string) => void
 ): Promise<ExecutionResult> {
-  const { executors } = getLocalActionsConfig();
-  const executor = block.language ? executors[block.language] : undefined;
-
-  if (!executor) {
-    return {
-      type: 'execution',
-      success: false,
-      output: `Unsupported language: ${block.language}`, exitCode: null
-    };
-  }
-
-  const [cmd, ...args] = executor;
-
-  return new Promise((resolve) => {
-    const proc = spawn(cmd, [...args, block.content], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    let output = '';
-
-    proc.stdout.on('data', (data) => {
-      const text = data.toString();
-      output += text;
-      onOutput(text);
-    });
-
-    proc.stderr.on('data', (data) => {
-      const text = data.toString();
-      output += text;
-      onOutput(text); // Show errors too
-    });
-
-    proc.on('close', (code) => {
-      resolve({
-        type: 'execution',
-        success: code === 0,
-        output, exitCode: code
-      });
-    });
-
-    proc.on('error', (err) => {
-      resolve({
-        type: 'execution',
-        success: false,
-        output: err.message, exitCode: null
-      });
-    });
-  });
+  return runCodeViaRegistry(registry, block);
 }
 
-export const executeHandler: BlockHandler = {
-  matches: (block) => isExecutable(block.language),
-  summarize: (block) => summarizeExecutableBlock(block.language, block.content),
-  requiresConfirmation: true,
-  confirmOptions: (block) => ({
-    label: `Code block detected: ${block.language || 'code'}`,
-    prompt: 'Execute this code?',
-    verb: 'Executing',
-    errorLabel: 'Execution error',
-  }),
-  apply: (block) => executeBlock(block, (chunk) => process.stdout.write(chunk)),
-  formatApplyOutput: (result) => `[Exit code: ${(result as ExecutionResult).exitCode}]`,
-  formatResult: (block, result) => {
-    const r = result as ExecutionResult;
-    const lang = block.language || 'code';
-    const status = r.success
-      ? `${lang} executed successfully (exit code 0)`
-      : `${lang} failed (exit code ${r.exitCode})`;
-    return `${status}:\n\`\`\`\n${r.output}\`\`\``;
-  },
-};
+export function createExecuteHandler(registry: ConnectorRegistry): BlockHandler {
+  return {
+    matches: (block) => isExecutable(block.language),
+    summarize: (block) => summarizeExecutableBlock(block.language, block.content),
+    requiresConfirmation: true,
+    confirmOptions: (block) => ({
+      label: `Code block detected: ${block.language || 'code'}`,
+      prompt: 'Execute this code?',
+      verb: 'Executing',
+      errorLabel: 'Execution error',
+    }),
+    apply: (block) => executeBlock(registry, block),
+    formatApplyOutput: (result) => `[Exit code: ${(result as ExecutionResult).exitCode}]`,
+    formatResult: (block, result) => {
+      const r = result as ExecutionResult;
+      const lang = block.language || 'code';
+      const status = r.success
+        ? `${lang} executed successfully (exit code 0)`
+        : `${lang} failed (exit code ${r.exitCode})`;
+      return `${status}:\n\`\`\`\n${r.output}\`\`\``;
+    },
+  };
+}

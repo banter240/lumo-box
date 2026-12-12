@@ -69,7 +69,7 @@ fn tool_command(program: impl AsRef<OsStr>) -> Command {
 }
 
 /// Keep background tools out of a console window and manage their process trees together.
-fn background_command(command: Command) -> CommandWrap {
+pub fn background_command(command: Command) -> CommandWrap {
     let mut command = CommandWrap::from(command);
     #[cfg(unix)]
     command.wrap(ProcessGroup::leader());

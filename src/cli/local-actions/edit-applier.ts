@@ -5,6 +5,10 @@
  * Uses git-conflict-style delimiters that LLMs handle reliably.
  * One file per edit block; use multiple blocks for multiple files.
  *
+ * Edits run through filesystem__fs_edit, so roots, protected paths, and
+ * write policy apply. The engine enforces a single match per old_string
+ * (ambiguity check fails otherwise) and supports an optional replace_all.
+ *
  * Format:
  *   === FILE: path/to/file.txt
  *   <<<<<<< SEARCH
@@ -14,20 +18,15 @@
  *   >>>>>>> REPLACE
  */
 
-import { readFileSync, writeFileSync } from 'fs';
 import { DIVIDER, FILE_PREFIX, REPLACE_MARKER, SEARCH_MARKER, type BlockHandler, type CodeBlock } from './types.js';
+import type { ConnectorRegistry } from '../../connectors/registry.js';
+import { runEditViaRegistry } from './registry-backend.js';
 
 export interface EditResult {
   type: 'edit';
   success: boolean;
   output: string;
   files: string[];
-}
-
-interface EditOperation {
-  filename: string;
-  search: string;
-  replace: string;
 }
 
 export function isEditBlock(block: CodeBlock): boolean {
@@ -54,10 +53,16 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export interface EditOperation {
+  filename: string;
+  search: string;
+  replace: string;
+}
+
 /**
  * Parse an edit block into individual edit operations.
  */
-function parseEditBlock(content: string): EditOperation[] {
+export function parseEditBlock(content: string): EditOperation[] {
   const operations: EditOperation[] = [];
   const lines = content.split('\n');
 
@@ -107,95 +112,34 @@ function parseEditBlock(content: string): EditOperation[] {
 }
 
 /**
- * Apply an edit block to local files.
+ * Apply an edit block to local files via the connector registry.
  */
-export async function applyEditBlock(block: CodeBlock): Promise<EditResult> {
-  let operations: EditOperation[];
-  try {
-    operations = parseEditBlock(block.content);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      type: 'edit',
-      success: false,
-      output: `Failed to parse edit block: ${msg}`,
-      files: []
-    };
-  }
-
-  if (operations.length === 0) {
-    return {
-      type: 'edit',
-      success: false,
-      output: 'No edit operations found in block',
-      files: []
-    };
-  }
-
-  const uniqueFiles = [...new Set(operations.map(op => op.filename))];
-  if (uniqueFiles.length > 1) {
-    return {
-      type: 'edit',
-      success: false,
-      output: `Edit block contains multiple files (${uniqueFiles.join(',')}). Use one edit block per file.`, files: uniqueFiles };
-  }
-
-  const results: string[] = [];
-  const files: string[] = uniqueFiles;
-  let allSuccess = true;
-
-  for (const op of operations) {
-
-    try {
-      const source = readFileSync(op.filename, 'utf8');
-
-      const occurrences = source.split(op.search).length - 1;
-      if (occurrences === 0) {
-        allSuccess = false;
-        results.push(`${ op.filename }: search text not found`);
-        continue;
-      }
-      if (occurrences > 1) {
-        allSuccess = false;
-        results.push(`${ op.filename }: search text found ${ occurrences } times(ambiguous)`);
-        continue;
-      }
-
-      const patched = source.replace(op.search, op.replace);
-      writeFileSync(op.filename, patched, 'utf8');
-      results.push(`${ op.filename }: edited successfully`);
-    } catch (err) {
-      allSuccess = false;
-      const msg = err instanceof Error ? err.message : String(err);
-      results.push(`${ op.filename }: ${ msg } `);
-    }
-  }
-
-  return {
-    type: 'edit',
-    success: allSuccess,
-    output: results.join('\n'),
-    files,
-  };
+export async function applyEditBlock(
+  registry: ConnectorRegistry,
+  block: CodeBlock,
+): Promise<EditResult> {
+  return runEditViaRegistry(registry, block, parseEditBlock);
 }
 
-export const editHandler: BlockHandler = {
-  matches: (block) => block.language === 'edit',
-  summarize: (block) => summarizeEditBlock(block.content),
-  requiresConfirmation: true,
-  confirmOptions: () => ({
-    label: 'Edit block detected',
-    prompt: 'Apply this edit?',
-    verb: 'Applying',
-    errorLabel: 'Patch error',
-  }),
-  apply: (block) => applyEditBlock(block),
-  formatApplyOutput: (result) => result.output,
-  formatResult: (_block, result) => {
-    const r = result as EditResult;
-    const status = r.success
-      ? `Edit applied successfully to: ${r.files.join(', ')}`
-      : 'Edit failed';
-    return `${status}:\n${r.output}`;
-  },
-};
+export function createEditHandler(registry: ConnectorRegistry): BlockHandler {
+  return {
+    matches: (block) => block.language === 'edit',
+    summarize: (block) => summarizeEditBlock(block.content),
+    requiresConfirmation: true,
+    confirmOptions: () => ({
+      label: 'Edit block detected',
+      prompt: 'Apply this edit?',
+      verb: 'Applying',
+      errorLabel: 'Patch error',
+    }),
+    apply: (block) => applyEditBlock(registry, block),
+    formatApplyOutput: (result) => result.output,
+    formatResult: (_block, result) => {
+      const r = result as EditResult;
+      const status = r.success
+        ? `Edit applied successfully to: ${r.files.join(', ')}`
+        : 'Edit failed';
+      return `${status}:\n${r.output}`;
+    },
+  };
+}

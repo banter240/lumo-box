@@ -82,7 +82,7 @@ class Bridge {
   }
 
   private build(): ConnectorRegistry {
-    return new ConnectorRegistry(
+    const registry = new ConnectorRegistry(
       this.readConfig(),
       (request) =>
         this.broadcast(EVT_APPROVAL_REQUEST, approvalRequestPayload(request)),
@@ -96,6 +96,18 @@ class Bridge {
           conversation_id: request.conversationId ?? null,
         }),
     );
+    // Saved MCP servers become live connectors. Registration is fire-and-
+    // forget: a server that fails to connect still registers with its cached
+    // tools and an error manifest (desktop behavior).
+    for (const server of readMcpServersFile()) {
+      void registry.registerMcp(server).catch((error: unknown) => {
+        logger.warn(
+          { serverId: (server as { id?: string }).id, error },
+          "bridge: mcp connector registration failed",
+        );
+      });
+    }
+    return registry;
   }
 
   addClient(client: SseClient): void {
@@ -445,7 +457,11 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       const requestId = String(args.requestId ?? "");
       const ok = bridge
         .sync()
-        .respondApproval(requestId, args.approved === true);
+        .respondApproval(
+          requestId,
+          args.approved === true,
+          args.always === true,
+        );
       if (!ok) logger.debug({ requestId }, "bridge approval for unknown id");
       return {};
     },
@@ -456,8 +472,31 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       );
       return {};
     },
-    set_tool_policy: () => {
-      logger.info("bridge: tool policies live in config.yaml");
+    set_tool_policy: (args) => {
+      // Desktop parity: per-tool policy choices persist in
+      // connector_state.json (fingerprint-pinned for MCP auto-approvals).
+      // Config.yaml stays the per-connector baseline; this is the per-tool
+      // layer on top, exactly like the desktop settings page writes it.
+      const connectorId = String(args.connectorId ?? "");
+      const toolName = String(args.toolName ?? "");
+      const policy = String(args.policy ?? "");
+      if (!connectorId || !toolName) {
+        throw new Error("set_tool_policy requires connectorId and toolName");
+      }
+      void bridge
+        .sync()
+        .chooseToolPolicy(
+          connectorId,
+          toolName,
+          policy as "auto_approve" | "ask" | "disable",
+        )
+        .catch((error: unknown) =>
+          logger.warn(
+            { connectorId, toolName, policy, error },
+            "bridge: tool policy choice could not be persisted",
+          ),
+        );
+      logger.info({ connectorId, toolName, policy }, "bridge: tool policy set");
       return {};
     },
     connect_connector: () => {
@@ -484,7 +523,7 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
         search_shortcut_enabled: false,
         launch_at_startup: false,
         filesystem_allowed_roots: c.filesystem.roots,
-        filesystem_write_enabled: c.filesystem.write !== "deny",
+        filesystem_write_enabled: c.filesystem.write !== "disable",
         bash_enabled: c.bash.enabled,
         settings_hotkey_enabled: false,
       };
@@ -519,11 +558,13 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       );
       updateConfigYaml((doc) => {
         doc.setIn(["connectors", "filesystem", "roots"], roots);
+        // Top-level connectors section (the legacy webapp.connectors path
+        // is lifted on load and no longer written by the bridge).
         doc.setIn(
-          ["webapp", "connectors", "filesystem", "write"],
+          ["connectors", "filesystem", "write"],
           s.filesystem_write_enabled === true && roots.length > 0
-            ? "auto"
-            : "deny",
+            ? "auto_approve"
+            : "disable",
         );
         doc.setIn(
           ["webapp", "connectors", "filesystem", "enabled"],
@@ -606,12 +647,27 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       const servers = readMcpServersFile().filter((s) => s.id !== id);
       servers.push(server);
       writeMcpServersFile(servers);
+      // Live-register on the current registry (desktop registry.replace).
+      // Fire-and-forget: the connector registers even when the server is
+      // unreachable (manifest shows the error state, cached tools intact).
+      void bridge
+        .sync()
+        .registerMcp(server)
+        .then(() => bridge.broadcast("connectors:changed", {}))
+        .catch((error: unknown) =>
+          logger.warn(
+            { serverId: id, error },
+            "bridge: mcp connector registration failed",
+          ),
+        );
       logger.info({ serverId: id }, "bridge: mcp server saved");
       return {};
     },
     remove_mcp_server: (args) => {
       const id = String(args.serverId ?? "");
       writeMcpServersFile(readMcpServersFile().filter((s) => s.id !== id));
+      bridge.sync().retireMcp(id);
+      bridge.broadcast("connectors:changed", {});
       logger.info({ serverId: id }, "bridge: mcp server removed");
       return {};
     },

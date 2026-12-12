@@ -38,10 +38,9 @@ services:
         mode: 0400
     environment:
       - NODE_ENV=production
-      # Marks the deployment for the bash armament gate (audit F1 residual):
-      # bash stays disarmed unless BOX_ALLOW_BASH=1 is also set below.
-      - BOX_CONTAINER=1
-      # - BOX_ALLOW_BASH=1  # uncomment to arm shell tools in this container
+      # connectors.bash.enabled in config.yaml decides (see there).
+      # BOX_DISARM_BASH=1 force-disables the bash connector regardless.
+      # - BOX_DISARM_BASH=1  # uncomment to force-disable shell tools
       # Keep config.yaml + sessions on the mounted /app (same as before).
       - BOX_HOME=/app
       # So Updates knows which GHCR tag this container is pinned to.

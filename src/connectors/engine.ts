@@ -18,8 +18,20 @@ import type { ConnectorManifest } from "./types";
 export interface EngineBackendOptions {
   filesystem: { enabled: boolean; roots: readonly string[]; write: boolean };
   bash: { enabled: boolean };
+  /**
+   * Why bash is not armed when `bash.enabled` is false: shown on the
+   * connector card instead of a generic "Enable shell access" that sends
+   * container operators hunting for a settings toggle that is already on.
+   * Plain strings (no rich types) to avoid engine->registry cycles.
+   */
+  bashBlockedDetail?: string;
   /** Absolute paths the desktop's app_directories equivalent protects. */
   protected: readonly string[];
+  /**
+   * Data dir for the addon: MCP tool caches (mcp_tools/) and connector
+   * secrets (upstream: account-scoped dirs + OS keychain behind Tauri).
+   */
+  dataDir?: string;
   addonDir?: string;
 }
 
@@ -37,6 +49,51 @@ export interface EngineRegistry {
     toolName: string,
     input: unknown,
   ): Promise<string>;
+  /** Register or replace an MCP server (desktop registry.replace).
+   * `server` is a desktop McpServerConfig record; resolves to the
+   * connector id (`mcp-<id>`). Optional: absent on older addons/fixtures. */
+  addMcpServer?(server: unknown): Promise<string>;
+  /** Retire an MCP server and drop its cached tool list. */
+  removeMcpServer?(serverId: string): void;
+  /** Persist an "Always allow" with fingerprint pin (lapses when the MCP
+   * server changes the tool). Desktop registry.always_allow. */
+  alwaysAllow?(connectorId: string, toolName: string): Promise<void>;
+  /** Whether a persisted always-allow still stands for this tool. */
+  isAlwaysAllowed?(connectorId: string, toolName: string): boolean;
+  /** Store an explicit tool-policy choice, desktop vocabulary
+   * (auto_approve|ask|disable). Withdraws a stored always-allow unless
+   * the choice itself is auto_approve. */
+  chooseToolPolicy?(
+    connectorId: string,
+    toolName: string,
+    policy: "auto_approve" | "ask" | "disable",
+  ): Promise<void>;
+  /** Drop every stored policy/approval/always-allow for a connector. */
+  forgetToolChoices?(connectorId: string): Promise<void>;
+  /** Saved per-tool policy with lapse semantics: "unset" | "ask" |
+   * "auto_approve" | "disable" (desktop saved_tool_policy; "unset" means
+   * fall back to the connector's declared policy). */
+  savedToolPolicy?(connectorId: string, toolName: string): string;
+  /** Exposure gate decision for a call: "allow" |
+   * "ask:<kind>:<sources csv>" | "refuse:<reason>" (upstream
+   * exposure::Tracker::gate; the always-allowed lift is applied inside). */
+  exposureGate?(
+    connectorId: string,
+    toolName: string,
+    input: unknown,
+    run: string | null,
+    conversation: string | null,
+    offeredUnvetted: boolean,
+  ): string;
+  /** Record a call's exposure afterwards (failed calls included).
+   * Returns the merged source flags for diagnostics. */
+  exposureRecord?(
+    connectorId: string,
+    toolName: string,
+    run: string | null,
+    conversation: string | null,
+    result: unknown | null,
+  ): string;
 }
 
 export interface EngineBackend {
@@ -58,7 +115,11 @@ const TOOL_NAMES: Record<"filesystem" | "bash", ReadonlySet<string>> = {
 };
 
 function loadAddon(addonDir?: string): {
-  ctor: new (settings: unknown, protectedPaths: string[]) => EngineRegistry;
+  ctor: new (
+    settings: unknown,
+    protectedPaths: string[],
+    dataDir: string,
+  ) => EngineRegistry;
 } {
   const dir = addonDir ?? join(process.cwd(), "build", "Release");
   const bindingPath = join(dir, "lumo-tools-core-napi.node");
@@ -87,6 +148,7 @@ function loadAddon(addonDir?: string): {
     ctor: ctor as new (
       settings: unknown,
       protectedPaths: string[],
+      dataDir: string,
     ) => EngineRegistry,
   };
 }
@@ -116,10 +178,16 @@ function blockedManifest(
  * addon-backed registry — used by the tests to pin the napi envelope and
  * the registry semantics without a rust toolchain.
  */
+export interface EngineBackendsResult {
+  backends: EngineBackend[];
+  /** The live addon handle (undefined on degraded boot). */
+  engine: EngineRegistry | undefined;
+}
+
 export function createEngineBackends(
   options: EngineBackendOptions,
   registryInjection?: EngineRegistry,
-): EngineBackend[] {
+): EngineBackendsResult {
   const registry =
     registryInjection ??
     (() => {
@@ -142,7 +210,11 @@ export function createEngineBackends(
         filesystem_write_enabled: options.filesystem.write,
         bash_enabled: options.bash.enabled,
       };
-      return new ctorResult.ctor(settings, [...options.protected]);
+      return new ctorResult.ctor(
+        settings,
+        [...options.protected],
+        options.dataDir ?? process.cwd(),
+      );
     })();
   const byId = new Map(
     ((registry?.manifests() as ConnectorManifest[] | undefined) ?? []).map(
@@ -150,7 +222,7 @@ export function createEngineBackends(
     ),
   );
 
-  return (["filesystem", "bash"] as const).map((id) => {
+  const backends = (["filesystem", "bash"] as const).map((id) => {
     const manifest =
       byId.get(id) ??
       blockedManifest(
@@ -160,7 +232,10 @@ export function createEngineBackends(
         // the engine itself is missing).
         registry
           ? id === "bash"
-            ? "Enable shell access"
+            ? // Point at the actual remedy. The registry knows why bash is
+              // disarmed (settings toggle vs container opt-in gate) — see
+              // bashBlockedDetail in EngineBackendOptions.
+              options.bashBlockedDetail ?? "Enable shell access"
             : "Add a folder to grant access"
           : "Native addon missing — run npm run build:addon",
       );
@@ -216,4 +291,60 @@ export function createEngineBackends(
       },
     };
   });
+  return { backends, engine: registry };
+}
+
+/**
+ * Wrap a dynamically registered MCP connector (`mcp-<id>`, added through
+ * addMcpServer) as a registry backend. The manifest is read live from the
+ * addon on every query, so reconnection-refreshed tool lists and readiness
+ * changes propagate (desktop: registry queries the connector each time).
+ */
+export function createMcpBackend(
+  engine: EngineRegistry,
+  id: string,
+): EngineBackend {
+  const liveManifest = (): ConnectorManifest | undefined =>
+    (engine.manifests() as ConnectorManifest[]).find((m) => m.id === id);
+  return {
+    id,
+    manifest: () =>
+      liveManifest() ?? {
+        id,
+        display_name: id,
+        version: "1.0.0",
+        readiness: { state: "error", detail: "not registered" },
+        status: { state: "error", detail: "not registered" },
+        enabled: true,
+        tools: [],
+      },
+    hasTool: (toolName) =>
+      liveManifest()?.tools.some((tool) => tool.name === toolName) ?? false,
+    run: async (toolName, input) => {
+      const raw = await engine.invoke(id, toolName, input);
+      if (typeof raw !== "string") {
+        throw new ConnectorError(
+          `engine: non-string invoke envelope (${typeof raw})`,
+          "execution",
+        );
+      }
+      let outcome: NapiInvokeOutcome;
+      try {
+        outcome = JSON.parse(raw);
+      } catch {
+        throw new ConnectorError(
+          `engine: unparseable invoke envelope: ${String(raw).slice(0, 200)}`,
+          "execution",
+        );
+      }
+      if (outcome.ok) {
+        return outcome.value ?? undefined;
+      }
+      const err = outcome.error ?? {
+        code: "execution",
+        message: "engine: ok=false without error payload",
+      };
+      throw new ConnectorError(err.message, err.code as never);
+    },
+  };
 }

@@ -1,45 +1,60 @@
-  /**
+/**
  * Block handler registry for CLI
  *
  * Each block type (edit, read, create, execute) implements BlockHandler.
  * The registry collects them so client.ts and code-block-detector.ts
  * can dispatch generically. Order matters: first match wins.
  * Add new block types here (no changes needed in client.ts).
+ *
+ * Handlers execute through the shared connector registry (bash__run,
+ * filesystem__fs_read / __fs_write / __fs_edit). They are built per
+ * CLI-session via createBlockHandlers so the live registry (approval
+ * wiring included) is injected; there is no module-global registry,
+ * avoiding import cycles with client.ts.
  */
 
-import { print } from '../../app/terminal.js';
 import * as readline from 'readline';
 import { BlockHandler, HandledBlock, type CodeBlock } from './types.js';
 import { confirmAndApply } from './confirm.js';
+import { print } from '../../app/terminal.js';
+import type { ConnectorRegistry } from '../../connectors/registry.js';
 
-import { executeHandler } from './code-executor.js';
-import { editHandler } from './edit-applier.js';
-import { createHandler } from './file-creator.js';
-import { readHandler } from './file-reader.js';
+import { createExecuteHandler } from './code-executor.js';
+import { createEditHandler } from './edit-applier.js';
+import { createCreateHandler } from './file-creator.js';
+import { createReadHandler } from './file-reader.js';
 
-export const blockHandlers: BlockHandler[] = [
-  readHandler,
-  editHandler,
-  createHandler,
-  executeHandler, // last, matches dynamically via config
-]
+/** Build the ordered handler chain bound to the live connector registry. */
+export function createBlockHandlers(registry: ConnectorRegistry): BlockHandler[] {
+  return [
+    createReadHandler(registry),
+    createEditHandler(registry),
+    createCreateHandler(registry),
+    createExecuteHandler(registry), // last, matches dynamically via config
+  ];
+}
 
-;/**
+/**
  * Execute code blocks with user confirmation.
  * Returns results for blocks that were executed (not skipped).
  */
-export async function executeBlocks(rl: readline.Interface, blocks: CodeBlock[]): Promise<HandledBlock[]> {
+export async function executeBlocks(
+  rl: readline.Interface,
+  blocks: CodeBlock[],
+  handlers?: readonly BlockHandler[],
+): Promise<HandledBlock[]> {
+  const chain = handlers ?? [];
   const results: HandledBlock[] = [];
 
   // Count actionable blocks for skip-all message (silent blocks don't count)
   const actionableCount = blocks.filter(b => {
-    const h = blockHandlers.find(h => h.matches(b));
+    const h = chain.find(h => h.matches(b));
     return h?.requiresConfirmation;
   }).length;
   let processed = 0;
 
   for (const block of blocks) {
-    const handler = blockHandlers.find(h => h.matches(block));
+    const handler = chain.find(h => h.matches(block));
     if (!handler) continue;
 
     if (!handler.requiresConfirmation) {
@@ -60,25 +75,22 @@ export async function executeBlocks(rl: readline.Interface, blocks: CodeBlock[])
       formatOutput: handler.formatApplyOutput,
     });
 
-    if (outcome === 'skip_all') {
-      const remaining = actionableCount - processed;
-      print(`[Skipped this and ${remaining} remaining block${remaining === 1 ? '' : 's'}]\n`);
-      break;
-    }
-    if (outcome !== 'skipped') {
-      results.push({ block, result: outcome });
-    }
+    if (outcome === 'skipped') results.push({ block, result: { type: 'skipped', success: false, output: 'Skipped by user' } });
+    if (outcome === 'skip_all') break;
   }
 
   return results;
 }
+
 /**
- * Format execution results as a message to send back to Lumo.
+ * Format block results as a single message to send back to Lumo.
  */
-export function formatResultsMessage(results: HandledBlock[]): string {
+export function formatResultsMessage(
+  results: HandledBlock[],
+  handlers?: readonly BlockHandler[],
+): string {
   return results.map(({ block, result }) => {
-    const handler = blockHandlers.find(h => h.matches(block));
+    const handler = handlers?.find(h => h.matches(block));
     return handler ? handler.formatResult(block, result) : result.output;
   }).join('\n\n');
 }
-

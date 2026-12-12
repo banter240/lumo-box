@@ -12,6 +12,7 @@ pub mod connectors;
 pub mod error;
 pub mod exposure;
 pub mod hidden_text;
+pub mod oauth;
 pub mod path_guard;
 pub mod registry;
 pub mod result_store;

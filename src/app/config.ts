@@ -65,6 +65,27 @@ const liftConnectorsSection = (merged: Record<string, unknown>): void => {
   }
 };
 
+/** Migrate legacy tool-policy spellings ("auto"→"auto_approve",
+ * "deny"→"disable") in the merged connectors section to the desktop
+ * vocabulary (ToolPolicy in connector_state.rs). Idempotent. */
+const migrateConnectorsPolicies = (merged: Record<string, unknown>): void => {
+  const connectors = merged.connectors as Record<string, unknown> | undefined;
+  if (!connectors) return;
+  for (const key of ["filesystem", "bash", "browser"] as const) {
+    const section = connectors[key] as Record<string, unknown> | undefined;
+    if (!section) continue;
+    for (const field of ["read", "write", "policy"] as const) {
+      const value = section[field];
+      if (typeof value === "string") {
+        const migrated = migrateLegacyPolicy(value);
+        if (migrated !== value) {
+          section[field] = migrated;
+        }
+      }
+    }
+  }
+};
+
 // ============================================
 // Schemas (validation only, no defaults)
 // ============================================
@@ -256,8 +277,23 @@ const commandsConfigSchema = z.object({
 });
 
 // Lumo web app passthrough (experimental). See src/api/routes/webapp.ts.
-export const toolPolicySchema = z.enum(["auto", "ask", "deny"]);
+/**
+ * Tool policy vocabulary, matching the desktop's ToolPolicy
+ * (src-tauri/tools/connector_state.rs, serde snake_case).
+ */
+export const toolPolicySchema = z.enum(["auto_approve", "ask", "disable"]);
 export type ToolPolicy = z.infer<typeof toolPolicySchema>;
+
+/** Legacy spellings ("auto", "deny") are migrated during config load so
+ * older config.yaml files keep validating. */
+const LEGACY_POLICY_MAP = { auto: "auto_approve", deny: "disable" } as const;
+export function migrateLegacyPolicy(value: unknown): unknown {
+  if (typeof value === "string" && value in LEGACY_POLICY_MAP) {
+    const mapped = LEGACY_POLICY_MAP[value as keyof typeof LEGACY_POLICY_MAP];
+    return mapped;
+  }
+  return value;
+}
 
 const webappConfigSchema = z.object({
   enabled: z.boolean(),
@@ -555,6 +591,7 @@ function loadMergedConfig(mode: ConfigMode): MergedConfig {
 
     liftServerSections(merged as Record<string, unknown>);
     liftConnectorsSection(merged as Record<string, unknown>);
+    migrateConnectorsPolicies(merged as Record<string, unknown>);
 
     // Stage 2: apply user mode overrides for shared keys only
     for (const key of SHARED_KEYS) {
@@ -614,6 +651,7 @@ export function parseServerUserConfig(
   const mergedRecord = merged as Record<string, unknown>;
   liftServerSections(mergedRecord);
   liftConnectorsSection(mergedRecord);
+  migrateConnectorsPolicies(mergedRecord);
   for (const key of SHARED_KEYS) {
     if (userModeConfig?.[key]) {
       merged[key] = mergeConfigLayers(merged[key], userModeConfig[key]);

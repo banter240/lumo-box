@@ -25,9 +25,9 @@ import {
 import type { WebappConfig } from "../../src/app/config.js";
 
 const connectors = (): WebappConfig["connectors"] => ({
-  filesystem: { enabled: false, roots: [], read: "auto", write: "deny" },
+  filesystem: { enabled: false, roots: [], read: "auto_approve", write: "disable" },
   bash: { enabled: false, policy: "ask" },
-  browser: { enabled: false, policy: "auto" },
+  browser: { enabled: false, policy: "auto_approve" },
   approvals: { timeoutSec: 1 },
 });
 

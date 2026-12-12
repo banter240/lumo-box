@@ -1,6 +1,7 @@
 //! Data types a connector reports about itself and its authentication (upstream
-//! `src-tauri/src/tools/auth.rs` minus the keychain/secret-store plumbing, which stays behind
-//! the Tauri seam). Definitions are copied verbatim so the serialized shapes match upstream.
+//! `src-tauri/src/tools/auth.rs`). Definitions are copied verbatim so the serialized
+//! shapes match upstream. The SecretStore trait is the embedding seam: upstream wires it
+//! to the OS keychain behind Tauri, here the host supplies the implementation.
 
 use serde::{Deserialize, Serialize};
 
@@ -155,6 +156,49 @@ impl ConnectorStatus {
     }
 }
 
+/// Whether a connector's stored credentials could be found.
+///
+/// `Unreadable` is separate from `Absent` because a keychain read the user has denied must not be
+/// reported as a connector that was never set up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialState {
+    Present,
+    Absent,
+    Unreadable,
+}
+
+impl CredentialState {
+    pub fn of(loaded: Result<Option<String>, String>) -> Self {
+        match loaded {
+            Ok(Some(secret)) if !secret.is_empty() => CredentialState::Present,
+            Ok(_) => CredentialState::Absent,
+            Err(_) => CredentialState::Unreadable,
+        }
+    }
+
+    /// Combines the states of several secrets a connector needs together.
+    ///
+    /// Not knowing outranks knowing something is missing, so one unreadable secret makes the whole
+    /// set unreadable.
+    pub fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (CredentialState::Unreadable, _) | (_, CredentialState::Unreadable) => {
+                CredentialState::Unreadable
+            }
+            (CredentialState::Absent, _) | (_, CredentialState::Absent) => CredentialState::Absent,
+            _ => CredentialState::Present,
+        }
+    }
+
+    pub fn blocked_reason(self) -> Option<&'static str> {
+        match self {
+            CredentialState::Present => None,
+            CredentialState::Absent => Some("Not connected"),
+            CredentialState::Unreadable => Some("Secure storage is unavailable"),
+        }
+    }
+}
+
 /// Whether an operation may prompt the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interactive {
@@ -169,4 +213,91 @@ pub enum Interactive {
 pub enum Stored {
     Nothing,
     Something,
+}
+
+/// Where connector credentials live. Provided by the embedding server
+/// (upstream: the OS keychain behind Tauri; here whatever the host wires up).
+#[async_trait::async_trait]
+pub trait SecretStore: Send + Sync {
+    async fn store(&self, name: &str, secret: &str) -> Result<(), String>;
+    async fn load(&self, name: &str) -> Result<Option<String>, String>;
+    async fn delete(&self, name: &str) -> Result<(), String>;
+}
+
+pub type Secrets = std::sync::Arc<dyn SecretStore>;
+
+#[cfg(test)]
+#[derive(Default)]
+pub struct InMemorySecrets {
+    entries: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+#[cfg(test)]
+impl InMemorySecrets {
+    pub fn with(entries: &[(&str, &str)]) -> Secrets {
+        let entries = entries
+            .iter()
+            .map(|(name, secret)| ((*name).to_string(), (*secret).to_string()))
+            .collect();
+        std::sync::Arc::new(InMemorySecrets {
+            entries: std::sync::Mutex::new(entries),
+        })
+    }
+
+    pub fn empty() -> Secrets {
+        std::sync::Arc::new(InMemorySecrets::default())
+    }
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl SecretStore for InMemorySecrets {
+    async fn store(&self, name: &str, secret: &str) -> Result<(), String> {
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), secret.to_string());
+        Ok(())
+    }
+
+    async fn load(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned())
+    }
+
+    async fn delete(&self, name: &str) -> Result<(), String> {
+        self.entries.lock().unwrap().remove(name);
+        Ok(())
+    }
+}
+
+/// A store whose reads are refused, as a denied keychain prompt would be.
+#[cfg(test)]
+pub struct DeniedSecrets;
+
+#[cfg(test)]
+impl DeniedSecrets {
+    pub fn shared() -> Secrets {
+        std::sync::Arc::new(DeniedSecrets)
+    }
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl SecretStore for DeniedSecrets {
+    async fn store(&self, _name: &str, _secret: &str) -> Result<(), String> {
+        Err("secure storage is unavailable".into())
+    }
+
+    async fn load(&self, _name: &str) -> Result<Option<String>, String> {
+        Err("secure storage is unavailable".into())
+    }
+
+    async fn delete(&self, _name: &str) -> Result<(), String> {
+        Err("secure storage is unavailable".into())
+    }
 }

@@ -90,7 +90,7 @@ export class BrowserConnector {
     };
   }
 
-  policyFor(): "auto" | "ask" | "deny" {
+  policyFor(): ToolPolicy {
     return this.policy;
   }
 

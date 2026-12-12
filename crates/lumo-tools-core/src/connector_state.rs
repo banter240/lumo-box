@@ -41,7 +41,7 @@ pub struct ConnectorState {
 
 /// A saved tool policy, validated against the tool's current fingerprint.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Choice {
+pub enum Choice {
     /// No saved policy, or an auto-approval whose pinned fingerprint no longer matches.
     Unset,
     Stands(ToolPolicy),
@@ -54,7 +54,7 @@ impl ConnectorState {
     /// Stores every choice explicitly, AutoApprove included: an absent entry means the tool's
     /// declared default, which may be Ask. `fingerprint` pins an auto-approval and is `None` for
     /// tools whose definition cannot change. Withdraws always-allow.
-    pub(super) fn choose_policy(
+    pub fn choose_policy(
         &mut self,
         connector_id: &str,
         tool_name: &str,
@@ -78,7 +78,7 @@ impl ConnectorState {
         }
     }
 
-    pub(super) fn always_allow(
+    pub fn always_allow(
         &mut self,
         connector_id: &str,
         tool_name: &str,
@@ -96,7 +96,7 @@ impl ConnectorState {
             .insert(tool_name.to_string(), fingerprint.unwrap_or_default());
     }
 
-    pub(super) fn is_always_allowed(
+    pub fn is_always_allowed(
         &self,
         connector_id: &str,
         tool_name: &str,
@@ -112,7 +112,7 @@ impl ConnectorState {
         fingerprint().is_none_or(|current| current == *pinned)
     }
 
-    pub(super) fn tool_choice(
+    pub fn tool_choice(
         &self,
         connector_id: &str,
         tool_name: &str,
@@ -143,7 +143,7 @@ impl ConnectorState {
         }
     }
 
-    pub(super) fn pin_approval(
+    pub fn pin_approval(
         &mut self,
         connector_id: &str,
         tool_name: &str,
@@ -155,7 +155,7 @@ impl ConnectorState {
             .insert(tool_name.to_string(), fingerprint);
     }
 
-    pub(super) fn forget_tool_choices(&mut self, connector_id: &str) {
+    pub fn forget_tool_choices(&mut self, connector_id: &str) {
         self.tool_policies.remove(connector_id);
         self.approved_tools.remove(connector_id);
         self.always_allowed.remove(connector_id);
