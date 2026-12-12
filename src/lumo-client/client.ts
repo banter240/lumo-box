@@ -535,9 +535,9 @@ export class LumoClient {
       target: params.target,
     });
 
-    // Proton doesn't report prompt_tokens; estimate from request body so
-    // clients like OpenCode can make compaction decisions. Image payloads are
-    // excluded: base64 bytes are not text tokens and would trigger early compaction.
+    // Byte-based estimate, used ONLY as fallback when the usage chunk
+    // carries no prompt_tokens. Image payloads are excluded: base64 bytes
+    // are not text tokens and would trigger early compaction.
     const bytes = Math.max(
       0,
       Buffer.byteLength(JSON.stringify(body), "utf8") -
@@ -589,8 +589,29 @@ export class LumoClient {
         if (params.target === "message")
           noteResponseVolume(result.content.length);
 
+        // Proton reports the real prompt_tokens in the `usage` SSE chunk.
+        // Take it; fall back to the byte estimate only when it is absent,
+        // and log real vs estimated so the estimator can be verified
+        // against real traffic.
         if (result.usage) {
-          result.usage.prompt_tokens = estimatedPromptTokens;
+          const realPromptTokens = result.usage.prompt_tokens;
+          const hasReal =
+            typeof realPromptTokens === "number" && realPromptTokens > 0;
+          if (hasReal && estimatedPromptTokens > 0) {
+            logger.debug(
+              {
+                realPromptTokens,
+                estimatedPromptTokens,
+                ratio: Number(
+                  (realPromptTokens / estimatedPromptTokens).toFixed(3),
+                ),
+              },
+              "prompt token calibration sample",
+            );
+          }
+          if (!hasReal) {
+            result.usage.prompt_tokens = estimatedPromptTokens;
+          }
         }
 
         return result;

@@ -38,16 +38,16 @@ export const CDP = {
 export const TOKEN_ESTIMATE = {
   /** Naive ASCII-ish guess. */
   NAIVE_BYTES_PER_TOKEN: 4,
-  /** Calibrated auto vs naive, derived from Proton's real input count.
-   * Datapoint 2026-12-03: a request our estimate reported as 143.8k tokens
-   * was rejected by Proton with "at least 262145 input tokens" — factor
-   * 1.82. Cause: with U2L encryption on, turns travel as base64 ciphertext
-   * (4/3 byte inflation and ~2-3 bytes per base64 token), plus tool
-   * schemas/instructions the client-side self-count never sees.
-   * 0.435 x 1.82 = 0.79 (bytes/token 4/0.79 = 5.06). Clients budget
-   * against Proton's count, not the plaintext ideal. Rests on a single
-   * datapoint — recalibrate with a measurement series before trusting it
-   * across models. */
+  /** Fallback calibration for the byte-based estimate, used only when a
+   * usage chunk carries no prompt_tokens. Derived from Proton's real count
+   * on 2026-12-03: an estimated 143.8k-token request was rejected with
+   * "at least 262145 input tokens" — factor 1.82. Cause: with U2L on,
+   * turns travel as base64 ciphertext (4/3 byte inflation and ~2-3 bytes
+   * per base64 token), plus tool schemas/instructions the client-side
+   * self-count never sees. 0.435 x 1.82 = 0.79 (bytes/token 4/0.79 = 5.06).
+   * Single-datapoint derivation; the primary signal is now the real
+   * prompt_tokens Proton sends per request ("prompt token calibration
+   * sample" log lines). */
   AUTO_CALIBRATION: 0.79,
 } as const;
 
