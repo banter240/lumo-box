@@ -122,9 +122,6 @@ import type { LumoModelTier } from "./model-tier.js";
 /** OpenAI-style model id selecting the Lumo tier (defined in model-tier.ts). */
 export type { LumoModelTier };
 
-/** Terminal states of a completion (OpenAI finish_reason parity). */
-export type FinishState = "stop" | "length" | "content_filter";
-
 /**
  * Usage/limit info from the chat/completions `usage` SSE chunk.
  * Proton reports completion tokens + limit metadata + the real prompt
@@ -156,7 +153,7 @@ export interface LumoClientOptions {
   /** Instructions to inject into user turn before sending to Lumo. */
   instructions?: string;
   /** Where to inject instructions: 'first' or 'last' user turn. Default: 'first'. */
-  injectInstructionsInto?: "first" | "last" | "system";
+  injectInstructionsInto?: "first" | "last";
   /** Model tier (Lite/Max). Defaults to 'auto'. */
   modelTier?: LumoModelTier;
   /** Thinking mode: request reasoning (reasoning_effort:'high'). */
@@ -200,6 +197,4 @@ export interface ChatResult {
    * @internal
    */
   _nativeToolCallForBounce?: ParsedToolCall;
-  /** Why the reply ended, for OpenAI finish_reason parity. */
-  finishState?: FinishState;
 }

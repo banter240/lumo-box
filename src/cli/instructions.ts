@@ -8,21 +8,15 @@
 import {
   getCliInstructionsConfig,
   getLocalActionsConfig,
-  getTerseConfig,
 } from "../app/config.js";
 import { interpolateTemplate } from "../app/template.js";
 
 /**
  * Build effective instructions for CLI using template system.
- *
- * Terse mode (shared config): appended to the template result. The CLI
- * sends no client system prompt of its own, so appliesTo "no-system"
- * (the default) applies here unconditionally.
  */
 export function buildCliInstructions(): string | undefined {
   const instructionsConfig = getCliInstructionsConfig();
   const localActionsConfig = getLocalActionsConfig();
-  const terseConfig = getTerseConfig();
 
   // Build executor list (comma-separated language tags)
   const executorKeys = Object.keys(localActionsConfig.executors || {});
@@ -40,11 +34,6 @@ export function buildCliInstructions(): string | undefined {
     forLocalActions,
     executors,
   });
-
-  // Terse: a no-op when disabled or the prompt is blank.
-  if (terseConfig.enabled && terseConfig.prompt.trim()) {
-    return `${result}\n\n${terseConfig.prompt.trim()}`;
-  }
 
   return result;
 }

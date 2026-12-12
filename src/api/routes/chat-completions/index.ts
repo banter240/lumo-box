@@ -16,9 +16,8 @@ import {
   stripJsonFences,
 } from "../../response-format.js";
 import { getMetrics } from "../../../app/metrics.js";
-import { ChatCompletionEventEmitter, toOpenAiFinishReason } from "./events.js";
+import { ChatCompletionEventEmitter } from "./events.js";
 import type { Turn } from "../../../lumo-client/index.js";
-import type { FinishState } from "../../../lumo-client/types.js";
 import type { FunctionTool } from "../../../proton/chat-completions-body.js";
 import type { ConversationId } from "../../../conversations/types.js";
 import {
@@ -230,7 +229,7 @@ async function handleChatRequest(
   conversationId: ConversationId | undefined,
   streaming: boolean,
   instructions: string | undefined,
-  injectInstructionsInto: "first" | "last" | "system",
+  injectInstructionsInto: "first" | "last",
   effectiveTools?: OpenAIChatRequest["tools"],
   clientTools?: FunctionTool[],
 ): Promise<void> {
@@ -262,7 +261,6 @@ async function handleChatRequest(
   let reasoningContent: string | undefined;
   let toolCalls: typeof processor.toolCallsEmitted | undefined;
   let usage = toOpenAIChatUsage();
-  let finishState: FinishState | undefined;
 
   const processor = createStreamingToolProcessor(
     ctx.hasCustomTools,
@@ -338,7 +336,6 @@ async function handleChatRequest(
         }
       }
       usage = toOpenAIChatUsage(result.usage);
-      finishState = result.finishState;
     } catch (error) {
       respondToRouteError(res, error, { emitter });
       return;
@@ -354,7 +351,7 @@ async function handleChatRequest(
       if (jsonMode) {
         emitter.emitContentDelta(accumulatedText);
       }
-      emitter.emitDone(toolCalls, usage, finishState);
+      emitter.emitDone(toolCalls, usage);
     } else {
       const response: OpenAIChatResponse = {
         id,
@@ -372,7 +369,7 @@ async function handleChatRequest(
                 ? { reasoning_content: reasoningContent }
                 : {}),
             },
-            finish_reason: toOpenAiFinishReason(finishState, toolCalls),
+            finish_reason: toolCalls ? "tool_calls" : "stop",
           },
         ],
         ...(usage ? { usage } : {}),

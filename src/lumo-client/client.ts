@@ -31,7 +31,6 @@ import {
   type LumoUsage,
   type ChatResult,
   type ProtonApiError,
-  type FinishState,
 } from "./types.js";
 import {
   buildChatCompletionsBody,
@@ -61,7 +60,6 @@ import {
   getEnableWebSearch,
   getEnableImageTools,
   getImageToolsLoopCap,
-  getImagesDelivery,
   getServerConfig,
   getPacingConfig,
 } from "../app/config.js";
@@ -81,7 +79,6 @@ import {
   countImages,
   encryptTurnImages,
   generatedImageMarkdown,
-  generatedImageReference,
   hasPlaintextImages,
   imagePayloadChars,
   limitImages,
@@ -91,7 +88,7 @@ import {
 } from "../proton/image-encryption.js";
 import { compactTurns } from "./compaction.js";
 import { persistGeneratedImage } from "../app/generated-images.js";
-import { dropCollidingClientTools, hasHostWebTools } from "./native-tools.js";
+import { dropCollidingClientTools } from "./native-tools.js";
 import { detectRepeatedToolCall, buildStuckWarning } from "./repeat-guard.js";
 
 /** Native image tool arguments (describe/edit take an image_id) written as text. */
@@ -112,12 +109,7 @@ interface CompletionResult {
   reasoning: string;
   usage?: LumoUsage;
   native: NativeToolCallResult;
-  /** Why the reply ended, for OpenAI finish_reason parity. */
-  finishState: FinishState;
 }
-
-/** Terminal states of a completion (OpenAI finish_reason parity). */
-export type { FinishState } from "./types.js";
 
 /** Build the bounce instruction: config text + the misrouted tool call as JSON example.
  *  Includes the prefix in the example JSON so Lumo outputs it correctly. */
@@ -224,7 +216,6 @@ export class LumoClient {
     let suppressChunks = false;
     let abortEarly = false;
     let streamEnded = false;
-    let finishState: FinishState = "stop";
     // File paths of generated images, appended after the reply (footer).
     const pendingDiskNotes: string[] = [];
 
@@ -359,17 +350,11 @@ export class LumoClient {
           // Client sees markdown with the image; persisted text keeps only Lumo's marker.
           content += `\n\n${lumoImageMarker(msg.image_id, "assistant")}\n\n`;
           if (!suppressChunks) {
-            const useReference =
-              getImagesDelivery() === "reference" && !!onDisk;
-            opts.onChunk?.(
-              useReference
-                ? generatedImageReference(msg.image_id, `file://${onDisk}`)
-                : generatedImageMarkdown(msg.image_id, base64),
-            );
+            opts.onChunk?.(generatedImageMarkdown(msg.image_id, base64));
             // The file path is appended AFTER the model's reply: image markdown
             // arrives mid-stream during the tool phase, and a note wedged
             // between it and the reply read as part of the answer.
-            if (onDisk && !useReference) {
+            if (onDisk) {
               pendingDiskNotes.push(onDisk);
             }
           }
@@ -399,22 +384,8 @@ export class LumoClient {
           }
           break;
         case "harmful":
-          // Upstream streams a harmful event and ends normally (the UI shows
-          // its own notice); it does not raise. Ending gracefully surfaces
-          // finish_reason: content_filter to OpenAI clients instead of a
-          // mid-stream error, matching what they expect.
-          finishState = "content_filter";
-          abortEarly = true;
-          break;
+          throw new Error("API returned harmful");
         case "error":
-          // Upstream maps the context-length error code to a distinct client
-          // event, not a crash: end gracefully so OpenAI clients receive
-          // finish_reason: length with the partial content they already saw.
-          if (msg.code === "context_length_exceeded") {
-            finishState = "length";
-            abortEarly = true;
-            break;
-          }
           throw new Error(
             `API returned error${msg.message ? `: ${msg.message}` : ""}`,
           );
@@ -460,7 +431,6 @@ export class LumoClient {
         reasoning,
         usage,
         native: nativeToolProcessor.getResult(),
-        finishState,
       };
     } catch (error) {
       // Clean retry (nothing emitted) vs. mid-answer failure.
@@ -735,7 +705,7 @@ export class LumoClient {
       endpoint = LUMO_CHAT_ENDPOINT,
       requestTitle = false,
       instructions,
-      injectInstructionsInto = "first" as "first" | "last" | "system",
+      injectInstructionsInto = "first",
       modelTier = this.defaultOptions?.modelTier ?? "auto",
       enableReasoning = this.defaultOptions?.enableReasoning ?? false,
       onReasoning = this.defaultOptions?.onReasoning,
@@ -871,14 +841,7 @@ export class LumoClient {
     // was only advertised when the user's message contained trigger words,
     // so Lumo reported "web search toggle OFF" mid-research. The config
     // toggle (enableWebSearch) remains the single budget control.
-    //
-    // EXCEPTION: when the client brings its OWN web fetch/search tools
-    // (OpenCode webfetch/websearch), the native web pair is withheld —
-    // functional duplicates invite misrouted calls.
-    // weather/stock/cryptocurrency still ride along (no host equivalents).
-    const offerWebTools =
-      getEnableWebSearch() &&
-      !(nativeMode && hasHostWebTools(activeClientTools));
+    const offerWebTools = getEnableWebSearch();
     if (offerWebTools && !useNativeTools)
       logger.info("Offering web search tools on this agent request");
 
@@ -1053,7 +1016,6 @@ export class LumoClient {
       clientToolCalls: main.native.clientToolCalls.length
         ? main.native.clientToolCalls
         : undefined,
-      finishState: main.finishState,
     };
   }
 }
