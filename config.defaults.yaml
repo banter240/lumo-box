@@ -376,11 +376,10 @@ server:
     # Prefix for all metric names
     prefix: "lumo_"
 
-  # Native web_search (and weather, stock, cryptocurrency). On by default:
-  # desktop parity — the toggle is the single budget control and the model
-  # decides per request whether to search. Set false to keep Lumo off the
-  # open web (and avoid native/custom tool mix-ups).
-  enableWebSearch: true
+  # Native web_search (and weather, stock, cryptocurrency). Off: Lumo should
+  # not hit the open web unless you ask. On if you want the website extras
+  # (and accept more native/custom tool mix-ups).
+  enableWebSearch: false
 
   # Native image tools: generate_image, edit_image, describe_image (like the
   # Lumo website). Generated images are streamed back as markdown data URLs
@@ -466,11 +465,6 @@ server:
       # Chars a coached reply is held back before streaming resumes; 0 streams
       # everything live (bounce-worthy openings may reach the client first).
       holdWindowChars: 2000
-      # Identical tool-call rounds (same tool + arguments) at the tail of the
-      # history before the model gets a stuck-loop warning over the
-      # non-persisted instruction channel. Waits (sleep/poll/watch) never
-      # count. 0 disables the guard.
-      repeatWarnThreshold: 3
 
     # Tool routing: how native Proton tools and custom (client) tools coexist.
     routing:

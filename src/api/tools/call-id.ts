@@ -104,10 +104,7 @@ export function nativeToolCallContent(
  * Upstream: packages/lumo/src/lib/lumo-api-client/utils.ts createToolResultTurn.
  */
 export function nativeToolResultContent(output: string): string {
-  // Empty content must not drop or blank the turn: a call whose result the
-  // model cannot see gets repeated (observed as tool-call loops after
-  // "(no output)" results). Upstream always carries a real content string.
-  return output.trim() === "" ? " " : output;
+  return output;
 }
 
 /** Whether client tools ride the request as native function schemas

@@ -31,7 +31,6 @@ import {
   type LumoUsage,
   type ChatResult,
   type ProtonApiError,
-  type FinishState,
 } from "./types.js";
 import {
   buildChatCompletionsBody,
@@ -90,7 +89,6 @@ import {
 import { compactTurns } from "./compaction.js";
 import { persistGeneratedImage } from "../app/generated-images.js";
 import { dropCollidingClientTools } from "./native-tools.js";
-import { detectRepeatedToolCall, buildStuckWarning } from "./repeat-guard.js";
 
 /** Native image tool arguments (describe/edit take an image_id) written as text. */
 const IMAGE_ARGS_AS_TEXT_RE = /"image_id"\s*:\s*"/;
@@ -110,12 +108,7 @@ interface CompletionResult {
   reasoning: string;
   usage?: LumoUsage;
   native: NativeToolCallResult;
-  /** Why the reply ended, for OpenAI finish_reason parity. */
-  finishState: FinishState;
 }
-
-/** Terminal states of a completion (OpenAI finish_reason parity). */
-export type { FinishState } from "./types.js";
 
 /** Build the bounce instruction: config text + the misrouted tool call as JSON example.
  *  Includes the prefix in the example JSON so Lumo outputs it correctly. */
@@ -222,7 +215,6 @@ export class LumoClient {
     let suppressChunks = false;
     let abortEarly = false;
     let streamEnded = false;
-    let finishState: FinishState = "stop";
     // File paths of generated images, appended after the reply (footer).
     const pendingDiskNotes: string[] = [];
 
@@ -391,22 +383,8 @@ export class LumoClient {
           }
           break;
         case "harmful":
-          // Upstream streams a harmful event and ends normally (the UI shows
-          // its own notice); it does not raise. Ending gracefully surfaces
-          // finish_reason: content_filter to OpenAI clients instead of a
-          // mid-stream error, matching what they expect.
-          finishState = "content_filter";
-          abortEarly = true;
-          break;
+          throw new Error("API returned harmful");
         case "error":
-          // Upstream maps the context-length error code to a distinct client
-          // event, not a crash: end gracefully so OpenAI clients receive
-          // finish_reason: length with the partial content they already saw.
-          if (msg.code === "context_length_exceeded") {
-            finishState = "length";
-            abortEarly = true;
-            break;
-          }
           throw new Error(
             `API returned error${msg.message ? `: ${msg.message}` : ""}`,
           );
@@ -452,7 +430,6 @@ export class LumoClient {
         reasoning,
         usage,
         native: nativeToolProcessor.getResult(),
-        finishState,
       };
     } catch (error) {
       // Clean retry (nothing emitted) vs. mid-answer failure.
@@ -747,25 +724,6 @@ export class LumoClient {
     const activeClientTools = nativeMode ? clientTools : undefined;
     const coachAnnounce = coachAnnounceWithoutTool && !isBounce && !nativeMode;
 
-    // Repeat guard: agent tool loops close OUTSIDE the proxy, so a stuck
-    // model re-issues identical calls across requests. Detected here — the
-    // one funnel for every route — and warned via instructions (never
-    // persisted as history). Waits (poll/sleep/watch) are exempt by design.
-    const repeatThreshold =
-      serverConfig?.customTools.recovery.repeatWarnThreshold ?? 3;
-    const stuckCall =
-      repeatThreshold > 0 && !isBounce
-        ? detectRepeatedToolCall(turns, repeatThreshold)
-        : null;
-    let stuckInstruction: string | undefined;
-    if (stuckCall) {
-      logger.warn(
-        { tool: stuckCall.name, count: stuckCall.count },
-        "Detected stuck tool-call loop; warning the model",
-      );
-      stuckInstruction = buildStuckWarning(stuckCall);
-    }
-
     // Routing config. Desktop parity (lumo-api-client chat-completions.ts):
     // server-side native tools and client function tools ride ONE request —
     // `[...serverTools, ...clientTools]`, server tools first. The old "auto"
@@ -875,14 +833,10 @@ export class LumoClient {
     });
 
     // Inject instructions at the last moment (kept out of persisted turns).
-    // The stuck-loop warning rides the same non-persisted channel.
-    const effectiveInstructions = [instructions, stuckInstruction]
-      .filter(Boolean)
-      .join("\n\n");
-    const turnsWithInstructions = effectiveInstructions
+    const turnsWithInstructions = instructions
       ? injectInstructionsIntoTurns(
           compactTurns(turns),
-          effectiveInstructions,
+          instructions,
           injectInstructionsInto,
         )
       : compactTurns(turns);
@@ -1038,7 +992,6 @@ export class LumoClient {
       clientToolCalls: main.native.clientToolCalls.length
         ? main.native.clientToolCalls
         : undefined,
-      finishState: main.finishState,
     };
   }
 }

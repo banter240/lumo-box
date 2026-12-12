@@ -172,18 +172,16 @@ describe("config page", () => {
   });
 
   it("saves a toggle and keeps the existing API key", async () => {
-    // Setting a value EQUAL to the default is a no-op (no override written),
-    // so the test must toggle to the NON-default side to observe the save.
     const res = await fetch(`${baseUrl}/v1/config`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        changes: { "server.enableWebSearch": false, "server.apiKey": "" },
+        changes: { "server.enableWebSearch": true, "server.apiKey": "" },
       }),
     });
     expect(res.status).toBe(200);
     const yaml = readFileSync(join(tmpDir, "config.yaml"), "utf8");
-    expect(yaml).toContain("enableWebSearch: false");
+    expect(yaml).toContain("enableWebSearch: true");
     expect(yaml).toContain("super-secret-key");
   });
 
