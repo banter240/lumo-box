@@ -37,6 +37,10 @@ import {
 } from "./tools/tool-choice.js";
 import { normalizeClientTools } from "../proton/client-tools-normalize.js";
 import type { ConversationId } from "../conversations/types.js";
+import type {
+  ConversationStore,
+  FallbackStore,
+} from "../conversations/index.js";
 import {
   CODE_MODE_HINT_INSTRUCTION,
   hasCodeModeExecutor,
@@ -65,6 +69,46 @@ export function conversationIdFromUserField(
     return undefined;
   }
   return conversationIdFromUser(user);
+}
+
+/**
+ * Resolve the conversation a request belongs to, the way the web client
+ * implies one per chat: explicit sources first, then the opening user
+ * message, whose identity defines the session. Order:
+ *
+ * 1. `user` field (legacy deriveIdFromUser path, e.g. Home Assistant)
+ * 2. `x-lumo-conversation` header value (agent clients like OpenCode that
+ *    cannot stamp the body but can send headers)
+ * 3. The FIRST user message of the history: an agent session starts with
+ *    a distinct opening prompt, so hashing it yields one stable
+ *    conversation per session — a session resumed after compaction keeps
+ *    the same id because agents retain the opening prompt in the
+ *    compacted history.
+ *
+ * Returning undefined keeps the stateless path (no persistence, no
+ * title): only when even a user message is absent (pure continuation
+ * requests must not synthesize a new conversation).
+ */
+export function resolveConversationId(
+  user: string | undefined,
+  headerConversation: string | undefined,
+  firstUserMessage: string | undefined,
+): ConversationId | undefined {
+  const fromUserField = conversationIdFromUserField(user);
+  if (fromUserField) return fromUserField;
+
+  if (headerConversation && headerConversation.trim()) {
+    return conversationIdFromClient(headerConversation.trim());
+  }
+
+  if (firstUserMessage && firstUserMessage.trim()) {
+    // Prefix only: agent-side compaction may drop the full first message,
+    // but the opening characters of the session's first prompt are the
+    // most stable anchor available. (Header support remains the
+    // reliable route for agents that can set one.)
+    return conversationIdFromClient(firstUserMessage.slice(0, 256));
+  }
+  return undefined;
 }
 
 /** Counts as user input: user role, tool result, or function_call_output
@@ -362,15 +406,47 @@ export function shouldRequestTitle(
   );
 }
 
+/** Project-space routing: the agent client may stamp a per-request project
+ * name (`x-lumo-project` header; OpenCode can set provider headers per
+ * project via opencode.json, which is cwd-isomorphic). Undefined falls
+ * back to the configured default space. Sanitized like titles: trimmed,
+ * bounded, non-empty required. */
+export function resolveProjectName(
+  headerProject: string | undefined,
+): string | undefined {
+  if (typeof headerProject !== "string") return undefined;
+  const trimmed = headerProject.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, 100);
+}
+
+/** Conversation persistence store for a request: the global default, or
+ * the per-project view when the request carries x-lumo-project. Existing
+ * conversations keep their original space either way (their spaceId is
+ * stored on the conversation); the project only places NEW ones. */
+export function storeForRequest(
+  deps: EndpointDependencies,
+  projectName: string | undefined,
+): ConversationStore | FallbackStore | undefined {
+  const store = deps.conversationStore;
+  if (!projectName || !store) return store;
+  if (typeof (store as ConversationStore).forProject === "function") {
+    return (store as ConversationStore).forProject(projectName);
+  }
+  return store;
+}
+
 export function persistInboundTurns(
   deps: EndpointDependencies,
   conversationId: ConversationId | undefined,
   turns: Turn[],
+  projectName?: string,
 ): void {
-  if (conversationId && deps.conversationStore && turns.length > 0) {
-    deps.conversationStore.appendMessages(conversationId, turns);
+  const store = storeForRequest(deps, projectName);
+  if (conversationId && store && turns.length > 0) {
+    store.appendMessages(conversationId, turns);
     logger.debug(
-      { conversationId, messageCount: turns.length },
+      { conversationId, messageCount: turns.length, projectName },
       "Persisted conversation messages",
     );
     return;

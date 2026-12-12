@@ -3,7 +3,7 @@ import type { Response } from "express";
 import { getCustomToolsConfig } from "../../app/config.js";
 import type { FunctionTool } from "../../proton/chat-completions-body.js";
 import { generateCallId } from "../tools/call-id.js";
-import { shouldRequestTitle } from "../request-prep.js";
+import { shouldRequestTitle, storeForRequest } from "../request-prep.js";
 import { getMetrics } from "../../app/metrics";
 import { logger } from "../../app/logger.js";
 import type { CommandContext } from "../../app/commands.js";
@@ -13,6 +13,10 @@ import type {
   OpenAIToolCall,
 } from "../types.js";
 import type { ConversationId } from "../../conversations/types.js";
+import type {
+  ConversationStore,
+  FallbackStore,
+} from "../../conversations/index.js";
 import type {
   ChatResult,
   AssistantMessageData,
@@ -135,6 +139,9 @@ export async function runCompletionAndPersist(
     /** Threads through for per-conversation budget calibration. Null and
      * undefined both mean stateless (mapping keeps shared.ts strict). */
     conversationId?: string | null;
+    /** Per-request project (x-lumo-project): new conversations land in the
+     * project's space instead of the default one. */
+    projectName?: string;
   },
 ): Promise<ChatResult> {
   const result = await deps.queue.add(
@@ -158,9 +165,10 @@ export async function runCompletionAndPersist(
 
   logger.debug("[Server] Stream completed");
   processor.finalize();
-  persistTitle(result, deps, conversationId);
+  const store = storeForRequest(deps, options.projectName);
+  persistTitle(result, store, conversationId);
   persistAssistantTurn(
-    deps,
+    store,
     conversationId,
     result.message,
     mapToolCallsForPersistence(processor.toolCallsEmitted),
@@ -175,11 +183,11 @@ export async function runCompletionAndPersist(
 /** Persist title if Lumo generated one. No-op for stateless requests. */
 export function persistTitle(
   result: ChatResult,
-  deps: EndpointDependencies,
+  store: ConversationStore | FallbackStore | undefined,
   conversationId: ConversationId | undefined,
 ): void {
-  if (!conversationId || !result.title || !deps.conversationStore) return;
-  deps.conversationStore.setTitle(conversationId, result.title); // Already processed by LumoClient
+  if (!conversationId || !result.title || !store) return;
+  store.setTitle(conversationId, result.title); // Already processed by LumoClient
 }
 
 /**
@@ -195,19 +203,24 @@ export function persistTitle(
  * The message data (including JSON-serialized tool call) comes from ChatResult.message.
  */
 export function persistAssistantTurn(
-  deps: EndpointDependencies,
+  storeOrDeps: ConversationStore | FallbackStore | EndpointDependencies | undefined,
   conversationId: ConversationId | undefined,
   message: AssistantMessageData,
   customToolCalls?: Array<{ name: string; arguments: string; call_id: string }>,
 ): void {
-  if (conversationId && deps.conversationStore) {
+  // Legacy callers passed the EndpointDependencies bundle; unwrap.
+  const store =
+    storeOrDeps && "conversationStore" in storeOrDeps
+      ? storeOrDeps.conversationStore
+      : (storeOrDeps as ConversationStore | FallbackStore | undefined);
+  if (conversationId && store) {
     // Custom tool calls: skip persistence (client will send back)
     if (customToolCalls && customToolCalls.length > 0) {
       return;
     }
 
     // Persist message (with or without native tool data)
-    deps.conversationStore.appendAssistantResponse(conversationId, message);
+    store.appendAssistantResponse(conversationId, message);
   } else {
     // Stateless: track metric only (no persistence)
     getMetrics()?.messagesTotal.inc({ role: "assistant" });

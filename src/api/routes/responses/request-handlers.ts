@@ -185,6 +185,7 @@ export async function handleRequest(
   instructions: string | undefined,
   injectInstructionsInto: "first" | "last" | "system",
   clientTools?: FunctionTool[],
+  projectName?: string,
 ): Promise<void> {
   const id = generateResponseId();
   const itemId = generateItemId();
@@ -302,6 +303,7 @@ export async function handleRequest(
           onReasoning: surfaceThinking ? emitReasoning : undefined,
           clientTools,
           conversationId: conversationId ?? null,
+          projectName,
           streamText: streaming
             ? (t: string) => emitter?.emitOutputTextDelta(itemId, 0, 0, t)
             : undefined,

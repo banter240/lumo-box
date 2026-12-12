@@ -245,6 +245,79 @@ describe('ID-based deduplication', () => {
     });
 });
 
+describe('agent compaction reset (OpenCode /compact)', () => {
+    it('recognizes [summary, retained tail, new] and avoids appending duplicates', () => {
+        // OpenCode compacts: old history replaced by a summary message,
+        // the recent tail is resent verbatim, then new messages follow.
+        const stored: Message[] = [
+            createStoredMessage('user', 'Question 1', 0),
+            createStoredMessage('assistant', 'Answer 1', 1),
+            createStoredMessage('user', 'Question 2', 2),
+            createStoredMessage('assistant', 'Answer 2', 3),
+        ];
+        const incoming: MessageForStore[] = [
+            { role: 'user', content: 'Summary: we discussed Q1 and Q2.' }, // new summary
+            { role: 'user', content: 'Question 2' },                      // retained tail (verbatim)
+            { role: 'assistant', content: 'Answer 2' },
+            { role: 'user', content: 'Question 3' },                      // new
+        ];
+
+        const result = findNewMessages(incoming, stored);
+        expect(result).toHaveLength(2);
+        expect(result[0].content).toBe('Summary: we discussed Q1 and Q2.');
+        expect(result[1].content).toBe('Question 3');
+    });
+
+    it('persists only the summary when the retained tail IS the whole incoming end', () => {
+        const stored: Message[] = [
+            createStoredMessage('user', 'Question 1', 0),
+            createStoredMessage('assistant', 'Answer 1', 1),
+        ];
+        const incoming: MessageForStore[] = [
+            { role: 'user', content: 'Summary: older stuff condensed.' },
+            { role: 'user', content: 'Question 1' },
+            { role: 'assistant', content: 'Answer 1' },
+        ];
+
+        const result = findNewMessages(incoming, stored);
+        expect(result).toHaveLength(1);
+        expect(result[0].content).toBe('Summary: older stuff condensed.');
+    });
+
+    it('falls back to appending everything when nothing aligns (plain branch)', () => {
+        const stored: Message[] = [
+            createStoredMessage('user', 'Hello', 0),
+            createStoredMessage('assistant', 'Hi!', 1),
+        ];
+        const incoming: MessageForStore[] = [
+            { role: 'user', content: 'Completely different conversation' },
+            { role: 'assistant', content: 'Right?' },
+        ];
+
+        const result = findNewMessages(incoming, stored);
+        expect(result).toHaveLength(2);
+    });
+
+    it('does not misfire on a partial overlap that does not reach stored end', () => {
+        // Retained chunk matches MIDDLE of stored but not its end —
+        // not a compaction reset signature; append everything (branch).
+        const stored: Message[] = [
+            createStoredMessage('user', 'A', 0),
+            createStoredMessage('assistant', 'B', 1),
+            createStoredMessage('user', 'C', 2),
+        ];
+        const incoming: MessageForStore[] = [
+            { role: 'user', content: 'Summary' },
+            { role: 'user', content: 'A' },
+            { role: 'assistant', content: 'NEW-STUFF' },
+        ];
+
+        const result = findNewMessages(incoming, stored);
+        // No suffix alignment (incoming end != stored end), so no re-anchor.
+        expect(result).toHaveLength(3);
+    });
+});
+
 describe('detectBranching', () => {
     it('should not detect branching when empty', () => {
         const result = detectBranching([], []);

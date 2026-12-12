@@ -91,6 +91,19 @@ export function findNewMessages(
         }
     }
 
+    // Sequence match broke at index 0: could be an agent compaction
+    // reset ([summary, retained tail, new]) rather than a plain branch.
+    // Re-anchor onto the retained tail so only summary + truly-new
+    // messages persist; without this every compaction appends the whole
+    // compacted history on top of the stored one (duplicates).
+    if (matchedCount === 0) {
+        const alignment = findCompactionAlignment(incoming, stored);
+        if (alignment) {
+            const afterTail = incoming.slice(alignment.summaryEnd + alignment.tailLength);
+            return [...incoming.slice(0, alignment.summaryEnd), ...afterTail];
+        }
+    }
+
     // Return messages after the matched prefix
     return incoming.slice(matchedCount);
 }
@@ -135,6 +148,52 @@ export function isValidContinuation(
     }
 
     return { valid: true };
+}
+
+/**
+ * Detect an agent-side compaction reset (e.g. OpenCode's /compact):
+ * the agent replaces the old history with [summary, retained recent tail,
+ * new messages]. The retained tail is byte-identical to a contiguous
+ * SUFFIX of the stored messages, so we can re-anchor the new chain onto
+ * the stored one and only persist what is genuinely new.
+ *
+ * Signature checked:
+ * - incoming[0] does not match stored[0] (sequence match already broke)
+ * - there is an alignment incoming[k..] == stored[m..] that runs to the
+ *   END of stored (the tail was the conversation's last turns), with
+ *   k >= 1 (something new in front: the summary block).
+ *
+ * Returns the best alignment, or undefined when none runs to stored's end.
+ */
+export function findCompactionAlignment(
+    incoming: MessageForStore[],
+    stored: Message[],
+): { summaryEnd: number; tailStart: number; tailLength: number } | undefined {
+    if (stored.length === 0 || incoming.length === 0) return undefined;
+
+    const semanticIdOfIncoming = (i: number): string =>
+        incoming[i].id ?? hashMessage(incoming[i].role, incoming[i].content ?? '').slice(0, 16);
+
+    // Align the LAST stored message against incoming, then extend backwards:
+    // compaction retains a suffix, so the alignment must include stored's end.
+    for (let k = incoming.length - 1; k >= 1; k--) {
+        if (semanticIdOfIncoming(k) !== stored[stored.length - 1].semanticId) continue;
+        // Extend the run backwards while incoming/stored keep matching.
+        let run = 1;
+        while (
+            k - run >= 0 &&
+            stored.length - 1 - run >= 0 &&
+            semanticIdOfIncoming(k - run) === stored[stored.length - 1 - run].semanticId
+        ) {
+            run++;
+        }
+        return {
+            summaryEnd: k - run + 1,          // incoming[0, summaryEnd) = summary block
+            tailStart: stored.length - run,    // stored[tailStart..] = retained tail
+            tailLength: run,
+        };
+    }
+    return undefined;
 }
 
 /**

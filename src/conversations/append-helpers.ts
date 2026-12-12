@@ -66,6 +66,16 @@ export function serializeToolCall(tc: {
   });
 }
 
+/** Role actually persisted/uploaded. The Lumo backend API only knows
+ * user/assistant RoleInts (convertRoleToApi throws otherwise); the
+ * fallback sync maps the same way. Webapp parity: tool traffic persists
+ * as speaker-role messages carrying the tool JSON as content. */
+export function persistableRole(role: Role): Role {
+  if (role === Role.ToolCall) return Role.Assistant;
+  if (role === Role.ToolResult || role === Role.System) return Role.User;
+  return role;
+}
+
 /** Continuation validation + dedup. Returns [] when nothing is new. */
 export function findAppendableMessages(
   id: ConversationId,
