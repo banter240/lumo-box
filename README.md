@@ -212,7 +212,7 @@ Full walkthrough with the annotated YAML example: [docs/pacing.md](docs/pacing.m
 
 ### Images
 
-Lumo can generate, edit and describe images (enable `server.enableImageTools`; off by default, uses your Lumo image allowance). Inbound OpenAI `image_url` / `input_image` parts are forwarded as U2L-encrypted Lumo images; generated images come back as markdown data URLs and are replayed to Lumo on follow-ups. Tool selection is deliberately conservative so agents don't get unrequested images.
+Lumo can generate, edit and describe images (`server.enableImageTools`, on by default; uses your Lumo image allowance). Inbound OpenAI `image_url` / `input_image` parts are forwarded as U2L-encrypted Lumo images; generated images come back as markdown data URLs and are replayed to Lumo on follow-ups. Tool selection is deliberately conservative so agents don't get unrequested images.
 
 Full details: [docs/images.md](docs/images.md).
 

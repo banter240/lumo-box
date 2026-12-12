@@ -1,6 +1,6 @@
 # Images
 
-Lumo can generate, edit and describe images. Enable the native image tools (off by default; uses your Lumo image allowance):
+Lumo can generate, edit and describe images. The native image tools are on by default (uses your Lumo image allowance; turn `server.enableImageTools` off for zero image spending):
 
 ```yaml
 server:

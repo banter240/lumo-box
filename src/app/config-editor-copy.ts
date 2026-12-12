@@ -371,6 +371,12 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Chars of a coached reply held back before streaming resumes. 0 streams everything live; bounce-worthy openings may reach the client first.",
     examples: sample("2000"),
   },
+  "server.customTools.recovery.repeatWarnThreshold": {
+    label: "Stuck-loop warning (rounds)",
+    hint: "Identical tool-call rounds (same tool + arguments) at the tail of the history before a stuck-loop warning is injected. Default 3.",
+    more: "Agent tool loops close outside the proxy; a confused model can re-issue the exact same call for dozens of rounds. When the trailing history shows this many identical rounds, a warning rides the non-persisted instruction channel telling the model to change approach. Waiting calls (sleep/poll/watch idioms) never count. 0 disables.",
+    examples: sample("3"),
+  },
   "server.customTools.mode": {
     label: "Tool transport",
     hint: "legacy = tool JSON in a prompt code block (proven). native = real function calling via the request tools array.",
@@ -966,13 +972,18 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.enableWebSearch": {
     label: "Native web search",
-    hint: "Lumo native web_search, weather, stock, crypto. Off so Lumo does not search unless you turn it on. On matches the Lumo website.",
-    more: "On: Lumo may call native web_search / weather / stock / crypto like the website. That mixes with custom tools and is a common source of misrouted calls. Off unless you want those extras.",
+    hint: "Lumo native web_search, weather, stock, crypto. On by default (desktop parity); the model decides per request whether to search.",
+    more: "On: Lumo may call native web_search / weather / stock / crypto like the website — tools ride every request and the toggle is the single budget control (no per-message intent gating). That mixes with custom tools and can cause misrouted calls; set false to keep Lumo off the open web.",
   },
   "server.enableImageTools": {
     label: "Native image tools",
-    hint: "Lumo generate_image, edit_image, describe_image. Off by default. Uses your Lumo image allowance.",
-    more: "On: Lumo can create and edit images like the website. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups.",
+    hint: "Lumo generate_image, edit_image, describe_image. On by default (desktop parity). Uses your Lumo image allowance.",
+    more: "On: image tools ride every real user request like the Lumo website — the MODEL decides whether to call them, no keyword gating. Only helper requests (title/summary) and runaway agent tool loops (see imageToolsLoopCap) are excluded. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups. Off = no image tools advertised at all, image spending stays zero.",
+  },
+  "server.imageToolsLoopCap": {
+    label: "Image loop cap",
+    hint: "Max images generated in one agent tool loop before the tools are withdrawn. Default 3.",
+    more: "Agent clients run many requests per user message; without a cap a confused loop can burn your whole image allowance generating pictures nobody asked for. Once the assistant turns after the last real user message carry this many images, image tools are no longer advertised until the next user message. Analyzing, describing, and comparing stay possible below the cap. 0 DISABLES the guard (unlimited).",
   },
   "server.customTools.enabled": {
     label: "Honor client tools",
@@ -1093,6 +1104,10 @@ const COPY: Record<string, FieldCopy> = {
   "cli.enableImageTools": {
     label: "CLI native image tools",
     hint: "Native image generation/editing in the CLI. Same as the server toggle.",
+  },
+  "cli.imageToolsLoopCap": {
+    label: "CLI image loop cap",
+    hint: "Max images per agent tool loop before tools are withdrawn. Same as the server setting.",
   },
   "cli.localActions.enabled": {
     label: "Run local code blocks",
@@ -1564,7 +1579,11 @@ export function fieldCategory(path: string): string {
     path === "server.customTools.prefix"
   )
     return "toolsGeneral";
-  if (path === "server.enableWebSearch" || path === "server.enableImageTools")
+  if (
+    path === "server.enableWebSearch" ||
+    path === "server.enableImageTools" ||
+    path === "server.imageToolsLoopCap"
+  )
     return "toolsGeneral";
   if (path.startsWith("server.metrics.")) return "metrics";
   if (path.startsWith("webapp.schedules.")) return "webappSchedules";

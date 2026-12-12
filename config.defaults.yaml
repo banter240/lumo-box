@@ -376,16 +376,25 @@ server:
     # Prefix for all metric names
     prefix: "lumo_"
 
-  # Native web_search (and weather, stock, cryptocurrency). Off: Lumo should
-  # not hit the open web unless you ask. On if you want the website extras
-  # (and accept more native/custom tool mix-ups).
-  enableWebSearch: false
+  # Native web_search (and weather, stock, cryptocurrency). On by default:
+  # desktop parity — the toggle is the single budget control and the model
+  # decides per request whether to search. Set false to keep Lumo off the
+  # open web (and avoid native/custom tool mix-ups).
+  enableWebSearch: true
 
   # Native image tools: generate_image, edit_image, describe_image (like the
   # Lumo website). Generated images are streamed back as markdown data URLs
   # (![lumo:<id>](data:image/png;base64,...)), U2L-decrypted in the proxy.
-  # Counts against your Lumo image allowance. Off unless you want it.
-  enableImageTools: false
+  # Counts against your Lumo image allowance. On by default: desktop parity —
+  # tools ride every real user request and the MODEL decides whether to call
+  # them; turn off to keep image spending at zero.
+  enableImageTools: true
+
+  # Max images generated in one agent tool loop before image tools are
+  # withdrawn (runaway-loop protection; agents can run dozens of requests
+  # per user message). Analyzing/describing stays possible below the cap.
+  # 0 DISABLES the guard (unlimited). Default: 3.
+  imageToolsLoopCap: 3
 
   # Honor tools[] from the client (OpenCode, HA, …). Off = ignore client tools.
   # WARNING: When on, Lumo can trigger actions via those clients.
@@ -457,12 +466,20 @@ server:
       # Chars a coached reply is held back before streaming resumes; 0 streams
       # everything live (bounce-worthy openings may reach the client first).
       holdWindowChars: 2000
+      # Identical tool-call rounds (same tool + arguments) at the tail of the
+      # history before the model gets a stuck-loop warning over the
+      # non-persisted instruction channel. Waits (sleep/poll/watch) never
+      # count. 0 disables the guard.
+      repeatWarnThreshold: 3
 
-    # Tool routing: how native Proton tools and custom (JSON) tools coexist.
+    # Tool routing: how native Proton tools and custom (client) tools coexist.
     routing:
-      # "auto"    - advertise native tools only when no custom tools are active (recommended)
-      # "always"  - always advertise native tools (pre-fix behavior; can confuse Lumo)
-      # "never"   - never advertise native tools
+      # Desktop parity (lumo-api-client chat-completions.ts): server-side native
+      # tools and client function tools ride ONE request — server tools first,
+      # then client tools. Clients with their own image/web tools previously
+      # fell back to them instead of Lumo's natives under the old "auto".
+      # "auto"    - always advertise native tools alongside client tools (default)
+      # "never"   - never advertise native tools (client tools only)
       nativeTools: "auto"
 
   # Prompt token estimation — FALLBACK only: Proton reports real
@@ -606,7 +623,7 @@ cli:
 
   enableWebSearch: false
 
-  enableImageTools: false
+  enableImageTools: true
 
   localActions:
     # Enable code block detection (```bash, ```read, ```edit, etc.)

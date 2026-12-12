@@ -125,6 +125,9 @@ const customToolsConfigSchema = z.object({
     danglingColonMaxLength: z.number().int().positive(),
     danglingColonLastLineMaxLength: z.number().int().positive(),
     holdWindowChars: z.number().int().nonnegative(),
+    // Identical tool call rounds (name+args) before the stuck-loop warning;
+    // 0 disables. Waits (poll/sleep/watch) never count.
+    repeatWarnThreshold: z.number().int().nonnegative().default(3),
   }),
   routing: z.object({
     nativeTools: z.enum(["auto", "always", "never"]),
@@ -142,7 +145,10 @@ const metricsConfigSchema = z.object({
 // port, making the proxied web app usable from remote devices (WebCrypto
 // secure-context requirement).
 const tlsConfigSchema = z.object({
-  enabled: z.enum(["auto", "on", "off"]),
+  // Legacy boolean from before the auto/on/off enum; coerced, not rejected.
+  enabled: z
+    .union([z.enum(["auto", "on", "off"]), z.boolean()])
+    .transform((v) => (typeof v === "boolean" ? (v ? "on" : "off") : v)),
   /** Operator-provided PEM cert; empty = generate a self-signed one. */
   certFile: z.string(),
   /** Operator-provided PEM key; empty = generate alongside the cert. */
@@ -417,6 +423,8 @@ const sharedMergedFields = {
   skills: skillsConfigSchema,
   enableWebSearch: z.boolean(),
   enableImageTools: z.boolean(),
+  // Max images per agent tool loop before tools are withdrawn; 0 = unlimited.
+  imageToolsLoopCap: z.number().int().min(0).default(3),
 };
 
 const serverMergedConfigSchema = z
@@ -640,6 +648,7 @@ export const getCommandsConfig = () => getConfig().commands;
 export const getUpdatesConfig = () => getConfig().updates;
 export const getEnableWebSearch = () => getConfig().enableWebSearch;
 export const getEnableImageTools = () => getConfig().enableImageTools;
+export const getImageToolsLoopCap = () => getConfig().imageToolsLoopCap;
 export type UpdatesConfig = z.infer<typeof updatesConfigSchema>;
 export type PacingConfig = z.infer<typeof pacingConfigSchema>;
 export type CompactionConfig = z.infer<typeof compactionConfigSchema>;

@@ -144,7 +144,7 @@ export async function runCompletionAndPersist(
         enableReasoning: options.enableReasoning,
         onReasoning: options.onReasoning,
         coachAnnounceWithoutTool: ctx.hasCustomTools,
-        useNativeTools: !ctx.hasCustomTools,
+        useNativeTools: true,
         clientTools: options.clientTools,
       }),
     // Serialize per conversation; stateless requests (undefined) only
