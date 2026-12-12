@@ -499,8 +499,8 @@ const COPY: Record<string, FieldCopy> = {
   },
   "conversations.enableSync": {
     label: "Sync chats to Proton",
-    hint: "On (default): sessions appear in the web app. Off: the box works, but Proton stores nothing.",
-    more: "On by default — syncing sessions to Proton is the bridge's purpose. Requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Without scope, chat still works; Proton will not store the thread.",
+    hint: "Off (default): the box works, Proton stores nothing. On: sessions appear in the web app.",
+    more: "Off by default — busy agent sessions append every tool round into a space and Lite-tier spaces hit Proton's message cap within hours (LimitReachedError, chat disabled). Human-facing installs can flip it on: requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Without sync, chat still works; Proton will not store the thread.",
   },
   "conversations.projectName": {
     label: "Proton project name",

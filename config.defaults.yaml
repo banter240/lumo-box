@@ -65,10 +65,13 @@ conversations:
   # (no keyPassword yet) or if the primary store fails to initialize.
   useFallbackStore: false
 
-  # Sync conversations to Proton servers — the whole point of the
-  # bridge: sessions appear in the web app. Requires login with Lumo
-  # scope; without sync the box still works, just invisibly.
-  enableSync: true
+  # Sync conversations to Proton spaces (chats in the webapp). Default OFF
+  # for agent use: a busy OpenCode session appends every tool round into
+  # the space, and a Lite-tier space hits Proton's message cap within
+  # hours — the push then fails with LimitReachedError while the sagas
+  # keep retrying and the chat shows "too long to continue" (disabled).
+  # Agents don't need the space; human clients can flip it back on.
+  enableSync: false
   # Project name for conversations (created if doesn't exist)
   projectName: lumo-box
 
