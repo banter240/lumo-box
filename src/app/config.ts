@@ -130,8 +130,12 @@ const customToolsConfigSchema = z.object({
     danglingColonMaxLength: z.number().int().positive(),
     danglingColonLastLineMaxLength: z.number().int().positive(),
     holdWindowChars: z.number().int().nonnegative(),
-    // Identical tool call rounds (name+args) before the stuck-loop warning;
-    // 0 disables. Waits (poll/sleep/watch) never count.
+    // Identical tool call rounds (name+structurally-equal args) at the tail of
+    // the history before the stuck-loop warning rides the non-persisted
+    // instruction channel; 0 disables. Results carry the verdict: a warning
+    // only fires when the repeated rounds' results are actionable (definitive
+    // empty-success, hard failure, or uniform success) — inconclusive results
+    // ("still running") are exempt by classification, not by tool-name regex.
     repeatWarnThreshold: z.number().int().nonnegative().default(3),
   }),
   routing: z.object({

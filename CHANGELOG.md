@@ -1,3 +1,43 @@
+## [1.1.0-dev.9](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.8...v1.1.0-dev.9) (2026-12-07)
+
+### Features
+
+* feat(config/server): plain-HTTP API port + editor taxonomy overhaul
+
+  server.apiHttp.enabled (default false, web config editor Server
+  category) gates a second plain-HTTP listener for API clients that
+  reject the self-signed cert (Home Assistant) while the main listener
+  keeps https for browsers. server.apiPort appears in the editor only
+  while the toggle is on, itself gated on TLS being active; Docker
+  compose publishes 3004 permanently so the toggle is the only switch
+  users need.
+
+  Config editor, rebuilt for predictability — every field sits where a
+  first-time user would look:
+
+  - New Skills top-level group, new Terse sub under Models, new
+    Connectors > Approvals sub (the timeout gates web app, CLI tool
+    loop AND skill scripts), new Tools > Transport sub for
+    customTools.mode (was stranded among host/port plumbing).
+  - cli.instructions.template rejoined its cliPrompts siblings with
+    corrected CLI variable docs (localActions, forLocalActions,
+    executors) instead of inheriting the server template's copy.
+  - server.instructions.replacePatterns moved next to the template it
+    post-processes.
+
+  Dependency graph completed against consuming code, not intuition:
+  certFile/keyFile under TLS, webapp and image-tool children, terse,
+  executors, log.filePath under target=file, pacing sub-toggles;
+  pacing.retry.* un-gated (backoff has no enabled check — the gates
+  hid live knobs); approvals.timeoutSec un-gated (no single honest
+  parent); browser userDataDir/cdpEndpoint re-parented onto the launch
+  branch they actually serve.
+
+  Taxonomy test locks the contract: every leaf path maps to an
+  existing category, expertMisc stays empty, all FIELD_DEPENDENCIES
+  entries reference real fields (caught one bogus cli.imageToolsLoopCap
+  on the way).
+
 ## [1.1.0-dev.8](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.7...v1.1.0-dev.8) (2026-12-06)
 
 ### Features

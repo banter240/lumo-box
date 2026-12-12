@@ -173,7 +173,21 @@ describe("ID generators", () => {
     expect(frame).not.toHaveProperty("parameters");
 
     // Result content is raw output passthrough (createToolResultTurn parity).
-    expect(nativeToolResultContent("raw output")).toBe("raw output");
+    expect(nativeToolResultContent("read", "raw output")).toBe("raw output");
+
+    // Empty results never reach the model blank (missingResultFor parity),
+    // and use the upstream wording verbatim.
+    const empty = nativeToolResultContent("read", "");
+    expect(empty).not.toBe(" ");
+    expect(empty.trim()).not.toBe("");
+    const parsed = JSON.parse(empty) as { error: string };
+    expect(parsed.error).toContain("read");
+    expect(parsed.error).toBe("The read tool returned no result. Try again.");
+
+    // Whitespace-only counts as empty.
+    expect(nativeToolResultContent("grep", "   \n  ")).toBe(
+      nativeToolResultContent("grep", ""),
+    );
   });
 
   it("generateChatCompletionId returns chatcmpl-{uuid} format", () => {
