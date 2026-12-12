@@ -81,7 +81,7 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     });
   });
 
-  it("streams a generated image as markdown and persists only the marker", async () => {
+  it("streams a generated image as a file reference by default and persists only the marker", async () => {
     const png = "iVBORw0KGgoAAAA";
     const { client } = makeClient(() => [
       cc({ content: "Voici :" }),
@@ -92,9 +92,10 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
       [{ role: Role.User, content: "draw" }],
       (c) => chunks.push(c),
     );
-    expect(chunks.join("")).toContain(
-      `![lumo:img-1](data:image/png;base64,${png})`,
-    );
+    const streamed = chunks.join("");
+    expect(streamed).toContain("![lumo:img-1](file://");
+    expect(streamed).toContain("/lumo-box-images/");
+    expect(streamed).not.toContain(png);
     expect(res.message.content).toContain(
       '<lumo-image id="img-1" source="assistant" />',
     );

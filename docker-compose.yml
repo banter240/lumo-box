@@ -8,6 +8,10 @@ services:
     container_name: lumo-box
     ports:
       - "3003:3003"
+      # server.apiPort (see docs/config.md): only used when apiHttp.enabled
+      # is on. Container ports cannot publish themselves — keep this mapping
+      # in sync when apiPort changes.
+      - "3004:3004"
     volumes:
       # NOTE: config.yaml must exist before first run (touch config.yaml).
       # Docker creates a directory if the file doesn't exist, causing errors.

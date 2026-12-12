@@ -443,6 +443,9 @@ const sharedMergedFields = {
   enableImageTools: z.boolean(),
   // Max images per agent tool loop before tools are withdrawn; 0 = unlimited.
   imageToolsLoopCap: z.number().int().min(0).default(3),
+  // "reference": file-path markdown, bytes reload from disk on replay.
+  // "data-url": inline base64 markdown, for clients that render from text.
+  imagesDelivery: z.enum(["reference", "data-url"]).default("reference"),
 };
 
 const serverMergedConfigSchema = z
@@ -466,6 +469,11 @@ const serverMergedConfigSchema = z
      * behind THEIR OWN reverse proxy that appends the real client. */
     behindProxy: z.boolean(),
     port: z.number().int().positive(),
+    /** Opens the plain-HTTP API listener below (server.apiPort). */
+    apiHttp: z.object({ enabled: z.boolean() }),
+    /** Second, plain-HTTP listener when TLS is on (see server.ts);
+     * 0 disables. Serves API clients that reject the self-signed cert. */
+    apiPort: z.number().int().min(0).max(65535),
     /** Max completions in flight across all request lanes (1 = fully serial). */
     queueConcurrency: z.number().int().min(1).max(16),
     apiKey: z.string().min(1, "server.apiKey is required"),
@@ -667,6 +675,8 @@ export const getUpdatesConfig = () => getConfig().updates;
 export const getEnableWebSearch = () => getConfig().enableWebSearch;
 export const getEnableImageTools = () => getConfig().enableImageTools;
 export const getImageToolsLoopCap = () => getConfig().imageToolsLoopCap;
+export const getImagesDelivery = (): "reference" | "data-url" =>
+  getConfig().imagesDelivery ?? "reference";
 export type UpdatesConfig = z.infer<typeof updatesConfigSchema>;
 export type PacingConfig = z.infer<typeof pacingConfigSchema>;
 export type CompactionConfig = z.infer<typeof compactionConfigSchema>;

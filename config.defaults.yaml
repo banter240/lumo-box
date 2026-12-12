@@ -193,6 +193,14 @@ server:
   # proxy overwrites (not appends to) client-supplied XFF values.
   behindProxy: false
   port: 3003
+  # Plain-HTTP API listener for clients that reject the self-signed TLS
+  # cert (Home Assistant etc.), opened only while the main listener
+  # serves https. Toggle off (or apiPort 0) keeps the port closed; Docker
+  # users who change apiPort away from 3004 must edit the compose mapping
+  # too. Needs a restart.
+  apiHttp:
+    enabled: false
+  apiPort: 0
   # How many completions may run in parallel. Requests are serialized per
   # conversation (turn order is preserved); stateless requests without a
   # conversation mapping (e.g. OpenCode) share the pool. 1 = the old fully
@@ -407,6 +415,9 @@ server:
   # per user message). Analyzing/describing stays possible below the cap.
   # 0 DISABLES the guard (unlimited). Default: 3.
   imageToolsLoopCap: 3
+  # Generated-image delivery: "reference" (default) = file-path markdown,
+  # bytes reload from disk on replay; "data-url" = inline base64 markdown.
+  imagesDelivery: "reference"
 
   # Honor tools[] from the client (OpenCode, HA, …). Off = ignore client tools.
   # WARNING: When on, Lumo can trigger actions via those clients.

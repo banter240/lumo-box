@@ -16,6 +16,7 @@ import { type MessageForStore } from "src/conversations/types.js";
 import type { WireImage } from "@lumo/types-api.js";
 import {
   extractGeneratedImages,
+  stripUnresolvedMarkers,
   lumoImageMarker,
   parseImageUrl,
 } from "../proton/image-encryption.js";
@@ -209,12 +210,18 @@ export async function convertOpenAIChatMessages(
       continue;
     }
 
-    // Assistant: generated images echoed back as markdown data URLs are replayed
-    // as Lumo images (marker + bytes) so edit_image / describe_image can use them.
+    // Assistant: generated images echoed back as markdown data URLs or file
+    // references are replayed as Lumo images (marker + bytes) so edit_image /
+    // describe_image can use them. Markers without a resolved image are
+    // neutralized (fabricated ids would promise the backend a missing image).
     const generated = extractGeneratedImages(text);
+    const content =
+      generated.images.length > 0
+        ? stripUnresolvedMarkers(generated.content, generated.images)
+        : text;
     result.push(
       generated.images.length > 0
-        ? { role, content: generated.content, images: generated.images }
+        ? { role, content, images: generated.images }
         : { role, content: text },
     );
   }
