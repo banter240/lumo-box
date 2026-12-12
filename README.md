@@ -39,40 +39,27 @@ lumo-box is a lightweight local proxy that talks to Proton's Lumo API using the 
 
 Need help, want to share a setup, or report something quickly? Join the [Discord](https://discord.gg/kxUsjHyxfT). If you like the project, you can support it on [Fluxer](https://fluxer.gg/t5LNln9X).
 
-This tree is a fork of [ZeroTricks/lumo-tamer](https://github.com/ZeroTricks/lumo-tamer). Credit for the original project belongs there.
-
-## Acknowledgements
-
-Proton-derived code lives in three places, each attributed at its location (see also [Upstream Files](docs/upstream.md), which carries the full map):
-
-- `packages/lumo-webview/` — vendored 1:1 from [ProtonLumo/lumo-desktop](https://github.com/ProtonLumo/lumo-desktop), the official Lumo desktop app: webview bridges, shared modules, and the bundled local pages (login, search, full settings UI). Refreshed via `scripts/upstream/sync-webview.sh`, kept pristine; provenance in `packages/lumo-webview/UPSTREAM`.
-- `packages/lumo/` and `packages/proton/` — synced from [ProtonMail/WebClients](https://github.com/ProtonMail/WebClients) via `npm run sync-upstream`, with documented shims and patches; provenance in each package's `UPSTREAM`.
-- `src/proton/` and derivatives such as `src/skills/` — local adapters and ports of Proton wire logic and desktop behaviour; each file carries a header naming the upstream source and every intentional divergence.
-
-All of that code is © Proton / ProtonLumo contributors, licensed under GPL-3.0 (the full text ships in each `LICENSE`).
-
 ## Features
 
-- The `/config` web editor: category sidebar with search, per-field Default/Undo, config **export/import** as portable JSON (secrets opt-in), live toasts, light/dark/system theme.
-- The `/logs` live log viewer: redacted ring buffer, level filter, pause/clear/auto-scroll.
-- OpenAI-compatible API server with native function calling: client `tools[]` ride the request as real function schemas and tool calls stream back as `delta.tool_calls` (`legacy` text-protocol transport remains as a config rollback).
-- Proxied Lumo web app (`webapp.enabled`): the official web app served through this server, with single sign-in — the `/auth` login produces the app session via a server-side fork push, no second login. A guest shell with a live server session self-heals into the signed-in app automatically. The docked sidebar can switch the app's theme (light/dark/system) by writing its E2E-encrypted server user settings — the same store the app's own appearance UI uses. Server actions (restart, shutdown, updates) live in the docked side bar.
-- Desktop-parity skills bridge: skill bundles synced by the web app land in a validated, size-limited, account-isolated plaintext cache and execute through the shell connector's approval gate with a literal argument vector — the same IPC contract as the official desktop app (`skill_sync_bundle` / `skill_execute_script` / `skill_cache_retain`).
-- Select the Lumo 2.0 model tier (Lite/Max) and thinking mode per request, via the OpenAI `model` and `reasoning_effort` fields.
-- Interactive CLI, let Lumo help you execute commands, read, create and edit files.
-- Optional conversation sync to https://lumo.proton.me (needs a Lumo-scoped browser session, not `/auth`).
-- U2L encryption on every real (non-mock) completion. Mock mode is the only path that turns it off.
-- Human-like request pacing: a configurable minimum interval plus random jitter between outgoing Proton requests, so agent tool loops don't hammer the API back-to-back. On by default.
+- **OpenAI-compatible API** at `/v1` — drop-in for anything that speaks OpenAI.
+- **Interactive CLI** with local actions (let Lumo read, create and edit files, and run commands).
+- **Home Assistant / Open WebUI / coding agents ready.**
+
+Further highlights (kept short — details in [docs/](docs/)):
+
+- **Human-like request pacing** spaces outgoing Proton requests so agent tool loops don't hammer the API back-to-back. On by default. See [docs/pacing.md](docs/pacing.md).
+- **Images inbound and outbound**: vision input plus native generate / edit / describe tools. See [docs/images.md](docs/images.md).
+- **Model tiers and thinking mode** (Lumo 2.0 Lite / Max) selectable per request via the OpenAI `model` and `reasoning_effort` fields. See [docs/models.md](docs/models.md).
+- **Proxied Lumo web app** (`webapp.enabled`): the official web app served through this server with single sign-in, plus the `/config` web editor and the `/logs` live log viewer.
+- **Desktop-parity skills bridge**: skill bundles synced by the web app execute through the shell connector's approval gate, using the same IPC contract as the official desktop app. Upstream provenance: [docs/upstream.md](docs/upstream.md).
+- **Optional conversation sync** to https://lumo.proton.me. See [docs/conversations.md](docs/conversations.md).
+- **U2L encryption on every real completion** (mock mode excepted); tokens in an AES-256-GCM vault. See [docs/security.md](docs/security.md).
 
 ## Project Status
 
-This is an unofficial, personal project in early stages of development, not affiliated with or endorsed by Proton. Rough edges are to be expected. Only tested on Linux.
+This tree is a fork of [ZeroTricks/lumo-tamer](https://github.com/ZeroTricks/lumo-tamer) — credit for the original project belongs there. Proton-derived code and its provenance are mapped in [Upstream Files](docs/upstream.md).
 
-In a Reddit thread about lumo-box, a member of Proton's support team [stated](https://www.reddit.com/r/lumo/comments/1siwz4c/comment/og3upqf/):
-
-> "As long as you keep in mind that this is unofficial and not supported or endorsed by Proton in any way, it should be fine to use."
-
-Note that this is an informal statement by support staff, not an amendment to Proton's Terms of Service, and it does not exempt anyone from rate limiting or automated abuse detection. See [Full Disclaimer](#full-disclaimer) below.
+This is an unofficial, personal project in early stages of development, not affiliated with or endorsed by Proton. Rough edges are to be expected. Only tested on Linux. A member of Proton's support team [stated on Reddit](https://www.reddit.com/r/lumo/comments/1siwz4c/comment/og3upqf/) that lumo-box-style clients are "fine to use" as unofficial, unsupported tools — an informal remark, not an amendment to Proton's Terms of Service, and no exemption from rate limiting or automated abuse detection. See [Full Disclaimer](#full-disclaimer) for the complete story.
 
 ## Prerequisites
 
@@ -83,7 +70,45 @@ Note that this is an informal statement by support staff, not an amendment to Pr
 
 ## Quick Start
 
-### 1. Install
+Two tracks below. One note on branches: the **source** install checks out the `dev` branch (latest development state), while the **Docker** default runs the stable image — the container runs the GHCR tag from `.env` (`BOX_IMAGE`, default `:latest`, built from `main`), not the git branch. Pick one track and stay with it; the Docker equivalent of `dev` is `BOX_IMAGE=ghcr.io/banter240/lumo-box:dev`. Details in [Docker](#docker).
+
+### Quick Start (Docker — recommended)
+
+```bash
+git clone https://github.com/banter240/lumo-box.git
+cd lumo-box
+cp -n .env.example .env                     # BOX_IMAGE defaults to :latest (stable)
+mkdir -p secrets && chmod 700 secrets
+openssl rand -base64 32 > secrets/lumo-vault-key   # vault key for token encryption
+chmod 600 secrets/lumo-vault-key
+touch config.yaml
+```
+
+Generate an API key and put it in `config.yaml`:
+
+```bash
+openssl rand -hex 32
+```
+
+```yaml
+server:
+  apiKey: "<generated-key>" # your own key — mirror it in every client
+```
+
+Then start the server and log in with your Proton account:
+
+```bash
+docker compose up -d lumo_box
+# open http://<host>:3003/auth in any browser (laptop, phone, Portainer host — no extra Chromium container)
+```
+
+Settings UI afterwards: `http://<host>:3003/config`.
+
+Point your favorite OpenAI-compatible app at `http://yourhost:3003/v1` with that API key — see [API clients](#api-clients).
+
+Self-update, the optional browser sidecar and update-button caveats are covered in [Docker](#docker).
+
+### Quick Start (from source)
 
 ```bash
 git clone https://github.com/banter240/lumo-box.git
@@ -95,115 +120,56 @@ npm install && npm run build:all
 npm link
 ```
 
-For Docker installation, see [Docker](#docker).
+```bash
+lumo_box auth               # opens /auth — Proton sign-in (any device) or password; tokens are saved
+lumo_box                    # interactive CLI
+lumo_box "What is 2+2?"     # one-shot prompt
+lumo_box server             # start the API server
+```
+
+`/auth` is enough to chat through the API. It does **not** load or sync Proton chat history (`lumo.proton.me` threads). To work with chat history, use the browser method — desktop: `auth.browser.launch: true` + `conversations.enableSync: true`, then `lumo_box auth browser`; Docker: browser sidecar, see [authentication](docs/authentication.md#browser).
 
 User files (`config.yaml`, `sessions/`, logs) live next to the install by default. Override with `BOX_HOME` or `lumo_box --home /path`.
 
-### 2. Authenticate
+Login trouble? See [Troubleshooting](#troubleshooting).
 
-```bash
-lumo_box auth
-```
+## Configuration Basics
 
-Opens `/auth`. Use **Start Proton sign-in** (any device) or password on that page. Tokens are saved. No extra browser container.
+lumo-box runs fine **without** a `config.yaml` — it falls back to the defaults in [`config.defaults.yaml`](config.defaults.yaml) ("No config.yaml found, using defaults"). The file is optional; create it next to the install (or your `BOX_HOME`) only to override settings. All options are documented there — don't edit that file itself, copy the options you want into `config.yaml`.
 
-`/auth` is enough to chat through the API. It does **not** load or sync Proton chat history (`lumo.proton.me` threads).
+Except for some auth settings (set by `lumo_box auth`), everything below is optional. Sync, native web search, and native image tools stay off until you turn them on. Client `tools[]` are honored by default (`customTools.enabled: true`).
 
-**Chat history (desktop):** in `config.yaml` set `auth.browser.launch: true` and `conversations.enableSync: true`, then:
-
-```bash
-lumo_box auth browser
-```
-
-A Chromium window opens. Log in at **lumo.proton.me** (not `/auth`). When the Lumo chat is visible, lumo_box extracts cookies and closes the window.
-
-**Chat history (Docker):** start the browser sidecar, log in at `http://<host>:3001` on lumo.proton.me, then `docker compose run --rm -it lumo_box auth browser`. Full steps: [authentication](docs/authentication.md#browser).
-
-<details>
-<summary><strong>I'm asked to enter a CAPTCHA</strong></summary>
-
-Log in to Proton in a regular browser from the same IP first. This often clears the challenge. If you're still hit with a CAPTCHA challenge after, you might want to try an [alternative auth method](docs/authentication.md).
-</details>
-
-<details>
-<summary><strong>Why do I have to enter my password?</strong></summary>
-
-Proton's security model doesn't allow for a simple OAuth authentication. Your credentials are not saved or logged, and security tokens are stored encrypted.
-Open `/auth` and use **Start Proton sign-in** (any device). Password on that page is optional. That does not sync Proton chat history. `lumo_box auth rclone` is a last-resort fallback.
-
-See [docs/authentication.md](docs/authentication.md) for details and troubleshooting.
-
-</details>
-
-<details>
-<summary><strong>I get an error saying no secure key storage is available.</strong></summary>
-
-By default, lumo-box encrypts tokens with a key in your OS keychain. Without a keychain, the first `/auth` login writes `auth.vault.keyFilePath` (32 bytes, mode 0600) if that path is writable. Docker Compose still needs `secrets/lumo-vault-key` on the host because it mounts the file. To pre-create a key:
-
-```bash
-openssl rand -base64 32 > /path/to/your/lumo-vault-key
-chmod 600 /path/to/your/lumo-vault-key
-```
-
-And add to `config.yaml`:
-
-```yaml
-auth:
-  vault:
-    keyFilePath: "/path/to/your/lumo-vault-key"
-```
-
-</details>
-
-### 3. Run
-
-```bash
-# One-shot: ask a question directly
-lumo_box "What is 2+2?"
-
-# Interactive CLI
-lumo_box
-
-# Start server
-lumo_box server
-```
-
-## Usage
-
-### Server
-
-Set an API key in `config.yaml`:
+The most common server options:
 
 ```yaml
 server:
-  apiKey: my-super-secret-key
-  host: "127.0.0.1" #Optional, default. "0.0.0.0" to accept other devices
-  port: 3003 #Optional, change listening port
-  bodyLimit: "10mb" #Optional, default is 10mb (large contexts and base64 image input)
+  apiKey: my-super-secret-key # your own key — mirror it in every client (a mismatch fails with `401 invalid api key`). Generate one: openssl rand -hex 32
+  host: "127.0.0.1" # Optional, default. "0.0.0.0" to accept other devices
+  port: 3003 # Optional, change listening port
+  bodyLimit: "10mb" # Optional, default is 10mb (large contexts and base64 image input)
+  queueConcurrency: 4 # Optional, default. Parallel completions across conversations (each conversation stays serial). 1 restores fully serial behavior.
 ```
 
-Then run:
-
-```bash
-lumo_box server
-```
-
-Then, point your favorite OpenAI-compatible app to `http://yourhost:3003/v1` and provide your API key.
-See [API clients](#api-clients) for some inspiration.
-
-> **Security:** Keep your API key private and make sure lumo-box is only accessible from your local network, not the internet.
-
-#### Security and privacy defaults
-
-- **This machine only.** The server listens on `127.0.0.1` by default. Set `server.host: "0.0.0.0"` (or `BOX_HOST`) to accept other devices, and use a long random API key: lumo-box warns at startup when the key is the example value or short.
-- **Web UI.** `/config`, `/auth`, `/logs`, `/health`, `/metrics`, restart and update open without a key only from this machine, addressed as `localhost` / `127.0.0.1`. Other devices are sent to `/ui-login`, which asks for the API key once and sets an HttpOnly, `SameSite=Strict` cookie (derived from the key, not the key itself). Requests naming another host are refused (DNS rebinding), and state-changing requests from other sites are refused (CSRF). Scripts can still use `Authorization: Bearer <key>`.
-- **Host-only settings.** Settings that could hand over the machine or the Proton session can only be changed in `config.yaml` on the host. The web UI shows them read-only, and `PUT /v1/config` and import refuse them. They cover the update source (`updates.repository`, `updates.dockerSocket`), spawned executables (`auth.login.binaryPath`), the browser that receives the Proton session (`auth.browser.*`), secret and log paths, `log.messageContent` and `server.host`.
-- **No Docker socket by default.** `docker-compose.yml` does not mount `/var/run/docker.sock`, which is root-equivalent on the host. See [docs/updates.md](docs/updates.md).
-- **No conversation content in logs.** With `log.messageContent: false` (default), prompts, replies, tool arguments, search queries and tool results are logged only as `[hidden: N chars]`, including on the `/logs` page.
-- **No third-party requests.** The web UI uses local fonts only; lumo-box talks to Proton (`lumo.proton.me`, `account.proton.me`) and, for update checks, GitHub.
-- **Lumo encryption is kept.** Every request uses Lumo's U2L encryption (images included), as in Proton's own web client. See Proton's [security model](https://proton.me/blog/lumo-security-model).
+> **Security:** Keep your API key private and make sure lumo-box is only accessible from your local network, not the internet. Full defaults: [docs/security.md](docs/security.md).
 
 > **Tip:** Run `lumo_box server` as a docker service or use a tool like nohup to run it in the background.
+
+### Overriding shared options per mode
+
+Options in the sections `log`, `conversations`, `commands` and `pacing` can be set globally (used by server and CLI), and can optionally be overwritten within `cli` and `server`.  
+For example: set the default log output to your terminal at the `info` level, while the CLI logs to a file instead.
+
+```yaml
+log:
+  # Levels: trace, debug, info, warn, error, fatal
+  level: "info"
+  # "stdout" or "file"
+  target: "stdout"
+
+cli:
+  log:
+    filePath: "lumo-box-cli.log"
+```
 
 ### CLI
 
@@ -217,7 +183,7 @@ lumo_box "make me laugh"   # one-time prompt
 To give Lumo access to your files and let it execute commands locally, set `cli.localActions.enabled: true` in `config.yaml` (see [Local Actions](#local-actions-cli)).  
 You can ask Lumo to give you a demo of its capabilities, or see this [demo chat](docs/demo-cli-chat.md).
 
-### In-chat commands
+## In-chat commands
 
 Both CLI and API accept slash commands (or the `commands.wakeword` prefix, default `lumo_box`).
 
@@ -233,103 +199,31 @@ Both CLI and API accept slash commands (or the `commands.wakeword` prefix, defau
 | `/logout`        | Revoke session, delete tokens, then exit the process                                      |
 | `/quit`          | Exit the app (CLI only; runs `/save` if sync is on)                                       |
 
-## Configuration
+## Advanced
 
-Add configuration options to `config.yaml`. Find all options in [`config.defaults.yaml`](config.defaults.yaml), but don't edit this file directly.
-
-Below is a non-exhaustive overview of the most common config sections and their options. Except for some auth settings (which are set by `lumo_box auth`), all settings are optional. Sync, native web search, and native image tools stay off until you turn them on. Client `tools[]` are honored by default (`customTools.enabled: true`).
-
-### Global options
-
-Options in sections `log`, `conversations` and `commands` can be set globally (used by server and CLI), and can optionally be overwritten within `cli` and `server`.  
-For example: set the default log output to your terminal at the `info` level, while the CLI logs to a file instead.
-
-```yaml
-log:
-  # Levels: trace, debug, info, warn, error, fatal
-  level: "info"
-  # "stdout" or "file"
-  target: "stdout"
-
-cli:
-  log:
-    filePath: "lumo-box-cli.log"
-```
-
-### Images
-
-Lumo can generate, edit and describe images. Enable the native image tools (off by default; uses your Lumo image allowance):
-
-```yaml
-server:
-  enableImageTools: true
-  bodyLimit: "10mb" # images travel base64-encoded; follow-ups resend them
-```
-
-Only the image tools the latest user message calls for are offered:
-
-- `generate_image` when it asks for a picture ("draw a cat", "generate an image of…", "create an app icon");
-- `describe_image` when it attaches an image, plus `edit_image` only if it asks to change that picture ("change the shirt colour in this photo"). A screenshot attached for context is never edited;
-- `edit_image` + `describe_image` when it directly answers an assistant message that showed an image and asks for a change ("make it blue").
-
-None are offered on agent background requests (OpenCode title generation, compaction), on bounces, or on tool-loop steps after an image was generated, so agents don't get unrequested images. Each request that offers some logs `Offering image tools on this request` with the list.
-
-Inbound (vision): OpenAI `image_url` / `input_image` parts with base64 `data:` URLs (jpeg, png, gif, webp) are forwarded as Lumo images. With encryption on (the default), image bytes are U2L-encrypted with the per-request key exactly like the web client; plaintext images are never sent. Remote http(s) URLs are not fetched (no SSRF from the proxy). Like the web client, only the 10 most recent images of a conversation are sent. Images are not persisted or synced. The default `server.bodyLimit` of `10mb` covers typical screenshots; raise it for batches of large photos.  
-Outbound: generated images are streamed as markdown data URLs (`![lumo:<id>](data:image/jpeg;base64,...)`), decrypted in the proxy with the per-request key. The `lumo:<id>` alt text is the Proton image id: when the client sends that assistant message back, the proxy replays it like the web client (a `<lumo-image source="assistant">` marker plus the encrypted bytes), so a later `edit_image` / `describe_image` can find it. The stored conversation keeps only the marker, not the bytes.
+Short overviews here; each topic links to a full page in [docs/](docs/).
 
 ### Request Pacing
 
-To be gentle on Proton's servers, lumo-box spaces out every outgoing completion (chat, title, bounces) with human-like timing instead of firing them back-to-back. All knobs live under `server.pacing`:
+To be gentle on Proton's servers, lumo-box spaces out every outgoing completion (chat, title, bounces) with human-like timing instead of firing them back-to-back: a minimum interval plus skewed random jitter, simulated reading/typing pauses, occasional long "got distracted" pauses, burst-aware spacing and a quiet-hours multiplier, with exponential backoff on 429/5xx. All knobs live under `server.pacing`. Like `log`, `conversations` and `commands`, pacing can be overridden per mode with `server.pacing:` / `cli.pacing:` in config.yaml.
 
-```yaml
-server:
-  pacing:
-    enabled: true
-    minIntervalMs: 750 # minimum gap between two consecutive requests (ms)
-    minJitterMs: 250 # random extra delay before each request (ms),
-    maxJitterMs: 2000 # drawn between min and max
-    jitterSkew: 1.6 # >1: mostly short waits, occasional longer ones
-    longPauseChance: 0.05 # rare "got distracted" pause ...
-    longPauseMinMs: 15000 # ... lasting somewhere between min and max
-    longPauseMaxMs: 60000
-    readingPause:
-      enabled: true # wait as if skimming the previous reply first
-      charsPerSec: 120 # simulated reading speed
-      maxMs: 8000 # cap on that wait
-    circadian:
-      enabled: true # slow down at night (local time)
-      multiplier: 2.5 # wait multiplier during quiet hours
-      startHour: 23
-      endHour: 7
-    typingPause:
-      enabled: true # wait as if typing the outgoing message first
-      charsPerSec: 200 # simulated typing speed
-      maxMs: 10000 # cap on that wait
-    processingPause:
-      enabled: true # short random pause for machine-fed turns
-      minMs: 500 # bounces and tool-result continuations pay this
-      maxMs: 2500 # instead of a (wrong) typing pause
-    burst:
-      enabled: true # quicker replies mid-conversation, longer after idle
-      gapMs: 180000 # idle time that ends a burst
-      activeIntervalMs: 400 # relaxed minimum interval inside a burst
-      resumeDelayMs: 4000 # extra wait when a burst resumes
-    retry:
-      maxAttempts: 3 # retries with exponential backoff on 429/5xx answers
-      initialDelayMs: 1000 # first backoff delay, doubles per attempt
-      maxDelayMs: 30000 # cap on the doubled delay
-      jitterFraction: 0.25 # +- jitter on each backoff delay
-    noise:
-      speedJitterFraction: 0.4 # +- on the simulated reading/typing speed
-      skipReadingChance: 0.2 # chance the reading pause is skipped (a glance)
-      skipTypingChance: 0.1 # chance the typing pause is skipped (a paste)
-      sigma: 0.12 # multiplicative wobble on the total wait
-      intervalJitterFraction: 0.35 # +- on the enforced minimum interval itself
-```
+Full walkthrough with the annotated YAML example: [docs/pacing.md](docs/pacing.md).
 
-The pieces stack: skewed jitter keeps most waits short with occasional dawdles, a small chance of a long distraction pause, a reading wait that scales with the previous reply, a typing wait that scales with the outgoing message, burst-aware spacing that mirrors a real back-and-forth, and a night-time multiplier. When Proton still answers with 429 or a 5xx error, the request is retried with exponential backoff instead of failing straight through, so an agent loop cannot hammer the API with immediate re-dispatches. A noise layer randomizes every otherwise-fixed component — reading and typing speed, occasional skipped pauses, even the enforced minimum interval — so observed timings neither correlate perfectly with message sizes nor repeat across sessions. The typing simulation only applies to genuine user input: bounces, title requests and tool-result continuations are machine-fed turns nobody types, so they get no typing pause at all. t-time multiplier during quiet hours.
+### Images
 
-Like `log` and `conversations`, pacing can be overridden per mode with `server.pacing:` / `cli.pacing:` in config.yaml.
+Lumo can generate, edit and describe images (enable `server.enableImageTools`; off by default, uses your Lumo image allowance). Inbound OpenAI `image_url` / `input_image` parts are forwarded as U2L-encrypted Lumo images; generated images come back as markdown data URLs and are replayed to Lumo on follow-ups. Tool selection is deliberately conservative so agents don't get unrequested images.
+
+Full details: [docs/images.md](docs/images.md).
+
+### Model Tiers and Thinking Mode
+
+lumo-box maps the OpenAI `model` field to a Lumo 2.0 tier (`lumo`, `lumo-lite`, `lumo-max`, `apertus-15`) and `reasoning_effort` to Lumo's binary thinking mode. Defaults, extra model aliases and auto-advertised `-thinking` variants are configurable under `server.reasoning` / `extraModels`.
+
+Field mappings, config example and known limitations: [docs/models.md](docs/models.md).
+
+### Context window
+
+The window is **256.0K tokens** — what the Lumo app shows as "context use for this conversation", and what `/v1/models` advertises per entry as `context_window` (262144) and `max_tokens` (26214). When the bar is full, Lumo summarizes older messages itself; lumo-box does not run that summarizer. Use the integer forms as OpenCode `limit.context` / `limit.output` or OpenClaw `contextWindow` / `maxTokens` — see [OpenCode](docs/opencode.md) and [OpenClaw](docs/openclaw.md).
 
 ### Web Search
 
@@ -345,119 +239,25 @@ cli:
 
 In plain chat these tools are always offered. On agent requests (the client sends its own tools, e.g. OpenCode), they are only offered when the latest user message asks for something online ("search the web", "latest version of…", news, weather, stock prices, bitcoin). They are never offered on title/compaction requests or bounces, so tool-loop steps don't trigger off-topic searches. Each agent request that offers them logs `Offering web search tools on this agent request`.
 
-### Model Tiers and Thinking Mode
-
-lumo-box maps standard OpenAI request fields to Lumo 2.0's model tier and answer mode:
-
-- `model`: `lumo` (Proton auto-routes), `lumo-lite`, `lumo-max`, or `apertus-15`. `apertus` and `apertus-1.5` map to `apertus-15`. These are advertised on `/v1/models`; an unknown model returns HTTP 400.
-- `reasoning_effort`: accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `default`. `high`/`xhigh` turn thinking on, `none`/`minimal` turn it off (aliases exist for client compatibility, e.g. OpenCode's per-model toggle), `default` uses the configured default. In the Responses API, use `reasoning.effort` instead.
-
-Defaults and surfacing are configurable:
-
-```yaml
-server:
-  # Tier used when a request omits the model field: auto, lumo-lite, lumo-max, apertus-15
-  defaultModelTier: "auto"
-  # Models advertised on /v1/models and accepted in the model field
-  allowedModels: ["lumo", "lumo-lite", "lumo-max", "apertus-15"]
-  reasoning:
-    # Used when a request omits reasoning_effort: "none" or "high".
-    # Default none = compact/fast. lumo-max still thinks when effort is omitted.
-    default: "none"
-    # Forward Lumo's thinking tokens as delta.reasoning_content (streaming)
-    # or message.reasoning_content (non-streaming). On by default; thinking
-    # itself stays off (reasoning.default: "none").
-    surfaceThinking: true
-```
-
-Add your own names that pick a real Lumo tier and a thinking default. They show up on `/v1/models`. A request `reasoning_effort` still wins, unless the entry sets `pinned: true` — pinned models force their mode and ignore the client's effort.
-
-With `server.reasoning.autoVariants: true` (default), every allowed model also gets an automatically advertised `-thinking` twin that always thinks, even when a client sends `reasoning_effort: "none"`.
-
-```yaml
-server:
-  extraModels:
-    - id: lumo-lite-thinking
-      model: lumo-lite
-      reasoning: high
-    - id: lumo-max-reasoning
-      model: lumo-max
-      reasoning: high
-    - id: lumo-max-fast
-      model: lumo-max
-      reasoning: none
-```
-
-> **Note:** Availability of `lumo-max` and thinking mode depends on your Proton plan. Requests are end-to-end encrypted the same way as the rest of lumo-box.
-
-**Known limitations:**
-
-- `low`/`medium`/`high` effort values are equivalent: Lumo only has binary thinking on/off.
-- `"none"` is a lumo-box extension; standard OpenAI clients don't send it. Default is compact (no think). `lumo-max` still thinks when effort is omitted; send `reasoning_effort: "none"` to turn that off.
-- `reasoning_content` follows Deepseek's convention, not the OpenAI spec. It works with clients that support it (Cursor, Open WebUI with Deepseek config). With `server.reasoning.surfaceThinking: true`, the Responses API emits `reasoning_text` parts.
-
-### Context window
-
-Yes: the window is **256.0K tokens**. That is what the Lumo app shows as "context use for this conversation". The OpenAI facade has no such meter (`/v1/models` is only `id` / `owned_by`).
-
-Lumo's own copy:
-
-> Lumo can only process a limited amount of information per conversation. This is what currently occupies that space; when it is full, older messages are automatically summarized so you can keep chatting.
-
-Example from the app:
-
-|                                 |        |
-| ------------------------------- | ------ |
-| **99.0K / 256.0K tokens (39%)** |        |
-| Conversation                    | 99.0K  |
-| Files                           | 0      |
-| Reserved, to keep chatting      | 25.6K  |
-| Free space                      | 131.4K |
-
-25.6K reserved + conversation + files + free = 256.0K. The reserve is 10% of the window, so chatting can continue; when the bar is full, Lumo summarizes older messages. lumo-box does not run that summarizer.
-
-Client catalogs need integers. **256.0K = 262144** (256 × 1024). **25.6K = 26214**. Set those as OpenCode `limit.context` / `limit.output` or OpenClaw `contextWindow` / `maxTokens`. See [OpenCode](docs/opencode.md) and [OpenClaw](docs/openclaw.md).
-
 ### Instructions
 
-Customize instructions with `server.instructions.template` and `cli.instructions.template`. See [`config.defaults.yaml`](config.defaults.yaml) for more options.
+Customize the system instructions with `server.instructions.template` and `cli.instructions.template` (see [`config.defaults.yaml`](config.defaults.yaml) for all options). Instructions from API clients are inserted into the main template — prefer setting personal preferences in your API client and keep `server.instructions` for the internal interaction between Lumo and lumo-box.
 
-Instructions from API clients will be inserted in the main template. If you can, put instructions on personal preferences within your API client and only use `server.instructions` to define the internal interaction between Lumo and lumo-box.
-
-> **Note:** Under the hood, lumo-box injects instructions into normal messages (the same way it is done in Lumo's webclient). Instructions set in the webclient's personal or project settings will be ignored and left unchanged.
+> **Note:** Under the hood, lumo-box injects instructions into normal messages (the same way the official web client does it). Instructions set in the web client's personal or project settings will be ignored and left unchanged.
 
 ### Custom Tools (Server)
 
-Let Lumo use tools provided by your OpenAI-compatible client. On by default.
+Let Lumo use tools provided by your OpenAI-compatible client (on by default, `server.customTools.enabled`). `tool_choice` (`auto` / `none` / `required` / named function) is honored via extra instructions.
 
-```yaml
-server:
-  customTools:
-    enabled: true # default; set false to ignore client tools[]
-```
+> **Warning:** Custom tool support is experimental and can fail in various ways.
 
-`tool_choice` (`auto` / `none` / `required` / named function) is honored via extra instructions. Lumo must emit one raw JSON line (`{"name":"user:…","arguments":{…}}`). See [Custom Tools](docs/custom-tools.md).
-
-> **Warning:** Custom tool support is experimental and can fail in various ways. Experiment with `server.instructions` settings to improve results.
+Setup and troubleshooting: [docs/custom-tools.md](docs/custom-tools.md).
 
 ### Local Actions (CLI)
 
-Let Lumo read, create and edit files, and execute commands on your machine:
+Let Lumo read, create and edit files, and execute commands on your machine (`cli.localActions.enabled: true`). The CLI always asks for confirmation before executing commands or applying file changes; file reads are automatic. Executors (`bash`, `python`, `sh` by default) are configurable.
 
-```yaml
-cli:
-  localActions:
-    enabled: true
-    fileReads:
-      enabled: true
-    executors:
-      bash: ["bash", "-c"]
-      python: ["python", "-c"]
-```
-
-The CLI always asks for confirmation before executing commands or applying file changes. File reads are automatic.  
-Configure available languages for your system in `executors`. By default, `bash`, `python`, and `sh` are enabled.  
-See [Local Actions](docs/local-actions.md) for further configuration and troubleshooting.
+Further configuration and troubleshooting: [docs/local-actions.md](docs/local-actions.md).
 
 ### Conversation Sync
 
@@ -471,33 +271,17 @@ conversations:
 
 > **Warning:** Projects in Lumo have a limit on the number of conversations per project. When hit, sync will fail. Deleting conversations won't help. Use a new `projectName` as a workaround. See [#16](https://github.com/banter240/lumo-box/issues/16).
 
+More: [docs/conversations.md](docs/conversations.md).
+
+### Security and privacy defaults
+
+lumo-box ships hardened: the server listens on `127.0.0.1` only, the remote web UI is gated by the API key, machine- and session-critical settings are host-only, conversation content never reaches the logs, and Lumo's U2L encryption (images included) is kept on every request.
+
+The complete list of defaults, plus Docker and vault caveats: [docs/security.md](docs/security.md).
+
 ## API clients
 
-The server implements a subset of OpenAI-compatible endpoints and has so far been tested with a handful of clients only.
-
-| Endpoint                    | Description                                                                                                                                                                                                                  |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/chat/completions` | [OpenAI chat completions](https://platform.openai.com/docs/api-reference/chat/create) (`response_format` json_schema / json_object is emulated)                                                                              |
-| `POST /v1/responses`        | [OpenAI responses API](https://platform.openai.com/docs/api-reference/responses/create)                                                                                                                                      |
-| `GET /v1/models`            | List available models (`lumo`, `lumo-lite`, `lumo-max`, `apertus-15`; `-thinking` variants appear automatically when `reasoning.autoVariants` is on). Each entry includes `context_window` (262144) and `max_tokens` (26214) |
-| `GET /v1/models/:id`        | Single model                                                                                                                                                                                                                 |
-| `GET /health`               | Health check (`status`, version, queue, auth, update)                                                                                                                                                                        |
-| `GET /v1/update`            | GitHub update check (`?refresh=1` to bypass cache)                                                                                                                                                                           |
-| `POST /v1/update`           | Pull GHCR and recreate this container (needs docker.sock)                                                                                                                                                                    |
-| `GET /auth`                 | Proton login page (Docker / Portainer)                                                                                                                                                                                       |
-| `POST /auth/login`          | Same login, JSON body                                                                                                                                                                                                        |
-| `POST /auth/logout`         | Sign out (no API key; server stays up)                                                                                                                                                                                       |
-| `GET /config`               | Edit `config.yaml` (toggles / text; API key is write-only)                                                                                                                                                                   |
-| `GET /v1/config`            | Config fields as JSON (`server.apiKey` is never returned)                                                                                                                                                                    |
-| `PUT /v1/config`            | Save selected keys or `{ resetAll: true }` (keeps apiKey); hot-reloads in-memory settings (restart only needed for the listen port)                                                                                          |
-| `GET /v1/config/export`     | JSON snapshot of every override (`?secrets=true` to include them)                                                                                                                                                            |
-| `POST /v1/config/import`    | Merge a snapshot (`{ snapshot, dryRun }` — dryRun validates and reports without writing)                                                                                                                                     |
-| `GET /logs`                 | Live log viewer page (level filter, search, auto-scroll)                                                                                                                                                                     |
-| `GET /v1/logs`              | Log stream (SSE, `?level=` filter; redacted ring buffer)                                                                                                                                                                     |
-| `GET /v1/auth/status`       | Session / sync-capability                                                                                                                                                                                                    |
-| `POST /v1/auth/refresh`     | Force token refresh                                                                                                                                                                                                          |
-| `POST /v1/auth/logout`      | Revoke session and exit the process                                                                                                                                                                                          |
-| `GET /metrics`              | [Prometheus metrics](docs/development.md#metrics) (off by default)                                                                                                                                                           |
+The server implements a subset of OpenAI-compatible endpoints (plus local endpoints for health, auth, config and logs) and has so far been tested with a handful of clients only. The full endpoint table lives in [docs/api.md](docs/api.md).
 
 Following API clients have been tested and are known to work.
 
@@ -553,33 +337,11 @@ Please share your experiences with new API clients (both issues and successes) i
 
 ## Docker
 
-It is recommended to run lumo-box's server in a Docker container.
+It is recommended to run lumo-box's server in a Docker container. The quick version is at the top under [Quick Start (Docker)](#quick-start-docker--recommended); this section has the details.
 
-### Install
+The `lumo_box` container runs the GHCR tag from `.env` (`BOX_IMAGE`), not the git branch. Default is `:latest` (main / stable); the dev track is `BOX_IMAGE=ghcr.io/banter240/lumo-box:dev`.
 
-```bash
-git clone https://github.com/banter240/lumo-box.git
-cd lumo-box
-git checkout dev
-# Create secret key to encrypt the token vault (or alternatively, use another secrets manager)
-mkdir -p secrets && chmod 700 secrets
-openssl rand -base64 32 > secrets/lumo-vault-key
-chmod 600 secrets/lumo-vault-key
-cp -n .env.example .env
-# Compose bind-mounts this file. If it is missing, Docker creates a directory.
-touch config.yaml
-```
-
-The lumo_box runs the GHCR tag in `.env` (`BOX_IMAGE`), not the git branch. Default is `:latest` (main / stable). **dev** is `:dev`.
-
-Self-update is optional and uses **this** container plus the Docker socket (no extra updater). Full split: [Updates](docs/updates.md).
-
-```bash
-# .env — which GHCR image tag to run (stable/main → :latest, dev → :dev)
-# BOX_IMAGE=ghcr.io/banter240/lumo-box:latest
-```
-
-Update with `docker compose pull && docker compose up -d`. The **Update** button / `/update apply` (pull that tag and recreate `lumo-box`) need the Docker socket, which is root-equivalent on the host, so `docker-compose.yml` leaves that mount commented out. See [docs/updates.md](docs/updates.md) before enabling it.
+Self-update is optional and uses **this** container plus the Docker socket (no extra updater). The socket is root-equivalent on the host, so `docker-compose.yml` leaves that mount commented out — see [docs/updates.md](docs/updates.md) before enabling it. Updating without it: `docker compose pull && docker compose up -d`.
 
 Manual pull still works:
 
@@ -592,16 +354,22 @@ docker compose up -d lumo_box
 
 ### Configure
 
-Create `config.yaml`:
+Create `config.yaml` with an API key of your own:
+
+```bash
+openssl rand -hex 32   # paste the result below
+```
 
 ```yaml
 server:
-  apiKey: "your-secret-api-key-here"
+  apiKey: "<generated-key>" # mirror this value in every client
 ```
 
-> **Security:** Keep your API key private and make sure lumo-box is only accessible from your local network, not the internet. Disable docker port forwarding if API clients belong to the same docker network.
+> **Security:** The API key guards BOTH the API and the remote web UI (`/ui-login` unlocks config/auth/logs from other devices), and the login vault (`secrets/lumo-vault-key` + `vault.enc`) holds a live Proton session — treat both like your account itself. Keep lumo-box off the internet; disable Docker port forwarding if API clients belong to the same Docker network. Full defaults: [docs/security.md](docs/security.md).
 >
 > The image sets `BOX_HOST=0.0.0.0` so the published port works. Requests from outside the container count as other devices: the web UI at `http://<host>:3003/config` first asks for the API key at `/ui-login`. To keep the port off your network, publish it as `127.0.0.1:3003:3003`.
+
+Settings UI: `http://<host>:3003/config` (see [Configuration](docs/config.md)).
 
 ### Authenticate
 
@@ -614,10 +382,8 @@ docker compose up -d lumo_box
 
 Type your Proton email, password, and 2FA if you use it. No extra Chromium container.
 
-Settings UI: `http://<host>:3003/config` (see [Configuration](docs/config.md)).
-
 <details>
-<summary><strong>CAPTCHA, 2028 abuse lock, or hardware-key login</strong></summary>
+<summary><strong>CAPTCHA, 2028 abuse lock, or hardware-key login (browser sidecar)</strong></summary>
 
 First try logging in to [lumo.proton.me](https://lumo.proton.me) in a normal browser from the **same internet** as the server, then `/auth` again.
 
@@ -665,6 +431,43 @@ docker compose run --rm -it -v ./some-dir:/dir/ lumo_box cli
 > - Lumo will not have access to your files unless you mount a directory.
 > - The image is Alpine-based, so your system may not have the commands Lumo tries to run. You can change config options `cli.localActions.executors` and `cli.instructions.forLocalActions` to be more explicit what commands Lumo should use, or you can rebase the `Dockerfile`.
 
+## Troubleshooting
+
+<details>
+<summary><strong>I'm asked to enter a CAPTCHA</strong></summary>
+
+Log in to Proton in a regular browser from the same IP first. This often clears the challenge. If you're still hit with a CAPTCHA challenge after, you might want to try an [alternative auth method](docs/authentication.md).
+</details>
+
+<details>
+<summary><strong>Why do I have to enter my password?</strong></summary>
+
+Proton's security model doesn't allow for a simple OAuth authentication. Your credentials are not saved or logged, and security tokens are stored encrypted.
+Open `/auth` and use **Start Proton sign-in** (any device). Password on that page is optional. That does not sync Proton chat history. `lumo_box auth rclone` is a last-resort fallback.
+
+See [docs/authentication.md](docs/authentication.md) for details and troubleshooting.
+</details>
+
+<details>
+<summary><strong>I get an error saying no secure key storage is available.</strong></summary>
+
+By default, lumo-box encrypts tokens with a key in your OS keychain. Without a keychain, the first `/auth` login writes `auth.vault.keyFilePath` (32 bytes, mode 0600) if that path is writable. Docker Compose still needs `secrets/lumo-vault-key` on the host because it mounts the file. To pre-create a key:
+
+```bash
+openssl rand -base64 32 > /path/to/your/lumo-vault-key
+chmod 600 /path/to/your/lumo-vault-key
+```
+
+And add to `config.yaml`:
+
+```yaml
+auth:
+  vault:
+    keyFilePath: "/path/to/your/lumo-vault-key"
+```
+
+</details>
+
 ## Further Reading
 
 See [docs/](docs/) for detailed documentation:
@@ -672,6 +475,11 @@ See [docs/](docs/) for detailed documentation:
 - [Authentication](docs/authentication.md): Auth methods, setup and troubleshooting
 - [Configuration](docs/config.md): `config.yaml` and the `/config` page
 - [Updates](docs/updates.md): GitHub check, Docker-socket self-update, Update button
+- [Request Pacing](docs/pacing.md): Human-like timing, all `server.pacing` knobs
+- [Images](docs/images.md): Vision input and native image tools
+- [Model Tiers and Thinking Mode](docs/models.md): `model` / `reasoning_effort` mapping, extra models
+- [API Endpoints](docs/api.md): Full endpoint table
+- [Security](docs/security.md): Security and privacy defaults
 - [Conversations](docs/conversations.md): Conversation persistence and sync
 - [Custom Tools](docs/custom-tools.md): Tool support for API clients
 - [Home Assistant Guide](docs/howto-home-assistant.md): Use Lumo as your Voice Assistant
