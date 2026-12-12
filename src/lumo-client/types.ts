@@ -124,10 +124,7 @@ export type { LumoModelTier };
 
 /** Terminal states of a completion; maps to OpenAI finish_reason. */
 export type FinishState =
-  | "stop"
-  | "length"
-  | "content_filter"
-  | "limit_reached";
+  "stop" | "length" | "content_filter" | "limit_reached";
 
 /**
  * Usage/limit info from the chat/completions `usage` SSE chunk.
@@ -139,6 +136,9 @@ export type FinishState =
  */
 export interface LumoUsage {
   completion_tokens?: number;
+  /** Reasoning tokens reported alongside completion_tokens when present:
+   * the share of this completion's budget the thinking block spent. */
+  completion_tokens_details?: { reasoning_tokens?: number } | null;
   /** Real prompt size when the usage chunk carries one; else the estimate. */
   prompt_tokens?: number;
   /** Sum as reported by the backend when present. */
@@ -210,4 +210,8 @@ export interface ChatResult {
   _nativeToolCallForBounce?: ParsedToolCall;
   /** Why the reply ended; maps to the OpenAI finish_reason. */
   finishState?: FinishState;
+  /** Server ended the completion at its hard output-token cap
+   * (16384 observed); with reasoning on, thinking usually consumed
+   * the whole budget. Drives the thinking-cap guard in chatWithHistory. */
+  outputCapHit?: boolean;
 }

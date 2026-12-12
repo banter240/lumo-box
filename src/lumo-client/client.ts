@@ -136,6 +136,10 @@ interface CompletionResult {
   overflowMessage?: string;
   /** Local estimate the request was planned against (calibration input). */
   estimatedPromptTokens?: number;
+  /** Server ended the completion at its hard output-token cap
+   * (16384 observed); with reasoning on, thinking usually consumed
+   * the whole budget. Drives the thinking-cap guard in chatWithHistory. */
+  outputCapHit?: boolean;
 }
 
 /** Terminal states of a completion; maps to OpenAI finish_reason. */
@@ -168,6 +172,16 @@ function buildBounceInstruction(toolCall: ParsedToolCall): string {
 const TRANSIENT_COMPLETION_ERROR_RE =
   /(timed out waiting for capacity|please try again|temporarily unavailable|overloaded|fetch failed|network|econnreset|econnrefused|etimedout|epipe|socket hang up|terminated|aborted|timed out waiting for response data)/i;
 
+/** Observed server-side completion cap (slot-3023 log, 2026-12-12: two
+ * generations ended at exactly 16384 completion_tokens with
+ * reasoning_tokens >= 16331 and 0-162 chars of visible reply). The cap
+ * counts ALL output tokens of one completion — reasoning, visible text
+ * and tool-call arguments — per turn, not per channel; thinking is just
+ * the usual dominant consumer. Neither the wire nor any upstream client
+ * sends max_tokens, so this is a Proton-side limit a request cannot
+ * raise. Used only for detection and honest finish_reason surfacing. */
+const OUTPUT_TOKEN_CAP = 16384;
+
 /** Attached by processStream: whether output was already streamed to the client. */
 interface RetryableErrorInfo {
   hadPartialOutput?: boolean;
@@ -188,6 +202,31 @@ function buildAnnounceBounceInstruction(): string {
   return (
     "Note: your last message announced a tool action but did not emit a tool call. " +
     "Output the tool call NOW as JSON text in a ```json code block. No preamble."
+  );
+}
+
+/** Footer appended to the reply when this turn ended at the output-token
+ * cap. The cap counts ALL output of one completion (reasoning, visible
+ * text, tool-call args), so the hint names the dominant consumer the
+ * usage chunk actually reports — "your thinking ate the budget" when it
+ * did, "this turn was too long" when it didn't. Never "continue where
+ * you stopped": the next request needs a shorter path, not a rerun. */
+function buildOutputCapFooter(reasoningTokens: number | undefined): string {
+  if (
+    reasoningTokens !== undefined &&
+    reasoningTokens >= OUTPUT_TOKEN_CAP / 2
+  ) {
+    return (
+      "\n\n[System] Your thinking block consumed the entire output budget for this " +
+      "reply (server cap: 16384 completion tokens per turn), so the answer was cut " +
+      "before it started. Answer again, drastically shorter: skip or condense the " +
+      "reasoning and give the final response directly."
+    );
+  }
+  return (
+    "\n\n[System] This reply hit the server's output-token cap (16384 completion " +
+    "tokens per turn) and was cut off. Answer again, drastically shorter: give the " +
+    "essential result directly, drop elaboration."
   );
 }
 
@@ -248,6 +287,10 @@ export class LumoClient {
     let streamEnded = false;
     let finishState: FinishState = "stop";
     let overflowMessage: string | undefined;
+    // Set by the usage chunk: the server hard-caps completions at
+    // THINKING_OUTPUT_CAP tokens; at that point reasoning has usually
+    // consumed the whole budget and the reply is empty or cut mid-sentence.
+    let outputCapHit = false;
     // File paths of generated images, appended after the reply (footer).
     const pendingDiskNotes: string[] = [];
 
@@ -400,6 +443,12 @@ export class LumoClient {
         }
         case "usage":
           usage = msg.usage;
+          if (
+            typeof usage?.completion_tokens === "number" &&
+            usage.completion_tokens >= OUTPUT_TOKEN_CAP
+          ) {
+            outputCapHit = true;
+          }
           if (usage?.remaining_limits) {
             const gauges = getMetrics()?.lumoRemainingLimits;
             for (const [bucket, remaining] of Object.entries(
@@ -499,6 +548,7 @@ export class LumoClient {
         native: nativeToolProcessor.getResult(),
         finishState,
         overflowMessage,
+        outputCapHit,
       };
     } catch (error) {
       // Clean retry (nothing emitted) vs. mid-answer failure.
@@ -630,20 +680,27 @@ export class LumoClient {
       turns: processedTurns as unknown as LumoApiGenerationRequest["turns"],
       options: { tools: params.tools },
       ...(encryption
-        ? { request_key: encryption.requestKeyEncB64, request_id: encryption.requestId }
+        ? {
+            request_key: encryption.requestKeyEncB64,
+            request_id: encryption.requestId,
+          }
         : {}),
     };
     const body = toChatCompletionsBody(generationRequest, {
       modelTier: params.tier,
       enableReasoning: params.enableReasoning,
-      clientTools: (mergedClientTools ?? []) as unknown as ChatCompletionsFunctionTool[],
+      clientTools: (mergedClientTools ??
+        []) as unknown as ChatCompletionsFunctionTool[],
       // Headless: pin the configured identity (server.clientType, default
       // lumo_desktop). The upstream default (isDesktopEnvironment()
       // ? LumoDesktop : Frontend) would always resolve to 'frontend' in Node.
       clientType: getClientType() as LumoClientType,
       ...(params.target ? { target: params.target } : {}),
       ...(encryption
-        ? { requestKey: encryption.requestKeyEncB64, requestId: encryption.requestId }
+        ? {
+            requestKey: encryption.requestKeyEncB64,
+            requestId: encryption.requestId,
+          }
         : {}),
     });
 
@@ -1063,6 +1120,40 @@ export class LumoClient {
       );
     }
 
+    // Output-cap guard: the server ended this completion at its hard
+    // per-turn output cap (16384 completion tokens — reasoning, visible
+    // text and tool-call args all count). The reply is empty or severed
+    // mid-sentence; "stop" would tell the agent everything is fine.
+    // Surface it as length AND tell the model, in-band, how to avoid the
+    // repeat — the next request with the same history needs a shorter
+    // path, not a continuation of the same overlong turn.
+    if (
+      main.outputCapHit &&
+      main.finishState === "stop" &&
+      main.native.clientToolCalls.length === 0 &&
+      !main.native.toolCall
+    ) {
+      const reasoningTokens =
+        main.usage?.completion_tokens_details?.reasoning_tokens;
+      logger.warn(
+        {
+          conversationId,
+          completionTokens: main.usage?.completion_tokens,
+          reasoningTokens,
+          reasoningPresent: Boolean(main.reasoning),
+          contentLength: main.content.length,
+        },
+        "Completion hit the server output-token cap; surfacing as length",
+      );
+      main.finishState = "length";
+      main.overflowMessage =
+        "Generation ended at the server's completion-token cap; this turn's " +
+        "total output (reasoning included) exhausted the budget.";
+      const footer = buildOutputCapFooter(reasoningTokens);
+      main.content += footer;
+      onChunk?.(footer);
+    }
+
     // Quota transparency (upstream usageLimitsStore): one line per
     // request with what Proton actually booked, so a burn-down is visible
     // in logs instead of only in Prometheus gauges.
@@ -1077,7 +1168,9 @@ export class LumoClient {
           promptTokens: u.prompt_tokens,
           cachedTokens: cached,
           freshTokens:
-            typeof u.prompt_tokens === "number" ? u.prompt_tokens - cached : undefined,
+            typeof u.prompt_tokens === "number"
+              ? u.prompt_tokens - cached
+              : undefined,
           completionTokens: u.completion_tokens,
           remaining: u.remaining_limits,
         },

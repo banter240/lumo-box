@@ -198,6 +198,144 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     expect(res.usage).toBeUndefined();
   });
 
+  describe("output-cap guard (16384 completion-token per-turn server cap)", () => {
+    // Wire shape observed in production (slot-3023, 2026-12-12): the
+    // server ends a generation at exactly 16384 completion_tokens with
+    // reasoning_tokens >= 16331 and 0-162 chars of visible reply.
+    // The cap counts ALL output of the turn — reasoning, visible text
+    // and tool-call arguments.
+    const capUsage = {
+      object: "CompletionChunk",
+      model: "lumo-max",
+      choices: [{ index: 0, delta: {} }],
+      usage: {
+        completion_tokens: 16384,
+        prompt_tokens: 57848,
+        total_tokens: 74232,
+        prompt_tokens_details: { cached_tokens: 57408 },
+        completion_tokens_details: { reasoning_tokens: 16331 },
+        remaining_limits: { lite: 888, max: 657, images: 200 },
+        applied_limit_category: "max",
+      },
+      finish_reason: "stop",
+    };
+
+    it("marks an empty cap-hit reply as length and appends the corrective footer", async () => {
+      const { client } = makeClient(() => [
+        cc({ reasoning: "long thinking".repeat(100) }),
+        capUsage,
+      ]);
+      const res = await client.chatWithHistory([
+        { role: Role.User, content: "hi" },
+      ]);
+      expect(res.finishState).toBe("length");
+      expect(res.message.content).toContain("[System]");
+      expect(res.message.content).toContain("output budget");
+    });
+
+    it("blames the thinking block when reasoning dominated the budget", async () => {
+      const { client } = makeClient(() => [
+        cc({ reasoning: "long thinking".repeat(100) }),
+        capUsage,
+      ]);
+      const res = await client.chatWithHistory([
+        { role: Role.User, content: "hi" },
+      ]);
+      expect(res.message.content).toContain("thinking block");
+    });
+
+    it("gives the generic turn-too-long hint when reasoning did NOT dominate", async () => {
+      const { client } = makeClient(() => [
+        cc({ content: "a long-winded answer ".repeat(400) }),
+        {
+          ...capUsage,
+          usage: {
+            ...capUsage.usage,
+            completion_tokens_details: { reasoning_tokens: 200 },
+          },
+        },
+      ]);
+      const res = await client.chatWithHistory([
+        { role: Role.User, content: "hi" },
+      ]);
+      expect(res.finishState).toBe("length");
+      expect(res.message.content).toContain(
+        "hit the server's output-token cap",
+      );
+      expect(res.message.content).not.toContain("thinking block");
+    });
+
+    it("marks a partially streamed cap-hit reply the same way", async () => {
+      const { client } = makeClient(() => [
+        cc({ content: "partial answ" }),
+        capUsage,
+      ]);
+      const res = await client.chatWithHistory([
+        { role: Role.User, content: "hi" },
+      ]);
+      expect(res.finishState).toBe("length");
+      expect(res.message.content.startsWith("partial answ")).toBe(true);
+      expect(res.message.content).toContain("[System]");
+    });
+
+    it("streams the footer to onChunk so the agent sees it live", async () => {
+      const { client } = makeClient(() => [cc({ content: "" }), capUsage]);
+      const seen: string[] = [];
+      await client.chatWithHistory(
+        [{ role: Role.User, content: "hi" }],
+        (chunk) => seen.push(chunk),
+      );
+      const joined = seen.join("");
+      expect(joined).toContain("[System]");
+      expect(joined).toContain("output budget");
+    });
+
+    it("leaves sub-cap completions untouched (stop, no footer)", async () => {
+      const { client } = makeClient(() => [
+        cc({ content: "A normal answer." }),
+        {
+          ...capUsage,
+          usage: {
+            ...capUsage.usage,
+            completion_tokens: 9479,
+            completion_tokens_details: { reasoning_tokens: 9024 },
+          },
+        },
+      ]);
+      const res = await client.chatWithHistory([
+        { role: Role.User, content: "hi" },
+      ]);
+      expect(res.finishState).toBe("stop");
+      expect(res.message.content).toBe("A normal answer.");
+    });
+
+    it("does not rewrite a real context-length overflow (already length)", async () => {
+      const { client } = makeClient(() => [
+        cc({ content: "half an answer" }),
+        {
+          object: "CompletionChunk",
+          model: "lumo-max",
+          choices: [{ index: 0, delta: {} }],
+          finish_reason: null,
+        },
+        {
+          object: "CompletionChunk",
+          model: "lumo-max",
+          choices: [{ index: 0, delta: {} }],
+          error: {
+            message: "This model's maximum context length is 262144 tokens.",
+            code: "context_length_exceeded",
+          },
+        },
+      ]);
+      const res = await client.chatWithHistory([
+        { role: Role.User, content: "hi" },
+      ]);
+      expect(res.finishState).toBe("length");
+      expect(res.message.content).toBe("half an answer");
+    });
+  });
+
   it("backs off and retries on 429, then succeeds", async () => {
     let calls = 0;
     const { client, api } = makeClient(() => {
