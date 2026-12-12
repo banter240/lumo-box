@@ -112,3 +112,65 @@ export function turnsFromMessages(messages: Message[]): Turn[] {
     content: content ?? "",
   }));
 }
+
+/**
+ * Structural contract both store backends satisfy for the shared
+ * method bodies below. Keeps the backends decoupled (no inheritance:
+ * the fallback must stay usable when the primary stack is broken)
+ * while the identical logic lives once.
+ */
+export interface AppendCapableStore {
+  getOrCreate(id: string): unknown;
+  appendMessages(id: string, turns: unknown[]): unknown[];
+  setTitle(id: string, title: string): void;
+  appendAssistantResponse(
+    id: string,
+    data: { content: string },
+    status: "succeeded" | "failed",
+    semanticId?: string,
+  ): unknown;
+}
+
+/**
+ * Shared implementation of appendAssistantToolCalls: one assistant
+ * message per tool call, JSON-serialized, keyed by call_id.
+ */
+export function appendAssistantToolCallsImpl<S extends AppendCapableStore>(
+  store: S,
+  id: string,
+  toolCalls: Array<{ name: string; arguments: string; call_id: string }>,
+): void {
+  for (const tc of toolCalls) {
+    store.appendAssistantResponse(
+      id,
+      { content: serializeToolCall(tc) },
+      "succeeded",
+      tc.call_id,
+    );
+  }
+}
+
+/**
+ * Shared implementation of createFromTurns: deterministic id from the
+ * effective title, populate, set title, log.
+ */
+export function createFromTurnsImpl<S extends AppendCapableStore>(
+  store: S,
+  deterministicUUID: (input: string) => string,
+  turns: Turn[],
+  title?: string,
+): { conversationId: string; title: string } {
+  const effectiveTitle = effectiveSaveTitle(turns, title);
+  const conversationId = deterministicUUID(`save:${effectiveTitle}`);
+
+  store.getOrCreate(conversationId);
+  store.appendMessages(conversationId, turns);
+  store.setTitle(conversationId, effectiveTitle);
+
+  logger.info(
+    { conversationId, title: effectiveTitle, turnCount: turns.length },
+    "Created conversation from turns",
+  );
+
+  return { conversationId, title: effectiveTitle };
+}

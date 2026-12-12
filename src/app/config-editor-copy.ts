@@ -993,12 +993,12 @@ const COPY: Record<string, FieldCopy> = {
 
   "server.enableWebSearch": {
     label: "Native web search",
-    hint: "Lumo native web_search, weather, stock, crypto. On by default (desktop parity); the model decides per request whether to search.",
+    hint: "Lumo native web_search, weather, stock, crypto. On by default; the model decides per request whether to search.",
     more: "On: Lumo may call native web_search / weather / stock / crypto like the website — tools ride every request and the toggle is the single budget control (no per-message intent gating). That mixes with custom tools and can cause misrouted calls; set false to keep Lumo off the open web.",
   },
   "server.enableImageTools": {
     label: "Native image tools",
-    hint: "Lumo generate_image, edit_image, describe_image. On by default (desktop parity). Uses your Lumo image allowance.",
+    hint: "Lumo generate_image, edit_image, describe_image. On by default. Uses your Lumo image allowance.",
     more: "On: image tools ride every real user request like the Lumo website — the MODEL decides whether to call them, no keyword gating. Only helper requests (title/summary) and runaway agent tool loops (see imageToolsLoopCap) are excluded. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups. Off = no image tools advertised at all, image spending stays zero.",
   },
   "server.imagesDelivery": {

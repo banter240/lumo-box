@@ -8,7 +8,7 @@
  * only the data sources (documented per-section below):
  * - The skill catalogue + instructions come from our headless
  *   SkillSyncService (upstream: redux store + resolveSkillContext);
- * - File reads + script execution go through the desktop-parity
+ * - File reads + script execution go through the
  *   SkillCache (skills.rs contract) exactly like the webapp's
  *   LumoSkillRuntime bridge (syncBundle/executeScript/retain);
  * - Names stay private: the schemas never list skill names (they travel
@@ -187,7 +187,7 @@ export interface SkillToolContext {
   registry: () => ConnectorRegistry | undefined;
   /** Account scope for the SkillCache ("vault" while signed in). */
   account: () => string | null;
-  /** Conversation id threaded into approval requests (desktop parity). */
+  /** Conversation id threaded into approval requests. */
   conversationId?: string | null;
 }
 
@@ -213,10 +213,10 @@ const parseArgs = (raw: unknown): ToolCallArgs =>
 const errorResult = (error: string): string =>
   JSON.stringify({ ok: false, error });
 
-// ── Loop turn building (wire parity, unchanged from the skill_list era) ──
+// ── Loop turn building ──
 
 /** Build the native ToolCall + ToolResult turns feeding one executed skill
- * call back to Lumo. Frame parity: `{"id","name","arguments"}` with the id
+ * call back to Lumo. Wire frame: `{"id","name","arguments"}` with the id
  * present when a real (client-issued) call_id exists — the upstream encoder
  * only reads `arguments`, and synthetic ids are omitted (call-id.ts rules). */
 export function skillResultTurns(

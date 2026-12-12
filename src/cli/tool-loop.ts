@@ -46,7 +46,7 @@ function terminalApproval(
     const approved = trimmed.startsWith("y") || trimmed.startsWith("a");
     const always = trimmed.startsWith("a");
     rl.close();
-    // Desktop parity: "a" pins the connector+tool for this CLI session
+    // "a" pins the connector+tool for this CLI session
     // (ApprovalDecision::Always in src-tauri/tools/approvals.rs).
     registry.respondApproval(request.requestId, approved, always);
   });

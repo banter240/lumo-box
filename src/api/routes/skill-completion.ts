@@ -16,7 +16,7 @@
  * - Rounds are capped; a cap breach stops the loop and leaves remaining
  *   skill calls to be reported by the caller's normal error paths.
  * - Turns accumulate in place; conversation persistence of the intermediate
- *   round trips happens through runCompletionAndPersist's normal assistant
+ *   round trips happen through runCompletionAndPersist's normal assistant
  *   persist, which is skipped when only skill calls were emitted (the model
  *   produced no message text worth keeping — the official client behaves
  *   the same for tool-call-only replies).
@@ -46,7 +46,7 @@ export interface SkillCompletionOptions {
   enableReasoning: boolean;
   onReasoning?: (content: string) => void;
   clientTools?: FunctionTool[];
-  /** Threaded into approval payloads (desktop parity). Also feeds
+  /** Threaded into approval payloads. Also feeds
    * per-conversation budget calibration. Null = stateless request. */
   conversationId: string | null;
   /** Per-request project (x-lumo-project): new conversations land in the

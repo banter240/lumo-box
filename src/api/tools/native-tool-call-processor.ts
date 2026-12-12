@@ -119,7 +119,7 @@ function nativeActivityLabel(toolCall: ParsedToolCall): string {
 
 /**
  * Result label for one completed Cloud-native tool call — desktop
- * ThinkingPath parity (getToolCallContentLines): web_search results carry
+ * Mirrors upstream getToolCallContentLines: web_search results carry
  * their hit URLs, web_extract the extracted page URLs, weather/stock simply
  * confirm completion. Null = nothing worth surfacing for this tool.
  */
@@ -230,7 +230,7 @@ export class NativeToolCallProcessor {
     /** Live visibility hook for Cloud-NATIVE tool activity (web_search,
      * web_extract, proton_info, …). Fired once per parsed call/result with a
      * human-readable label; implementers forward to the reasoning/thinking
-     * channel (desktop ThinkingPath parity). Client-tool calls do NOT fire
+     * channel. Client-tool calls do NOT fire
      * this — they surface as function_call events on the routes. */
     private onNativeActivity?: (label: string) => void,
   ) {}
@@ -241,7 +241,7 @@ export class NativeToolCallProcessor {
       const toolCall = parseToolCallJson(json);
       if (!toolCall) continue;
 
-      // Desktop ThinkingPath parity: surface Cloud-native tool activity
+      // Surface Cloud-native tool activity
       // (web_search & friends) as live labels. Client-tool calls are exempt:
       // they already surface as function_call events on the routes.
       if (
@@ -310,7 +310,7 @@ export class NativeToolCallProcessor {
       if (!this.firstToolResult) {
         this.firstToolResult = json;
       }
-      // Desktop ThinkingPath parity (getToolCallContentLines): surface the
+      // Upstream getToolCallContentLines: surface the
       // RESULT of the pending Cloud-native call — search hits / extracted
       // URLs — so the thinking stream shows what was found, not only that
       // a search ran. Reset afterwards: one call, one result packet.
