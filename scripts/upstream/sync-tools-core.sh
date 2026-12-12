@@ -196,13 +196,19 @@ if command -v cargo >/dev/null 2>&1; then
     fi
 fi
 
-# keep UPSTREAM.md pointing at the new pin
+# keep UPSTREAM.md pointing at the new pin — hash AND release annotation,
+# both read from the clone still sitting in $TMP (removed on exit); the old
+# script replaced only the hash and left "release X.Y.Z" stranded (the
+# 0.5.11 sync kept advertising 0.5.10/2026-11-26).
 cd "$ROOT"
 prev=$(grep -oP 'commit \K[0-9a-f]{40}(?=[^)]*$)' crates/lumo-tools-core/UPSTREAM.md | head -1)
-if [ -n "$prev" ]; then
-    sed -i "s/$prev/$COMMIT/" crates/lumo-tools-core/UPSTREAM.md
+version=$(grep -m1 '^version = "' "$TMP/repo/src-tauri/Cargo.toml" | grep -oP '\d+\.\d+\.\d+')
+cdate=$(git -C "$TMP/repo" log -1 --format=%cs "$COMMIT")
+if [ -n "$prev" ] && [ -n "$version" ] && [ -n "$cdate" ]; then
+    sed -i "s|$prev\$|$COMMIT|" crates/lumo-tools-core/UPSTREAM.md
+    sed -i "\#$COMMIT\$/ { s/(release .*, .*)\$/(release $version, $cdate)/ }" crates/lumo-tools-core/UPSTREAM.md
 else
-    echo "warn: pin line not found in UPSTREAM.md — update the commit hash by hand" >&2
+    echo "warn: pin line/version/date incomplete — update hash and release annotation by hand" >&2
 fi
 
 echo ""

@@ -2,7 +2,7 @@
  * Fallback estimate when a usage chunk carries no prompt_tokens.
  * Derived from UTF-8 byte length (see estimatePromptTokens).
  *
- * auto: TOKEN_ESTIMATE in const.ts (4 bytes/token ÷ 0.435).
+ * auto: TOKEN_ESTIMATE in const.ts (4 bytes/token ÷ 0.79).
  * Factor 1.0 = that baseline. 0.9 = 90% of auto, not 90% of naive /4.
  * number: raw chars-per-token divisor, no calibration baked in.
  * off: 0.

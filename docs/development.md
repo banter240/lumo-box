@@ -73,11 +73,18 @@ npm run build:login          # or build:all (TS + Go)
 packages/
 ├── lumo/                      # @lumo/* - synced from Proton WebClients/applications/lumo/src/app/ (do not edit)
 └── proton/                    # @proton/* - synced from Proton WebClients/packages (do not edit)
+crates/
+├── lumo-tools-core/           # Rust tool engine — vendored from ProtonLumo/lumo-desktop
+│                              # src-tauri/src/tools (DO NOT EDIT; see crates/lumo-tools-core/UPSTREAM.md,
+│                              # refreshed by scripts/upstream/sync-tools-core.sh; seam deltas live in patches/)
+└── lumo-tools-core-napi/      # NAPI bindings exposing the crate to Node
 src/
 ├── box.ts                   # Entry point (CLI, server, auth)
 ├── api/                       # OpenAI-compatible API
-│   ├── routes/                # /v1/responses, /v1/chat-completions, /v1/config (+export/import),
-│   │                          # /v1/logs, /v1/update, /v1/models, /v1/auth/*, /health, /metrics
+│   ├── routes/                # /v1/responses, /v1/chat/completions, /v1/config (+export/import),
+│   │                          # /v1/logs, /v1/update, /v1/models, /v1/images/*, /v1/auth/*,
+│   │                          # /auth/* (webapp sign-in), /health, /metrics, webapp.ts (proxied web app)
+│   ├── model-windows.ts       # Live per-model context windows from Proton (fallback: constants)
 │   ├── tools/                 # Custom-tool detection, streaming tool-call scanner, bounce logic
 │   └── web-ui.ts              # Shared page shell (theme, chips, toasts)
 ├── app/                       # Shared application logic
@@ -90,15 +97,21 @@ src/
 │   ├── docker-update.ts       # docker.sock self-update (pull + one-shot updater)
 │   ├── log-broadcast.ts       # Redacted ring buffer feeding /v1/logs
 │   ├── commands.ts            # Slash commands (/save, /help, /logout, /update, etc.)
-│   ├── token-estimate.ts      # prompt_tokens estimation (OpenCode compaction)
+│   ├── token-estimate.ts      # prompt_tokens FALLBACK estimate (real values pass through)
 │   └── logger.ts              # Pino logger
 ├── cli/                       # CLI client (interactive mode, file ops, code execution)
 │   └── local-actions/         # bash/read/edit block handlers
-├── auth/                      # Authentication (login, browser, rclone)
+├── auth/                      # Authentication (login, browser)
 │   ├── browser/               # CDP-based browser token extraction
 │   ├── login/                 # Go SRP binary integration
 │   ├── rclone/                # Rclone config parsing
+│   ├── session-keys.ts        # Persisted-session blob decryption (payloadVersion 1/2/3)
 │   └── vault/                 # Encrypted credential storage (symlink-safe atomic writes)
+├── connectors/                # Host-side connector registry + approval gate (filesystem, bash, browser)
+├── skills/                    # Server-side Lumo skills: sync service, cache, native tool family
+├── proton/                    # Proton wire mirrors (chat-completions body, skill serialization, images)
+├── schedules/                 # Server-side schedule runner (webapp.schedules)
+├── webapp/                    # Desktop-parity webapp bridges
 ├── lumo-client/               # Bridge to Proton. Chat is U2L-encrypted by default
 ├── mock/                      # Mock mode: simulated API responses (encryption off)
 ├── conversations/             # Store + optional Proton sync (AEAD when sync is on)
@@ -133,7 +146,7 @@ Bypass authentication and use simulated Lumo responses for development:
 test:
   mock:
     enabled: true
-    scenario: "success"  # success, error, timeout, rejected, toolCall, misroutedToolCall, historyToolEcho, weeklyLimit, cycle
+    scenario: "success" # success, error, timeout, rejected, toolCall, misroutedToolCall, nativeClientToolCall, skillToolCall, mixedClientSkillCall, historyToolEcho, weeklyLimit, cycle, imageGeneration
 ```
 
 Encryption and conversation sync are disabled automatically. Scenarios are adapted from Proton WebClients `applications/lumo/src/app/mocks/handlers.ts`.
@@ -176,6 +189,7 @@ Set `log.dumpApiPath` to append one redacted JSON line per Proton call. Auth hea
 
 The server can expose Prometheus-compatible metrics at `/metrics`. To enable and configure:  
 `config.yaml`:
+
 ```yaml
 server:
   metrics:
@@ -190,14 +204,14 @@ A Grafana dashboard is included at [`grafana-lumo-box-dashboard.json`](../grafan
 
 Push to `dev` or `main` runs tests, then semantic-release (tag, CHANGELOG, GitHub Release, GHCR).
 
-- `dev` → `v0.7.0-dev.N` and `…/lumo-box:dev` (pre-release)
-- `main` → `v0.7.0` and `…/lumo-box:latest`
+- `dev` → `vX.Y.Z-dev.N` and `…/lumo-box:dev` (pre-release)
+- `main` → `vX.Y.Z` and `…/lumo-box:latest`
 
 The host runs a **pinned image**, not a git branch. Copy `.env.example` to `.env` and set `BOX_IMAGE` (`:latest` / main, or `:dev`). Create `config.yaml` before the first `compose up` (Docker would otherwise create a directory at that path).
 
 Self-update uses the Docker socket on the lumo_box container (see [Updates](updates.md)). There is no standing updater.
 
 ```bash
-docker pull ghcr.io/banter240/lumo-box:latest   # or :dev / :0.7.0
+docker pull ghcr.io/banter240/lumo-box:latest   # or :dev / :<released-version>
 docker compose up -d lumo_box
 ```

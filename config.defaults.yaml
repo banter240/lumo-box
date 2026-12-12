@@ -50,7 +50,7 @@ test:
   mock:
     # Enable mock mode: bypass authentication, return simulated Lumo responses
     enabled: false
-    # Scenario: success, error, timeout, rejected, toolCall, misroutedToolCall, historyToolEcho, weeklyLimit, cycle
+    # Scenario: success, error, timeout, rejected, toolCall, misroutedToolCall, nativeClientToolCall, skillToolCall, mixedClientSkillCall, historyToolEcho, weeklyLimit, cycle, imageGeneration
     scenario: "success"
 
 # Shared Logging Configuration (can be overridden in server/cli sections)
@@ -169,8 +169,9 @@ connectors:
 
 # Lumo skills (the Proton skill bundles behind the website's "skills"):
 # pulled from your account by the sync service, decrypted, and exposed to
-# API clients as a server-executed skill_run tool (desktop skills.rs
-# contract — executed through the bash connector's approval gate).
+# API clients as the server-executed use_skill / read_skill_file /
+# execute_skill_script tool family (desktop skills.rs contract — executed
+# through the bash connector's approval gate).
 skills:
   # Off by default: turning this on pulls your skills from Proton and
   # lets the model execute their scripts locally (subject to the bash
@@ -178,10 +179,6 @@ skills:
   enabled: false
   # How often the sync service polls Proton for skill changes (seconds).
   syncIntervalSec: 60
-  # true = offer the skill tool on agent requests only when the request
-  # plausibly wants a skill (mirrors the web-search intent gating, keeps
-  # plain coding sessions lean); false = always offer on tool requests.
-  intentGated: true
 
 # Server Configuration
 server:
@@ -452,14 +449,14 @@ server:
       # "never"   - never advertise native tools
       nativeTools: "auto"
 
-  # Prompt token estimation mode for OpenCode compaction.
-  # Proton doesn't report input tokens, so we estimate them to trigger compaction correctly.
-  #   "auto" - UTF-8 bytes / (4/0.435). Factor 1.0 = that baseline
-  #   (equals the old recommended factor 0.3 on the former x1.45 scale).
-  #   "off"  - prompt_tokens = 0 (compaction will not trigger)
+  # Prompt token estimation — FALLBACK only: Proton reports real
+  # prompt_tokens in the usage chunk and the proxy passes them through;
+  # the estimate below fires only when a usage chunk carries none.
+  #   "auto" - UTF-8 bytes / (4/0.79) ≈ 5.06 bytes/token. Factor 1.0 = that baseline.
+  #   "off"  - prompt_tokens = 0 when no real value exists (compaction will not trigger)
   #   number - raw chars-per-token divisor (no calibration baked in)
   promptTokenEstimation: "auto"
-  # Fine-tune relative to auto (x0.435 calibration). 1.0 = auto, 0.9 = 90% of auto, 1.1 = 110%.
+  # Fine-tune relative to auto (x0.79 calibration). 1.0 = auto, 0.9 = 90% of auto, 1.1 = 110%.
   promptTokenEstimationFactor: 1.0
 
   instructions:

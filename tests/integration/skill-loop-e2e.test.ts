@@ -10,8 +10,8 @@
  * scenario (round 1: use_skill call, round 2: text quoting the result).
  *
  * Config harness: same vi.mock pattern as tests/unit/skill-tools.test.ts —
- * getSkillsConfig mocked on (enabled/intentGated off so the schemas are
- * always appended in native mode); everything else passes through the
+ * getSkillsConfig mocked on (enabled so the
+ * schemas are always appended in native mode); everything else passes through the
  * real config initialized by tests/setup.ts.
  */
 
@@ -86,9 +86,6 @@ describe("skill loop e2e (skillToolCall scenario)", () => {
     cfgMocks.getSkillsConfig.mockReturnValue({
       enabled: true,
       syncIntervalSec: 60,
-      // Off so the schemas ride along on every native request in this
-      // suite; the intent-gated behavior is covered by skill-tools.test.ts.
-      intentGated: false,
     });
     const stub = stubRuntime([
       {
@@ -248,7 +245,6 @@ describe("skill loop e2e (mixedClientSkillCall scenario)", () => {
     cfgMocks.getSkillsConfig.mockReturnValue({
       enabled: true,
       syncIntervalSec: 60,
-      intentGated: false,
     });
     const stub = stubRuntime([
       {

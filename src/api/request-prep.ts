@@ -185,9 +185,10 @@ const NATIVE_TOOL_PIN_INSTRUCTION =
   "When you need a tool, ALWAYS use the native function-calling mechanism (the provided tool schemas). NEVER emit tool calls as JSON text or code fences.";
 
 /** Append the server-executed skill tool schemas to a native-mode prepared
- * request. Gating (getSkillsConfig): enabled only; on agent requests
- * (intentGated) only when the latest user message plausibly asks for
- * skill/plugin work — same shape as web search's asksForWeb gate. Nothing
+ * request. Gating (getSkillsConfig): enabled only — when a catalogue
+ * exists, every native-mode request with tools[] gets the skill family
+ * (the old intent heuristic starved skill-driven research; same call as
+ * web search). Nothing
  * is injected into the instructions: the schemas ARE the protocol.
  *
  * Prepared mid-pipeline by the routes AFTER tryPrepareTools so it can also

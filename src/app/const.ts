@@ -34,7 +34,8 @@ export const CDP = {
   DOCKER: `http://browser:${PORTS.CDP}`,
 } as const;
 
-/** Prompt-token estimate (Proton does not report prompt_tokens). */
+/** Prompt token estimate — fallback only (real prompt_tokens pass through
+ * when Proton's usage chunk reports them). */
 export const TOKEN_ESTIMATE = {
   /** Naive ASCII-ish guess. */
   NAIVE_BYTES_PER_TOKEN: 4,
