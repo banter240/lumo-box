@@ -12,17 +12,25 @@ Description: Fix IndexedDB transaction auto-commit issues for indexeddbshim
    promise-based instead of the executor anti-pattern
  - softDeleteSpaceCascade: Batch operations with Promise.all
  .
- Superseded by upstream: markAsSynced rewrite (hunk dropped), softDelete
- noop guards for message/conversation/space (upstream now skips itself).
+ 2026-12-11 addition (prod crash fix, slot-3020): a push saga hitting an
+ auto-committed shared tx during the 2501 space cascade killed the whole
+ bridge via unhandledRejection -> process.exit. Layered mitigation:
+ - StoreOperations.healTx: detect dead shared transactions via the shim's
+   __active/__handlerActive/__committed flags and transparently reopen a
+   fresh transaction (covers add/update/getById/getAll/filter/delete/...)
+ - StoreOperations add/update: error-driven retry on a fresh tx when
+   TransactionInactiveError slips through the flag check (engines without
+   shim flags: browsers, fake-indexeddb)
+ - executeWithRetry: treat TransactionInactiveError as retriable with a
+   short backoff instead of letting it kill the calling saga
 Origin: other
 ---
  indexedDb/db.ts | 0
  1 file changed
 
-diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 --- a/indexedDb/db.ts
 +++ b/indexedDb/db.ts
-@@ -1,357 +1,460 @@
+@@ -1,357 +1,517 @@
 -import isEqual from 'lodash/isEqual';
 +import isEqual from "lodash/isEqual";
  
@@ -281,7 +289,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +    tx?: IDBTransaction,
 +  ): Promise<void> {
 +    try {
-+      tx ??= await this.getTransaction("readwrite");
++      tx = await this.healTx(tx, "readwrite");
 +      const store = tx.objectStore(this.config.storeName);
 +      console.log(`Adding ${this.config.type} ${object.id}`);
 +
@@ -310,6 +318,14 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +        };
 +      });
 +    } catch (error) {
++      // lumo-box addition: see update() — retry once on a fresh tx.
++      if (tx && this.isTransactionInactiveError(error)) {
++        console.warn(
++          `[LumoDB] ${this.config.type} add on inactive tx, retrying on a fresh one (id=${object.id})`,
++        );
++        const cleanedObject = this.config.cleanFunction({ ...object, dirty });
++        return this.add(cleanedObject, { dirty }, undefined);
++      }
 +      throw this.wrapError(error, `add ${this.config.type}`);
      }
 +  }
@@ -342,7 +358,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +    tx?: IDBTransaction,
 +  ): Promise<void> {
 +    try {
-+      tx ??= await this.getTransaction("readwrite");
++      tx = await this.healTx(tx, "readwrite");
 +      const store = tx.objectStore(this.config.storeName);
 +      console.log(`Updating ${this.config.type} ${object.id}`);
 +
@@ -365,6 +381,17 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +        };
 +      });
 +    } catch (error) {
++      // lumo-box addition: a shared tx that was auto-committed by
++      // indexeddbshim between the heal check and the put surfaces here as
++      // TransactionInactiveError. Retry once on a fresh tx — in
++      // single-threaded Node the old tx is finished either way.
++      if (tx && this.isTransactionInactiveError(error)) {
++        console.warn(
++          `[LumoDB] ${this.config.type} update on inactive tx, retrying on a fresh one (id=${object.id})`,
++        );
++        const cleanedObject = this.config.cleanFunction({ ...object, dirty });
++        return this.update(cleanedObject, { dirty }, undefined);
++      }
 +      throw this.wrapError(error, `update ${this.config.type}`);
      }
 +  }
@@ -393,7 +420,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -        }
 +  async getById(id: string, tx?: IDBTransaction): Promise<T | undefined> {
 +    try {
-+      tx ??= await this.getTransaction("readonly");
++      tx = await this.healTx(tx, "readonly");
 +      const store = tx.objectStore(this.config.storeName);
 +
 +      return await new Promise<T | undefined>((resolve, reject) => {
@@ -435,7 +462,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -        }
 +  async getAll(tx?: IDBTransaction): Promise<T[]> {
 +    try {
-+      tx ??= await this.getTransaction("readonly");
++      tx = await this.healTx(tx, "readonly");
 +      const store = tx.objectStore(this.config.storeName);
 +
 +      return await new Promise<T[]>((resolve, reject) => {
@@ -465,7 +492,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -        }
 +  async getAllIds(tx?: IDBTransaction): Promise<string[]> {
 +    try {
-+      tx ??= await this.getTransaction("readonly");
++      tx = await this.healTx(tx, "readonly");
 +      const store = tx.objectStore(this.config.storeName);
 +      return (await requestToPromise(store.getAllKeys())) as string[];
 +    } catch (error) {
@@ -495,7 +522,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +    tx?: IDBTransaction,
 +  ): Promise<T[]> {
 +    try {
-+      tx ??= await this.getTransaction("readonly");
++      tx = await this.healTx(tx, "readonly");
 +      const store = tx.objectStore(this.config.storeName);
 +      const matches: T[] = [];
 +      await withCursor(store, async (cursor) => {
@@ -532,7 +559,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -        }
 +  async delete(id: string, tx?: IDBTransaction): Promise<void> {
 +    try {
-+      tx ??= await this.getTransaction("readwrite");
++      tx = await this.healTx(tx, "readwrite");
 +      const store = tx.objectStore(this.config.storeName);
 +      console.log(`Deleting ${this.config.type} ${id}`);
 +
@@ -564,7 +591,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +    value: any,
 +    tx?: IDBTransaction,
 +  ): Promise<T[]> {
-+    tx ??= await this.getTransaction("readonly");
++    tx = await this.healTx(tx, "readonly");
 +    const store = tx.objectStore(this.config.storeName);
 +    const index = store.index(indexName);
 +
@@ -587,7 +614,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +    value: any,
 +    tx?: IDBTransaction,
 +  ): Promise<void> {
-+    tx ??= await this.getTransaction("readwrite");
++    tx = await this.healTx(tx, "readwrite");
 +    const store = tx.objectStore(this.config.storeName);
 +    const index = store.index(indexName);
 +
@@ -608,7 +635,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +  }
 +
 +  async getMultiple(ids: string[], tx?: IDBTransaction): Promise<T[]> {
-+    tx ??= await this.getTransaction("readonly");
++    tx = await this.healTx(tx, "readonly");
 +    const store = tx.objectStore(this.config.storeName);
 +
 +    const results = await Promise.all(
@@ -633,36 +660,8 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +              reject();
              };
 -        });
-+          }),
-+      ),
-+    );
-+
-+    return results.filter(isNonNullable);
-+  }
-+
-+  private async getTransaction(
-+    mode: IDBTransactionMode,
-+  ): Promise<IDBTransaction> {
-+    return (await this.db).transaction(this.config.storeName, mode);
-+  }
-+
-+  async markAsSynced1(
-+    snapshot: T,
-+    resourceType: ResourceType,
-+    tx?: IDBTransaction,
-+  ): Promise<boolean> {
-+    tx ??= await this.getTransaction("readwrite");
-+    const id = snapshot.id;
-+
-+    console.log(`Marking ${resourceType} ${id} as synced`);
-+
-+    const objectInDb = await this.getById(id, tx);
-+    if (!objectInDb) {
-+      throw new Error(
-+        `Error while marking ${resourceType} as synced: ${id} does not exist in db`,
-+      );
-     }
- 
+-    }
+-
 -    async deleteByIndex(indexName: string, value: any, tx?: IDBTransaction): Promise<void> {
 -        tx ??= await this.getTransaction('readwrite');
 -        const store = tx.objectStore(this.config.storeName);
@@ -678,18 +677,8 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -        }).then(() => {
 -            console.log(`All ${this.config.type} items with ${indexName}=${value} deleted successfully!`);
 -        });
-+    // Compare the objects without the dirty flag
-+    const { dirty: _dirty1, ...cleanSnapshot } = snapshot;
-+    const { dirty: _dirty2, ...cleanInDb } = objectInDb;
-+    const hasChanged = !isEqual(cleanSnapshot, cleanInDb);
-+
-+    if (hasChanged) {
-+      console.log(
-+        `${resourceType} ${id} has changed while we were persisting it remotely. Will try again soon`,
-+      );
-+      return false;
-     }
- 
+-    }
+-
 -    async getMultiple(ids: string[], tx?: IDBTransaction): Promise<T[]> {
 -        tx ??= await this.getTransaction('readonly');
 -        const store = tx.objectStore(this.config.storeName);
@@ -712,10 +701,95 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -                        };
 -                    })
 -            )
--        );
-+    const store = tx.objectStore(this.config.storeName);
++          }),
++      ),
++    );
++
++    return results.filter(isNonNullable);
++  }
++
++  private async getTransaction(
++    mode: IDBTransactionMode,
++  ): Promise<IDBTransaction> {
++    return (await this.db).transaction(this.config.storeName, mode);
++  }
++
++  // lumo-box addition: indexeddbshim (Node/SQLite) auto-commits a transaction
++  // at the first non-IDB await, so a tx handed in by callers like
++  // softDeleteSpaceCascade dies mid-flight and the next store operation
++  // throws TransactionInactiveError. Detect that up front and transparently
++  // replace the dead tx with a fresh one (safe in single-threaded Node: the
++  // old tx either already committed or rolled back — nothing is lost).
++  // Falls back to the original tx on engines without the shim's flags
++  // (browsers, fake-indexeddb) — there the error-driven retry in
++  // add/update/delete and executeWithRetry handles the rare race instead.
++  private async healTx(tx: IDBTransaction | undefined, mode: IDBTransactionMode): Promise<IDBTransaction> {
++    if (tx) {
++      const shimTx = tx as unknown as { __active?: boolean; __handlerActive?: boolean; __committed?: boolean };
++      if (
++        shimTx.__active === false ||
++        shimTx.__handlerActive === false ||
++        shimTx.__committed === true
++      ) {
++        console.warn(
++          `[LumoDB] ${this.config.type}: transaction went inactive (indexeddbshim auto-commit), reopening`,
+         );
++        return this.getTransaction(mode);
++      }
++      return tx;
++    }
++    return this.getTransaction(mode);
++  }
  
 -        return results.filter(isNonNullable);
++  private isTransactionInactiveError(error: unknown): boolean {
++    return (
++      !!error &&
++      typeof error === "object" &&
++      ((error as { name?: string }).name === "TransactionInactiveError" ||
++        new RegExp("transaction which is currently not active", "i").test(
++          String((error as { message?: string }).message ?? ""),
++        ))
++    );
++  }
++
++  async markAsSynced1(
++    snapshot: T,
++    resourceType: ResourceType,
++    tx?: IDBTransaction,
++  ): Promise<boolean> {
++    tx = await this.healTx(tx, "readwrite");
++    const id = snapshot.id;
++
++    console.log(`Marking ${resourceType} ${id} as synced`);
++
++    const objectInDb = await this.getById(id, tx);
++    if (!objectInDb) {
++      throw new Error(
++        `Error while marking ${resourceType} as synced: ${id} does not exist in db`,
++      );
+     }
+ 
+-    private async getTransaction(mode: IDBTransactionMode): Promise<IDBTransaction> {
+-        return (await this.db).transaction(this.config.storeName, mode);
++    // Compare the objects without the dirty flag
++    const { dirty: _dirty1, ...cleanSnapshot } = snapshot;
++    const { dirty: _dirty2, ...cleanInDb } = objectInDb;
++    const hasChanged = !isEqual(cleanSnapshot, cleanInDb);
++
++    if (hasChanged) {
++      console.log(
++        `${resourceType} ${id} has changed while we were persisting it remotely. Will try again soon`,
++      );
++      return false;
+     }
+ 
+-    async markAsSynced1(snapshot: T, resourceType: ResourceType, tx?: IDBTransaction): Promise<boolean> {
+-        tx ??= await this.getTransaction('readwrite');
+-        const id = snapshot.id;
++    const store = tx.objectStore(this.config.storeName);
+ 
+-        console.log(`Marking ${resourceType} ${id} as synced`);
 +    try {
 +      await requestToPromise(store.put(cleanInDb));
 +      console.log(`Marked ${resourceType} ${id} as synced`);
@@ -723,19 +797,9 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +    } catch (e) {
 +      console.error(`Error while marking ${resourceType} ${id} as synced:`, e);
 +      return false;
-     }
++    }
 +  }
  
--    private async getTransaction(mode: IDBTransactionMode): Promise<IDBTransaction> {
--        return (await this.db).transaction(this.config.storeName, mode);
--    }
--
--    async markAsSynced1(snapshot: T, resourceType: ResourceType, tx?: IDBTransaction): Promise<boolean> {
--        tx ??= await this.getTransaction('readwrite');
--        const id = snapshot.id;
--
--        console.log(`Marking ${resourceType} ${id} as synced`);
--
 -        const objectInDb = await this.getById(id, tx);
 +  async markAsSynced(
 +    snapshot: T,
@@ -756,7 +820,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
          }
  
          // Compare the objects without the dirty flag
-@@ -360,1336 +463,1694 @@
+@@ -360,1336 +520,1713 @@
          const hasChanged = !isEqual(cleanSnapshot, cleanInDb);
  
          if (hasChanged) {
@@ -1009,6 +1073,19 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -                console.warn('[LumoDB] Database connection closed unexpectedly. Attempting to reconnect...');
 -                void this.handleConnectionLoss();
 -            };
+-
+-            // Monitor for version changes from other tabs
+-            database.onversionchange = () => {
+-                console.warn('[LumoDB] Database version changed by another tab. Closing connection...');
+-                database.close();
+-                void this.handleConnectionLoss();
+-            };
+-        } catch (error) {
+-            console.error('[LumoDB] Failed to setup connection monitoring:', error);
+-            // If initial connection fails, try to reconnect
+-            void this.handleConnectionLoss();
+-        }
+-    };
 +  private db: Promise<IDBDatabase>;
 +  private readonly spaceStore: StoreOperations<SerializedSpace>;
 +  private readonly conversationStore: StoreOperations<SerializedConversation>;
@@ -1069,18 +1146,11 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +        void this.handleConnectionLoss();
 +      };
  
--            // Monitor for version changes from other tabs
--            database.onversionchange = () => {
--                console.warn('[LumoDB] Database version changed by another tab. Closing connection...');
--                database.close();
--                void this.handleConnectionLoss();
--            };
--        } catch (error) {
--            console.error('[LumoDB] Failed to setup connection monitoring:', error);
--            // If initial connection fails, try to reconnect
--            void this.handleConnectionLoss();
+-    private handleConnectionLoss = async () => {
+-        if (this.isReconnecting) {
+-            console.log('[LumoDB] Reconnection already in progress, skipping...');
+-            return;
 -        }
--    };
 +      // Monitor for version changes from other tabs
 +      database.onversionchange = () => {
 +        console.warn(
@@ -1096,21 +1166,13 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +    }
 +  };
  
--    private handleConnectionLoss = async () => {
--        if (this.isReconnecting) {
--            console.log('[LumoDB] Reconnection already in progress, skipping...');
--            return;
--        }
+-        this.isReconnecting = true;
+-        this.reconnectAttempts++;
 +  private handleConnectionLoss = async () => {
 +    if (this.isReconnecting) {
 +      console.log("[LumoDB] Reconnection already in progress, skipping...");
 +      return;
 +    }
- 
--        this.isReconnecting = true;
--        this.reconnectAttempts++;
-+    this.isReconnecting = true;
-+    this.reconnectAttempts++;
  
 -        if (this.reconnectAttempts > this.maxReconnectAttempts) {
 -            console.error('[LumoDB] Max reconnection attempts reached. Please refresh the page.');
@@ -1123,6 +1185,14 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -            );
 -            return;
 -        }
++    this.isReconnecting = true;
++    this.reconnectAttempts++;
+ 
+-        // Calculate exponential backoff delay
+-        const delay = this.baseReconnectDelay * Math.pow(2, this.reconnectAttempts - 1);
+-        console.log(
+-            `[LumoDB] Attempting reconnection ${this.reconnectAttempts}/${this.maxReconnectAttempts} in ${delay}ms...`
+-        );
 +    if (this.reconnectAttempts > this.maxReconnectAttempts) {
 +      console.error(
 +        "[LumoDB] Max reconnection attempts reached. Please refresh the page.",
@@ -1139,11 +1209,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +      return;
 +    }
  
--        // Calculate exponential backoff delay
--        const delay = this.baseReconnectDelay * Math.pow(2, this.reconnectAttempts - 1);
--        console.log(
--            `[LumoDB] Attempting reconnection ${this.reconnectAttempts}/${this.maxReconnectAttempts} in ${delay}ms...`
--        );
+-        await new Promise((resolve) => setTimeout(resolve, delay));
 +    // Calculate exponential backoff delay
 +    const delay =
 +      this.baseReconnectDelay * Math.pow(2, this.reconnectAttempts - 1);
@@ -1179,7 +1245,23 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +    }
 +  };
  
--        await new Promise((resolve) => setTimeout(resolve, delay));
+-        try {
+-            // Create a new database connection
+-            this.db = this.openDb(this.userId);
+-            await this.setupConnectionMonitoring();
+-
+-            // Update store operations with new connection
+-            this.updateStoreConnections();
+-
+-            console.log('[LumoDB] Successfully reconnected to database');
+-            this.reconnectAttempts = 0;
+-            this.isReconnecting = false;
+-
+-            // Dispatch success event
+-            window.dispatchEvent(
+-                new CustomEvent('indexeddb-reconnected', {
+-                    detail: { message: 'Database connection restored' },
+-                })
 +  private updateStoreConnections = () => {
 +    // Update the db reference in all store operations
 +    (this.spaceStore as any).db = this.db;
@@ -1206,41 +1288,32 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 +          errorMessage.includes("Connection to Indexed Database") ||
 +          errorMessage.includes("UnknownError") ||
 +          error?.name === "UnknownError";
++        // lumo-box addition: indexeddbshim auto-commits shared transactions
++        // at the first non-IDB await, surfacing as TransactionInactiveError
++        // (possibly wrapped by StoreOperations.wrapError, which preserves
++        // the name). Retrying reopens the operation on a fresh transaction
++        // instead of killing the saga — and through it the whole process.
++        const isInactiveTxError = error?.name === "TransactionInactiveError";
 +
-+        if (isConnectionError && attempt < maxRetries) {
-+          console.warn(
-+            `[LumoDB] ${operationName} failed with connection error (attempt ${attempt}/${maxRetries}). Retrying...`,
-+          );
- 
--        try {
--            // Create a new database connection
--            this.db = this.openDb(this.userId);
--            await this.setupConnectionMonitoring();
--
--            // Update store operations with new connection
--            this.updateStoreConnections();
--
--            console.log('[LumoDB] Successfully reconnected to database');
--            this.reconnectAttempts = 0;
--            this.isReconnecting = false;
--
--            // Dispatch success event
--            window.dispatchEvent(
--                new CustomEvent('indexeddb-reconnected', {
--                    detail: { message: 'Database connection restored' },
--                })
--            );
++        if (
++          (isConnectionError || isInactiveTxError) &&
++          attempt < maxRetries
++        ) {
++          if (isInactiveTxError) {
++            // No reconnection needed — the database itself is fine, only
++            // the transaction handle died. Brief delay to let interleaved
++            // cascade work drain, then the operation runs on a fresh tx.
++            console.warn(
++              `[LumoDB] ${operationName} hit an inactive transaction (attempt ${attempt}/${maxRetries}). Retrying...`,
+             );
 -        } catch (error) {
 -            console.error('[LumoDB] Reconnection attempt failed:', error);
 -            this.isReconnecting = false;
 -            // Try again
-+          // Trigger reconnection if not already in progress
-+          if (!this.isReconnecting) {
-             void this.handleConnectionLoss();
+-            void this.handleConnectionLoss();
 -        }
 -    };
-+          }
- 
+-
 -    private updateStoreConnections = () => {
 -        // Update the db reference in all store operations
 -        (this.spaceStore as any).db = this.db;
@@ -1249,10 +1322,20 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -        (this.attachmentStore as any).db = this.db;
 -        (this.assetStore as any).db = this.db;
 -    };
--
++            await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
++            continue;
++          }
++          console.warn(
++            `[LumoDB] ${operationName} failed with connection error (attempt ${attempt}/${maxRetries}). Retrying...`,
++          );
+ 
 -    private async executeWithRetry<T>(operation: () => Promise<T>, operationName: string, maxRetries = 3): Promise<T> {
 -        let lastError: Error | undefined;
--
++          // Trigger reconnection if not already in progress
++          if (!this.isReconnecting) {
++            void this.handleConnectionLoss();
++          }
+ 
 -        for (let attempt = 1; attempt <= maxRetries; attempt++) {
 -            try {
 -                return await operation();
@@ -2328,7 +2411,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -        for (const attachment of attachments) {
 -            await this.softDeleteAttachment(attachment.id, { dirty }, tx);
 -        }
--
+ 
 -        // Finally soft delete the space itself
 -        await this.softDeleteSpace(spaceId, { dirty }, tx);
 -    };
@@ -2343,7 +2426,7 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -    ): Promise<boolean> => {
 -        return this.conversationStore.markAsSynced(conversationSnapshot, 'conversation', tx);
 -    };
- 
+-
 -    public markMessageAsSynced = async (messageSnapshot: SerializedMessage, tx?: IDBTransaction): Promise<boolean> => {
 -        return this.messageStore.markAsSynced(messageSnapshot, 'message', tx);
 -    };
@@ -2985,12 +3068,12 @@ diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 -            })
 -        );
 -    };
--
+ 
 -    public getAllSkillAssets = async (): Promise<SerializedSkillAsset[]> => {
 -        const tx = (await this.db).transaction([SKILL_ASSET_STORE], 'readonly');
 -        return requestToPromise(tx.objectStore(SKILL_ASSET_STORE).getAll() as IDBRequest<SerializedSkillAsset[]>);
 -    };
- 
+-
 -    /** Clears the dirty flags of what was pushed, unless the skill was edited again since. */
 -    public markSkillSynced = async (skillId: SkillId, pushedUpdatedAt: string, assetIds: string[]): Promise<void> => {
 -        const tx = (await this.db).transaction([SKILL_STORE, SKILL_ASSET_STORE], 'readwrite');

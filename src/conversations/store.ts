@@ -174,16 +174,23 @@ export class ConversationStore {
 
   forProject(projectName: string): ConversationStore {
     if (this.projectName === projectName) return this;
-    let view = this.projectViews.get(projectName);
-    if (!view) {
-      const spaceId = findOrCreateSpace(this.store, projectName);
-      view = new ConversationStore(this.store, spaceId, projectName);
-      if (this.onDirtyCallback) {
-        view.setOnDirtyCallback(this.onDirtyCallback);
-      }
-      this.projectViews.set(projectName, view);
+    const view = this.projectViews.get(projectName);
+    // Cached view is only valid while its space still exists in state —
+    // a reconcile pull may have deleted it (user removed it remotely).
+    if (view && this.spaceExists(view.spaceId)) return view;
+    const spaceId = findOrCreateSpace(this.store, projectName);
+    const fresh = new ConversationStore(this.store, spaceId, projectName);
+    if (this.onDirtyCallback) {
+      fresh.setOnDirtyCallback(this.onDirtyCallback);
     }
-    return view;
+    this.projectViews.set(projectName, fresh);
+    return fresh;
+  }
+
+  /** Whether the space is still present (not reconciled away). */
+  private spaceExists(spaceId: SpaceId): boolean {
+    const state = this.store.getState() as { spaces?: Record<string, unknown> };
+    return Boolean(state.spaces?.[spaceId]);
   }
 
   /**

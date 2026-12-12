@@ -19,6 +19,7 @@
 
 import type { ProtonApi } from '../lumo-client/types.js';
 import { logger } from '../app/logger.js';
+import { triggerSpaceReconcile } from '../conversations/space-reconcile.js';
 
 // Store the original fetch before any modifications
 const originalFetch = globalThis.fetch;
@@ -104,6 +105,31 @@ export function createFetchAdapter(
                 logger.warn({ url: apiUrl, method, status, error }, 'API request failed');
             } else {
                 logger.debug({ url: apiUrl, method, status, error }, 'Fetch adapter: request failed');
+            }
+
+            // "Space not found": the remote space (typically deleted by the
+            // user in the webapp) is gone. Upstream callPostJson treats 422
+            // on limit-reachable resources as LimitReachedError → endless
+            // retry loop. Surface it as 404 (plain ClientError, no retry)
+            // and trigger an immediate reconcile so the pull saga drops the
+            // stale space/mapping.
+            const code = err.Code ?? err.code;
+            if (status === 422 && code === 2501 && apiUrl.includes('/spaces/')) {
+                // Extract the encoded remote space id from the URL path:
+                // .../spaces/<remoteId>/conversations
+                const m = apiUrl.match(/\/spaces\/([^/?]+)/);
+                const remoteSpaceId = m ? decodeURIComponent(m[1]) : '';
+                if (remoteSpaceId) {
+                    triggerSpaceReconcile(remoteSpaceId, `2501 on ${method} ${apiUrl}`);
+                }
+                return new Response(JSON.stringify({
+                    Code: 2501,
+                    Error: err.message || 'Space not found',
+                }), {
+                    status: 404,
+                    statusText: 'Not Found',
+                    headers: { 'content-type': 'application/json' },
+                });
             }
 
             // Return error response that LumoApi can handle

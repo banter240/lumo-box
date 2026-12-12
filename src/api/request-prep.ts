@@ -111,6 +111,27 @@ export function resolveConversationId(
   return undefined;
 }
 
+/**
+ * Detect OpenCode's internal title-summarize request (small_model): its
+ * only user message is OpenCode's own title prompt template
+ * ("Here is the first message of the conversation … Reply with only the
+ * title."). Left alone, resolveConversationId hashes that prompt into its
+ * own conversation id — creating a second, junk "New Conversation" chat in
+ * Proton for every real session (the known 2-chats issue). These requests
+ * must run stateless: the completion still answers OpenCode (it uses the
+ * text for its local chat title), but nothing is persisted or pushed.
+ */
+export function isAgentInternalTitleRequest(
+  firstUserContent: string | undefined,
+): boolean {
+  if (!firstUserContent) return false;
+  return (
+    firstUserContent.includes(
+      "Here is the first message of the conversation",
+    ) && firstUserContent.includes("Reply with only the title")
+  );
+}
+
 /** Counts as user input: user role, tool result, or function_call_output
  * (the latter two flatten to user turns before hitting Lumo). */
 export function isUserishMessage(message: unknown): boolean {

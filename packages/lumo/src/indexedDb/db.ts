@@ -151,7 +151,7 @@ class StoreOperations<T extends BaseResource> {
     tx?: IDBTransaction,
   ): Promise<void> {
     try {
-      tx ??= await this.getTransaction("readwrite");
+      tx = await this.healTx(tx, "readwrite");
       const store = tx.objectStore(this.config.storeName);
       console.log(`Adding ${this.config.type} ${object.id}`);
 
@@ -180,6 +180,14 @@ class StoreOperations<T extends BaseResource> {
         };
       });
     } catch (error) {
+      // lumo-box addition: see update() — retry once on a fresh tx.
+      if (tx && this.isTransactionInactiveError(error)) {
+        console.warn(
+          `[LumoDB] ${this.config.type} add on inactive tx, retrying on a fresh one (id=${object.id})`,
+        );
+        const cleanedObject = this.config.cleanFunction({ ...object, dirty });
+        return this.add(cleanedObject, { dirty }, undefined);
+      }
       throw this.wrapError(error, `add ${this.config.type}`);
     }
   }
@@ -190,7 +198,7 @@ class StoreOperations<T extends BaseResource> {
     tx?: IDBTransaction,
   ): Promise<void> {
     try {
-      tx ??= await this.getTransaction("readwrite");
+      tx = await this.healTx(tx, "readwrite");
       const store = tx.objectStore(this.config.storeName);
       console.log(`Updating ${this.config.type} ${object.id}`);
 
@@ -213,13 +221,24 @@ class StoreOperations<T extends BaseResource> {
         };
       });
     } catch (error) {
+      // lumo-box addition: a shared tx that was auto-committed by
+      // indexeddbshim between the heal check and the put surfaces here as
+      // TransactionInactiveError. Retry once on a fresh tx — in
+      // single-threaded Node the old tx is finished either way.
+      if (tx && this.isTransactionInactiveError(error)) {
+        console.warn(
+          `[LumoDB] ${this.config.type} update on inactive tx, retrying on a fresh one (id=${object.id})`,
+        );
+        const cleanedObject = this.config.cleanFunction({ ...object, dirty });
+        return this.update(cleanedObject, { dirty }, undefined);
+      }
       throw this.wrapError(error, `update ${this.config.type}`);
     }
   }
 
   async getById(id: string, tx?: IDBTransaction): Promise<T | undefined> {
     try {
-      tx ??= await this.getTransaction("readonly");
+      tx = await this.healTx(tx, "readonly");
       const store = tx.objectStore(this.config.storeName);
 
       return await new Promise<T | undefined>((resolve, reject) => {
@@ -243,7 +262,7 @@ class StoreOperations<T extends BaseResource> {
 
   async getAll(tx?: IDBTransaction): Promise<T[]> {
     try {
-      tx ??= await this.getTransaction("readonly");
+      tx = await this.healTx(tx, "readonly");
       const store = tx.objectStore(this.config.storeName);
 
       return await new Promise<T[]>((resolve, reject) => {
@@ -265,7 +284,7 @@ class StoreOperations<T extends BaseResource> {
 
   async getAllIds(tx?: IDBTransaction): Promise<string[]> {
     try {
-      tx ??= await this.getTransaction("readonly");
+      tx = await this.healTx(tx, "readonly");
       const store = tx.objectStore(this.config.storeName);
       return (await requestToPromise(store.getAllKeys())) as string[];
     } catch (error) {
@@ -279,7 +298,7 @@ class StoreOperations<T extends BaseResource> {
     tx?: IDBTransaction,
   ): Promise<T[]> {
     try {
-      tx ??= await this.getTransaction("readonly");
+      tx = await this.healTx(tx, "readonly");
       const store = tx.objectStore(this.config.storeName);
       const matches: T[] = [];
       await withCursor(store, async (cursor) => {
@@ -296,7 +315,7 @@ class StoreOperations<T extends BaseResource> {
 
   async delete(id: string, tx?: IDBTransaction): Promise<void> {
     try {
-      tx ??= await this.getTransaction("readwrite");
+      tx = await this.healTx(tx, "readwrite");
       const store = tx.objectStore(this.config.storeName);
       console.log(`Deleting ${this.config.type} ${id}`);
 
@@ -321,7 +340,7 @@ class StoreOperations<T extends BaseResource> {
     value: any,
     tx?: IDBTransaction,
   ): Promise<T[]> {
-    tx ??= await this.getTransaction("readonly");
+    tx = await this.healTx(tx, "readonly");
     const store = tx.objectStore(this.config.storeName);
     const index = store.index(indexName);
 
@@ -344,7 +363,7 @@ class StoreOperations<T extends BaseResource> {
     value: any,
     tx?: IDBTransaction,
   ): Promise<void> {
-    tx ??= await this.getTransaction("readwrite");
+    tx = await this.healTx(tx, "readwrite");
     const store = tx.objectStore(this.config.storeName);
     const index = store.index(indexName);
 
@@ -365,7 +384,7 @@ class StoreOperations<T extends BaseResource> {
   }
 
   async getMultiple(ids: string[], tx?: IDBTransaction): Promise<T[]> {
-    tx ??= await this.getTransaction("readonly");
+    tx = await this.healTx(tx, "readonly");
     const store = tx.objectStore(this.config.storeName);
 
     const results = await Promise.all(
@@ -399,12 +418,50 @@ class StoreOperations<T extends BaseResource> {
     return (await this.db).transaction(this.config.storeName, mode);
   }
 
+  // lumo-box addition: indexeddbshim (Node/SQLite) auto-commits a transaction
+  // at the first non-IDB await, so a tx handed in by callers like
+  // softDeleteSpaceCascade dies mid-flight and the next store operation
+  // throws TransactionInactiveError. Detect that up front and transparently
+  // replace the dead tx with a fresh one (safe in single-threaded Node: the
+  // old tx either already committed or rolled back — nothing is lost).
+  // Falls back to the original tx on engines without the shim's flags
+  // (browsers, fake-indexeddb) — there the error-driven retry in
+  // add/update/delete and executeWithRetry handles the rare race instead.
+  private async healTx(tx: IDBTransaction | undefined, mode: IDBTransactionMode): Promise<IDBTransaction> {
+    if (tx) {
+      const shimTx = tx as unknown as { __active?: boolean; __handlerActive?: boolean; __committed?: boolean };
+      if (
+        shimTx.__active === false ||
+        shimTx.__handlerActive === false ||
+        shimTx.__committed === true
+      ) {
+        console.warn(
+          `[LumoDB] ${this.config.type}: transaction went inactive (indexeddbshim auto-commit), reopening`,
+        );
+        return this.getTransaction(mode);
+      }
+      return tx;
+    }
+    return this.getTransaction(mode);
+  }
+
+  private isTransactionInactiveError(error: unknown): boolean {
+    return (
+      !!error &&
+      typeof error === "object" &&
+      ((error as { name?: string }).name === "TransactionInactiveError" ||
+        new RegExp("transaction which is currently not active", "i").test(
+          String((error as { message?: string }).message ?? ""),
+        ))
+    );
+  }
+
   async markAsSynced1(
     snapshot: T,
     resourceType: ResourceType,
     tx?: IDBTransaction,
   ): Promise<boolean> {
-    tx ??= await this.getTransaction("readwrite");
+    tx = await this.healTx(tx, "readwrite");
     const id = snapshot.id;
 
     console.log(`Marking ${resourceType} ${id} as synced`);
@@ -718,8 +775,27 @@ export class DbApi {
           errorMessage.includes("Connection to Indexed Database") ||
           errorMessage.includes("UnknownError") ||
           error?.name === "UnknownError";
+        // lumo-box addition: indexeddbshim auto-commits shared transactions
+        // at the first non-IDB await, surfacing as TransactionInactiveError
+        // (possibly wrapped by StoreOperations.wrapError, which preserves
+        // the name). Retrying reopens the operation on a fresh transaction
+        // instead of killing the saga — and through it the whole process.
+        const isInactiveTxError = error?.name === "TransactionInactiveError";
 
-        if (isConnectionError && attempt < maxRetries) {
+        if (
+          (isConnectionError || isInactiveTxError) &&
+          attempt < maxRetries
+        ) {
+          if (isInactiveTxError) {
+            // No reconnection needed — the database itself is fine, only
+            // the transaction handle died. Brief delay to let interleaved
+            // cascade work drain, then the operation runs on a fresh tx.
+            console.warn(
+              `[LumoDB] ${operationName} hit an inactive transaction (attempt ${attempt}/${maxRetries}). Retrying...`,
+            );
+            await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+            continue;
+          }
           console.warn(
             `[LumoDB] ${operationName} failed with connection error (attempt ${attempt}/${maxRetries}). Retrying...`,
           );
