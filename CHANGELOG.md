@@ -1,3 +1,22 @@
+## [1.1.0-dev.11](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.10...v1.1.0-dev.11) (2026-12-12)
+
+### Features
+
+* feat(config): default enableSync off — agent sessions burn Lite spaces
+
+  A busy OpenCode session appends every tool round into its space; a
+  Lite-tier space hits Proton's message cap within hours (observed:
+  LimitReachedError, 5000+ push sagas retrying forever, chat disabled
+  with CONTEXT_WINDOW_EXCEEDED in the webapp). Agents don't need the
+  space at all — the bridge serves them over the request body.
+
+  Default conversations.enableSync flips to false, with the rationale in
+  the defaults comment and the web editor copy. Human-facing installs
+  flip it back on. Verified live: with enableSync false a completion
+  fires zero push sagas.
+
+  tsc clean; 1106 green.
+
 ## [1.1.0-dev.10](https://github.com/banter240/lumo-box/compare/v1.1.0-dev.9...v1.1.0-dev.10) (2026-12-12)
 
 ### Features

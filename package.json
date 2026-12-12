@@ -1,6 +1,6 @@
 {
   "name": "lumo-box",
-  "version": "1.1.0-dev.10",
+  "version": "1.1.0-dev.11",
   "description": "Use Proton's Lumo AI through OpenAI-compatible API and CLI",
   "main": "dist/src/box.js",
   "type": "module",
