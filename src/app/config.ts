@@ -272,6 +272,25 @@ export const connectorsConfigSchema = z.object({
 });
 export type ConnectorsConfig = z.infer<typeof connectorsConfigSchema>;
 
+/** Server-side Lumo skills: pull the signed-in user's skill bundles from
+ * Proton and expose them as server-executed API tools. Transport follows the
+ * native client-tools path (real function schemas in, structured tool_calls
+ * out) — nothing is injected into message history. Execution goes through
+ * the desktop-parity SkillCache + bash connector approval gate. */
+export const skillsConfigSchema = z.object({
+  /** Sync skill bundles + offer skill_list/skill_run on the OpenAI routes. */
+  enabled: z.boolean(),
+  /** Skill sync poll interval in seconds. */
+  syncIntervalSec: z.number().int().positive(),
+  /** On agent requests, offer skill tools only when the latest user message
+   * plausibly asks for skill/plugin work (same intent gate as web search).
+   * false = offer whenever the client sends tools[]. */
+  intentGated: z.boolean(),
+});
+export type SkillsConfig = z.infer<typeof skillsConfigSchema>;
+
+export const getSkillsConfig = (): SkillsConfig => getConfig().skills;
+
 // Outgoing-request pacing: minimum interval + human-like jitter so agent
 // tool loops don't hammer Proton back-to-back. Shared between server and CLI.
 const pacingConfigSchema = z
@@ -380,6 +399,7 @@ const sharedMergedFields = {
   compaction: compactionConfigSchema,
   webapp: webappConfigSchema,
   connectors: connectorsConfigSchema,
+  skills: skillsConfigSchema,
   enableWebSearch: z.boolean(),
   enableImageTools: z.boolean(),
 };

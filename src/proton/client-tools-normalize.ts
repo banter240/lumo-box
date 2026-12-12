@@ -9,13 +9,28 @@
  */
 
 import type { OpenAITool } from "../api/types.js";
+import { toWireToolName } from "../api/tools/agent-skill-alias.js";
 
 export function normalizeClientTools(
   tools: OpenAITool[] | undefined,
 ): OpenAITool[] | undefined {
   if (!tools?.length) return tools;
   return tools.map((tool) => {
-    if (tool.function?.name) return tool;
+    // Wire alias (agent-skill-alias.ts): the host's `skill` tool is
+    // advertised to Lumo as `agent_skill` so it can never collide with
+    // Proton's skill machinery. Internal names stay untouched; the
+    // inbound direction is mapped back in NativeToolCallProcessor.
+    if (tool.function?.name) {
+      return tool.function.name === "skill"
+        ? {
+            ...tool,
+            function: {
+              ...tool.function,
+              name: toWireToolName(tool.function.name),
+            },
+          }
+        : tool;
+    }
     const flat = tool as unknown as {
       name?: string;
       description?: string;
@@ -25,7 +40,7 @@ export function normalizeClientTools(
     return {
       type: "function",
       function: {
-        name: flat.name,
+        name: toWireToolName(flat.name),
         description: flat.description ?? "",
         ...(flat.parameters ? { parameters: flat.parameters } : {}),
       },

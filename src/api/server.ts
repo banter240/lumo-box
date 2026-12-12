@@ -48,6 +48,10 @@ import { RequestQueue } from "./queue.js";
 import { initMetrics, type MetricsService } from "../app/metrics.js";
 import { createMetricsRouter } from "./routes/metrics.js";
 import type { Application } from "../app/index.js";
+import {
+  getSkillRuntime,
+  resetSkillRuntime as stopSkillRuntime,
+} from "../skills/runtime.js";
 import { VERSION } from "../app/version.js";
 
 function isWeakApiKey(key: string): boolean {
@@ -61,6 +65,10 @@ export class APIServer {
   private queue = new RequestQueue(getServerConfig().queueConcurrency);
   private metrics: MetricsService | null = null;
   private deps: EndpointDependencies;
+  /** Lazily built once; account/cache lifetime follows auth bindings. */
+  private readonly skillRuntime: import("../skills/runtime.js").SkillRuntime;
+  /** Live connector registry from the bridge (approval-gated execution). */
+  private bridgeRegistry?: () => import("../connectors/registry.js").ConnectorRegistry;
 
   constructor(private app: Application) {
     this.expressApp = express();
@@ -68,6 +76,27 @@ export class APIServer {
     if (metricsConfig.enabled) {
       this.metrics = initMetrics(metricsConfig);
     }
+    this.skillRuntime = getSkillRuntime({
+      isAuthenticated: () => this.app.isAuthenticated(),
+      protonApi: () => {
+        const provider = this.app.getAuthManager()?.getProvider();
+        return provider?.isValid() ? provider.createApi() : undefined;
+      },
+      uid: () => {
+        const provider = this.app.getAuthManager()?.getProvider();
+        return provider?.isValid() ? provider.getUid() : undefined;
+      },
+      keyPassword: () =>
+        this.app.getAuthManager()?.getProvider().getKeyPassword(),
+      cachedKeys: () => {
+        const provider = this.app.getAuthManager()?.getProvider();
+        return {
+          userKeys: provider?.getCachedUserKeys?.(),
+          masterKeys: provider?.getCachedMasterKeys?.(),
+        };
+      },
+      registry: () => this.bridgeRegistry?.(),
+    });
     this.deps = this.buildDependencies();
     this.app.setOnSessionInvalid(() => {
       this.refreshAuthBindings();
@@ -78,7 +107,34 @@ export class APIServer {
   }
 
   refreshAuthBindings(): void {
+    this.skillRuntime.refresh({
+      isAuthenticated: () => this.app.isAuthenticated(),
+      protonApi: () => {
+        const provider = this.app.getAuthManager()?.getProvider();
+        return provider?.isValid() ? provider.createApi() : undefined;
+      },
+      uid: () => {
+        const provider = this.app.getAuthManager()?.getProvider();
+        return provider?.isValid() ? provider.getUid() : undefined;
+      },
+      keyPassword: () =>
+        this.app.getAuthManager()?.getProvider().getKeyPassword(),
+      cachedKeys: () => {
+        const provider = this.app.getAuthManager()?.getProvider();
+        return {
+          userKeys: provider?.getCachedUserKeys?.(),
+          masterKeys: provider?.getCachedMasterKeys?.(),
+        };
+      },
+      registry: () => this.bridgeRegistry?.(),
+    });
     Object.assign(this.deps, this.buildDependencies());
+    // Post-login skill sync must not wait for the next interval tick
+    // (cold-start race observed on live slots: the catalogue stayed empty
+    // for up to syncIntervalSec after login, so early requests saw no
+    // skills). Fire-and-forget: syncOnce dedupes concurrent runs and the
+    // interval loop reconciles anything missed.
+    void this.skillRuntime.sync.syncOnce().catch(() => {});
   }
 
   private setupMiddleware(): void {
@@ -192,6 +248,17 @@ export class APIServer {
             masterKeys: provider?.getCachedMasterKeys?.(),
           };
         },
+        // Skill executor shares the bridge's approval gate + webapp prompts.
+        onRegistry: (accessor) => {
+          this.bridgeRegistry = accessor;
+        },
+        // SSOT: one SkillCache for bridge AND runtime. The bridge
+        // materializes bundles pushed by the web app (skill_sync_bundle);
+        // the API runtime serves the catalogue and executes scripts. Two
+        // instances on the same root kept diverging: the web app synced
+        // into "its" cache while the runtime inventory stayed empty and
+        // execution missed the bundles (physisch da, logisch unsichtbar).
+        skillCache: this.skillRuntime.cache,
         ...(scheduleRunner
           ? {
               scheduleRunner,
@@ -238,12 +305,18 @@ export class APIServer {
       authManager: this.app.getAuthManager(),
       vaultPath,
       sessionNotice: this.app.getSessionNotice(),
+      // Server-executed skill runtime: built once; sync start/stop is
+      // config-driven inside start()/stop(), the cache re-activates on
+      // refreshAuthBindings through refresh().
+      skillRuntime: this.skillRuntime,
     };
   }
 
   async start(): Promise<void> {
     const { validateTemplateOnce } = await import("./instructions.js");
     validateTemplateOnce(this.serverConfig.instructions.template);
+    // Skill sync + cache lifecycle (no-op when skills.enabled is false).
+    this.skillRuntime.start();
 
     return new Promise((resolve) => {
       const host = this.serverConfig.host;
@@ -283,7 +356,17 @@ export class APIServer {
           }
           logger.info("========================================\n");
           startUpdateChecker();
-          watchConfigForReload();
+          watchConfigForReload(() => {
+            // Skills toggling must not need a restart: start() is idempotent
+            // (timer guard) and reads skills.enabled/syncIntervalSec fresh, so
+            // re-arming here turns the sync on when it was off at boot (the
+            // trap: box starts skills-disabled, the user flips the flag via
+            // the config editor afterwards — the runtime never re-checked).
+            // stop() first also re-reads the interval after a change; cache
+            // lifetimes follow the account via activate (no-op if unchanged).
+            this.skillRuntime.stop();
+            this.skillRuntime.start();
+          });
           resolve();
         },
       );
@@ -296,7 +379,7 @@ export class APIServer {
  * through a symlink). Invalid content keeps the running config; port/apiKey
  * only apply after restart.
  */
-function watchConfigForReload(): void {
+function watchConfigForReload(onReloaded?: () => void): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     watch(getConfigPath(), () => {
@@ -314,6 +397,7 @@ function watchConfigForReload(): void {
             logger.warn("server.port changed — needs restart");
           if (before.apiKey !== after.apiKey)
             logger.warn("server.apiKey changed — needs restart");
+          onReloaded?.();
         } catch (err) {
           logger.warn(
             { err },
@@ -370,6 +454,7 @@ function restartAfterConfigSave(httpServer?: Server): void {
  * container; a hand-started process simply ends — no orphaned workers. */
 function gracefulShutdown(httpServer?: Server): void {
   logger.info("Shutting down for good — no respawn");
+  stopSkillRuntime();
   let exited = false;
   const exit = (): void => {
     if (exited) return;

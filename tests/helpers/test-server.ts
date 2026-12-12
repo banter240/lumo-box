@@ -32,6 +32,9 @@ type Scenario = MockConfig["scenario"];
 export interface TestServerOptions {
   /** Enable metrics collection and /metrics endpoint */
   metrics?: boolean;
+  /** Dependency overrides merged last (e.g. a skillRuntime for the
+   * server-executed skill loop). */
+  deps?: Partial<EndpointDependencies>;
 }
 
 export interface TestServer {
@@ -65,6 +68,7 @@ export async function createTestServer(
     lumoClient,
     conversationStore: store,
     syncInitialized: false,
+    ...options.deps,
   };
 
   // Set up metrics if requested

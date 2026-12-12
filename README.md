@@ -52,6 +52,7 @@ Further highlights (kept short — details in [docs/](docs/)):
 - **Model tiers and thinking mode** (Lumo 2.0 Lite / Max) selectable per request via the OpenAI `model` and `reasoning_effort` fields. See [docs/models.md](docs/models.md).
 - **Proxied Lumo web app** (`webapp.enabled`): the official web app served through this server with single sign-in, plus the `/config` web editor and the `/logs` live log viewer.
 - **Desktop-parity skills bridge**: skill bundles synced by the web app execute through the shell connector's approval gate, using the same IPC contract as the official desktop app. Upstream provenance: [docs/upstream.md](docs/upstream.md).
+- **Skills on the API** (`skills.enabled`): the same Lumo skills, pulled from your account by a sync service and offered to API clients (OpenCode, Home Assistant, …) as server-executed `skill_list` / `skill_run` tools — native tool-call transport, executed through the bash connector's approval gate. See [docs/custom-tools.md](docs/custom-tools.md#skills-server-executed).
 - **Optional conversation sync** to https://lumo.proton.me. See [docs/conversations.md](docs/conversations.md).
 - **U2L encryption on every real completion** (mock mode excepted); tokens in an AES-256-GCM vault. See [docs/security.md](docs/security.md).
 
@@ -252,6 +253,12 @@ Let Lumo use tools provided by your OpenAI-compatible client (on by default, `se
 > **Warning:** Custom tool support is experimental and can fail in various ways.
 
 Setup and troubleshooting: [docs/custom-tools.md](docs/custom-tools.md).
+
+### Skills (Server-Executed)
+
+Pull your Lumo skills (Proton skill bundles) from your account and expose them to API clients as server-executed `skill_list` / `skill_run` tools (`skills.enabled: true`). The model lists your skills and runs their scripts locally — every execution goes through the bash connector's policy and approval gate ("ask" prompts you in the web app dock). Off by default.
+
+Details: [docs/custom-tools.md](docs/custom-tools.md#skills-server-executed).
 
 ### Local Actions (CLI)
 
@@ -498,7 +505,10 @@ See [docs/](docs/) for detailed documentation:
 
 - **Unofficial project.** This project is not affiliated with, endorsed by, or related to Proton AG in any way.
 - **Terms of service.** A Proton support team member stated on Reddit that lumo-box-style clients are "fine to use" as unofficial, unsupported tools ([link](https://www.reddit.com/r/lumo/comments/1siwz4c/comment/og3upqf/)), but this is an informal remark, not an official policy or ToS amendment, and it does not protect against automated abuse detection or rate limiting. A follow-up clarification from Proton support (Nov 2026) confirmed that enforcement targets clearly non-human traffic patterns (sustained, round-the-clock or high-volume automated use), that conservative rate caps and human-in-the-loop defaults reduce problematic patterns, and that enforcement is graduated with appeal options — but the Terms govern wherever informal statements diverge. Use at your own risk.
+- **Automated usage.** The Lumo Terms permit automated access only where traffic remains close to standard human client behavior. Occasional tool calls or a few requests per day are not the target; sustained, round-the-clock, or high-volume activity is. Keep sessions supervised and paced, don't run autonomous loops unattended, and never share your Lumo credentials or session tokens with others (e.g., don't run hosted instances that others log into — a local, single-user proxy is a different situation).
 - **Rate limiting and token usage.** Although care was put into making the app behave, it may make many API calls, potentially getting you rate-limited, or burn through your allowed tokens quickly. I have not experienced either of these issues on Lumo Plus.
+- **Enforcement and appeals.** Per Proton support (ticket, Nov 2026), enforcement under the Terms is graduated: excessive or automated-looking usage typically triggers throttling or access limits first, with notice and an opportunity to return to normal use; suspension is a last resort for repeated or serious cases. Restrictions are normally handled at the Lumo service level rather than the whole Proton account, and affected users can appeal via the Abuse Appeal Form or abuse@proton.me. None of this is guaranteed for any particular configuration — Proton evaluates the traffic actually observed.
+- **Official API.** An official Lumo API is in development (no public launch date yet). Once it is available, automated and agentic integrations are expected to build on it rather than on the web client's protocol, and automated traffic to the chat endpoints may then be held to a stricter standard. lumo-tamer will migrate when it ships.
 - **Security.** This app handles Proton user secrets. Although the code is vetted to the best of my knowledge and follows best practices, this is not my area of expertise. Please verify for yourself.
 - **AI-assisted development.** This code was written with the extensive use of Claude Code.
 - **Tool execution.** Enabling tools gives Lumo the power to execute actions client-side (API or CLI). I am not responsible for Lumo's actions. lumo-box does not prevent prompt injection.

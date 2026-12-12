@@ -68,7 +68,7 @@ Add Lumo to `provider` in your OpenCode `opencode.json` / `opencode.jsonc`:
 > **The `apiKey` must match the server's `server.apiKey`.**
 >
 > - No custom config? The server runs on the default from `config.defaults.yaml`:
->  **`your-secret-api-key-here`** — the value above works out of the box, but see the warning above: change it.
+>   **`your-secret-api-key-here`** — the value above works out of the box, but see the warning above: change it.
 > - Changed `server.apiKey`? You can edit it comfortably in the **web UI** at `http://127.0.0.1:3003/config` (the editor applies the change and hot-reloads the server), or manually in your `.local/config.yaml` — put **that exact value** into `apiKey` here too. A mismatch is rejected with `401 invalid api key`.
 
 ## Session vault scope — treat it like your Proton account
@@ -88,3 +88,12 @@ someone your logged-in browser.
 **Images (vision):** to let OpenCode attach images/screenshots, add `"attachment": true` and `"modalities": { "input": ["text", "image"], "output": ["text"] }` to each Lumo model, `server.bodyLimit` (default `"10mb"`) covers the base64-encoded images out of the box. See [README: Images](../README.md#images) for inbound vision and outbound generation. Images are U2L-encrypted before they leave the proxy. To let Lumo create and edit images, set `server.enableImageTools: true`; generated images come back as markdown data-URL images in the reply, and asking to change "the previous image" makes Lumo call `edit_image` on it.
 
 The proxy reports `context_window` (262144) and `max_tokens` (26214) in each `/v1/models` entry, but keep the explicit `limit` block — OpenCode does not reliably auto-discover them. `reasoning_effort` accepts `none / minimal / low / medium / high / xhigh / default` (`minimal` and `xhigh` are OpenCode-compat aliases); your `server.reasoning.default` applies when the request sends none or `default`.
+
+## Skills for agents
+
+With `skills.enabled: true` on the box, OpenCode agents can list and run your Lumo skills — server-side, no client setup. The tools (`skill_list`, `skill_run`) ride the same native transport as OpenCode's own function calls; lumo-box executes a skill script itself (bash approval gate applies) and returns the result inside the same completion. Nothing to add in `opencode.json` — but mind two knobs:
+
+- `skills.intentGated: true` (default) offers the skill tools on agent requests only when the latest user message plausibly wants skill work — keeps plain coding sessions free of tool noise. Set it to `false` if an agent should always see them.
+- The `general` / `explore` subagents inherit the same tools; a `skill_run` there still prompts for approval in the web app dock when bash policy is `ask`.
+
+Details: [docs/custom-tools.md](custom-tools.md#skills-server-executed).

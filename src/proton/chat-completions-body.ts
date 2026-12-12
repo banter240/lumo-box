@@ -12,7 +12,12 @@
  * from the legacy generation_request path.
  */
 
-import { Role, type Turn, type ToolName, type LumoModelTier } from "../lumo-client/types.js";
+import {
+  Role,
+  type Turn,
+  type ToolName,
+  type LumoModelTier,
+} from "../lumo-client/types.js";
 import type { WireImage } from "@lumo/types-api.js";
 import { inferImageMimeType } from "../proton/image-encryption.js";
 
@@ -34,8 +39,11 @@ export function resolveChatModel(tier: LumoModelTier): string {
   return tier === "auto" ? "lumo" : tier;
 }
 
-/** Map a Turn role to the chat/completions message role (see serializeMessages). */
-function messageRole(role: Role): string {
+/** Map a Turn role to the chat/completions message role (see serializeMessages).
+ * Exported for mocks/tests that must match the WIRE roles loop-appended
+ * turns serialize to (Role.ToolResult -> "tool", Role.ToolCall ->
+ * "lumo_tool_call"), not the Turn enum names. */
+export function messageRole(role: Role): string {
   switch (role) {
     case Role.ToolResult:
       return "tool";

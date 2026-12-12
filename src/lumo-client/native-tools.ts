@@ -3,6 +3,7 @@ import type { ToolName } from "./types.js";
 const INTERNAL_TOOLS: ToolName[] = ["proton_info"];
 const EXTERNAL_TOOLS: ToolName[] = [
   "web_search",
+  "web_extract",
   "weather",
   "stock",
   "cryptocurrency",

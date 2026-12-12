@@ -47,7 +47,9 @@ import {
   persistInboundTurns,
   tryPrepareTools,
   resolveRequestTier,
+  augmentWithSkillTools,
 } from "../../request-prep.js";
+import { runSkillCompletionLoop } from "../skill-completion.js";
 import {
   sendInvalidRequest,
   respondToRouteError,
@@ -189,11 +191,12 @@ export function createChatCompletionsRouter(
           "invalid_tool_choice",
         );
       }
-      const {
-        tools: effectiveTools,
-        instructions,
-        injectInto,
-      } = prepared.prepared;
+      const augmented = augmentWithSkillTools(
+        prepared.prepared,
+        deps.skillRuntime,
+        systemContent,
+      );
+      const { tools: effectiveTools, instructions, injectInto } = augmented;
 
       persistInboundTurns(deps, conversationId, turns);
 
@@ -208,7 +211,7 @@ export function createChatCompletionsRouter(
         instructions,
         injectInto,
         effectiveTools,
-        prepared.prepared.clientTools,
+        augmented.clientTools,
       );
     } catch (error) {
       respondToRouteError(res, error, { req });
@@ -286,7 +289,7 @@ async function handleChatRequest(
   } else {
     // Normal flow: call Lumo
     try {
-      const result = await runCompletionAndPersist(
+      const result = await runSkillCompletionLoop(
         deps,
         ctx,
         conversationId,
@@ -302,6 +305,8 @@ async function handleChatRequest(
               ? (text) => emitter.emitReasoningDelta(text)
               : undefined,
           clientTools,
+          conversationId: conversationId ?? null,
+          streamText: null,
         },
       );
 

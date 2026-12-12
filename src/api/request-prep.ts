@@ -10,6 +10,7 @@ import {
   getReasoningConfig,
   getServerConfig,
   getServerInstructionsConfig,
+  getSkillsConfig,
 } from "../app/config.js";
 import { deterministicUUID } from "../app/id-generator.js";
 import { getMetrics } from "../app/metrics.js";
@@ -38,6 +39,11 @@ import { normalizeClientTools } from "../proton/client-tools-normalize.js";
 import type { ConversationId } from "../conversations/types.js";
 import type { EndpointDependencies, OpenAITool } from "./types.js";
 import type { Turn } from "../lumo-client/index.js";
+import {
+  skillFunctionTools,
+  formatSkillCatalogue,
+} from "../skills/skill-tools.js";
+import type { SkillRuntime } from "../skills/runtime.js";
 
 export function conversationIdFromUser(user: string): ConversationId {
   return deterministicUUID(`user:${user}`);
@@ -177,6 +183,47 @@ export type PreparedTools = {
  * model back into emitting tool calls as text. */
 const NATIVE_TOOL_PIN_INSTRUCTION =
   "When you need a tool, ALWAYS use the native function-calling mechanism (the provided tool schemas). NEVER emit tool calls as JSON text or code fences.";
+
+/** Append the server-executed skill tool schemas to a native-mode prepared
+ * request. Gating (getSkillsConfig): enabled only; on agent requests
+ * (intentGated) only when the latest user message plausibly asks for
+ * skill/plugin work — same shape as web search's asksForWeb gate. Nothing
+ * is injected into the instructions: the schemas ARE the protocol.
+ *
+ * Prepared mid-pipeline by the routes AFTER tryPrepareTools so it can also
+ * fire on client-less requests (the nativeMode gate above requires client
+ * tools; skills must stay native without them). */
+export function augmentWithSkillTools(
+  prepared: PreparedTools,
+  /** The live skill runtime; its sync inventory feeds the catalogue. */
+  runtime: import("../skills/runtime.js").SkillRuntime | undefined,
+  instructions?: string,
+): PreparedTools {
+  const config = getSkillsConfig();
+  if (!config.enabled || !runtime) return prepared;
+  // Skills ride the native path only — in legacy mode there is no
+  // structured channel for them and injecting text would poison history.
+  if (getCustomToolsConfig().mode !== "native") return prepared;
+  const skills = runtime.sync.listSkills();
+  const catalogue = formatSkillCatalogue(skills);
+  // No catalogue (nothing enabled / nothing synced): offer nothing — the
+  // tools would only produce "unknown skill" errors.
+  if (!catalogue) return prepared;
+  const skillTools = skillFunctionTools();
+  return {
+    ...prepared,
+    clientTools: [...(prepared.clientTools ?? []), ...skillTools],
+    // Upstream helper.ts: the catalogue travels in the system turn (inside
+    // the encrypted channel); skill names never appear in the schemas.
+    // Base = prepared.instructions (the caller's `instructions` param is the
+    // RAW system prompt, not the prepared one — using it here dropped the
+    // prepared base when both existed).
+    instructions: [prepared.instructions, catalogue]
+      .filter(Boolean)
+      .join("\n\n"),
+    // Keep request.tools clean: the client never sees server-executed tools.
+  };
+}
 
 export function prepareToolsAndInstructions(
   toolsRaw: OpenAITool[] | undefined,

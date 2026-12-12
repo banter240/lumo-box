@@ -32,12 +32,11 @@ import {
   runCompletionAndPersist,
   type ToolCallForPersistence,
 } from "../shared.js";
-import {
-  respondToRouteError,
-} from "../../error-handler.js";
+import { respondToRouteError } from "../../error-handler.js";
 import { getMetrics } from "../../../app/metrics.js";
 import { resolveRequestTier } from "../../request-prep.js";
 import type { FunctionTool } from "../../../proton/chat-completions-body.js";
+import { runSkillCompletionLoop } from "../skill-completion.js";
 
 // ── Output building ────────────────────────────────────────────────
 
@@ -289,7 +288,7 @@ export async function handleRequest(
     };
 
     try {
-      const result = await runCompletionAndPersist(
+      const result = await runSkillCompletionLoop(
         deps,
         ctx,
         conversationId,
@@ -302,6 +301,10 @@ export async function handleRequest(
           enableReasoning,
           onReasoning: surfaceThinking ? emitReasoning : undefined,
           clientTools,
+          conversationId: conversationId ?? null,
+          streamText: streaming
+            ? (t: string) => emitter?.emitOutputTextDelta(itemId, 0, 0, t)
+            : undefined,
         },
       );
 

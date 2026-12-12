@@ -56,8 +56,10 @@ function translateToV2(legacyChunk: string): string {
   } catch {
     return "";
   }
-  // Already v2 wire objects (lumo.image_data) pass through untouched.
-  if (msg.object === "lumo.image_data") return `data: ${trimmed}\n\n`;
+  // Raw v2 wire objects (lumo.image_data, CompletionChunk frames carrying
+  // delta.tool_calls) pass through untouched; only legacy type-keyed chunks
+  // get translated.
+  if (msg.object) return `data: ${trimmed}\n\n`;
   switch (msg.type) {
     case "token_data": {
       const content = typeof msg.content === "string" ? msg.content : "";

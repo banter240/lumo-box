@@ -89,10 +89,40 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
       "Experimental passthrough for the official Lumo web app (webapp.enabled).",
   },
   {
+    id: "webappGeneral",
+    title: "General",
+    parent: "webapp",
+    blurb: "Passthrough switch and upstream.",
+  },
+  {
+    id: "webappSchedules",
+    title: "Schedules",
+    parent: "webapp",
+    blurb: "Server-side schedule runner for the proxied app.",
+  },
+  {
     id: "connectors",
     title: "Connectors",
     blurb:
       "Tool backends (filesystem, bash, browser) for the web app AND the CLI. Off by default.",
+  },
+  {
+    id: "connectorsFilesystem",
+    title: "Filesystem",
+    parent: "connectors",
+    blurb: "Read and edit files in allowed directories.",
+  },
+  {
+    id: "connectorsBash",
+    title: "Bash",
+    parent: "connectors",
+    blurb: "Run shell commands through configured executors.",
+  },
+  {
+    id: "connectorsBrowser",
+    title: "Browser & Approvals",
+    parent: "connectors",
+    blurb: "Browser automation backend and approval timeouts.",
   },
   {
     id: "pacing",
@@ -594,6 +624,20 @@ const COPY: Record<string, FieldCopy> = {
   "connectors.approvals.timeoutSec": {
     label: "Approval timeout (seconds)",
     hint: "How long an ask approval waits for an answer before it is denied.",
+  },
+  "skills.enabled": {
+    label: "Lumo skills",
+    hint: "Pull your Proton skill bundles and offer them as skill tools.",
+    more: 'Off by default. Skills are synced from your account, decrypted, and executed locally (subject to the bash policy; "ask" prompts you in the web app dock).',
+  },
+  "skills.syncIntervalSec": {
+    label: "Sync interval (seconds)",
+    hint: "How often the sync service polls Proton for skill changes.",
+  },
+  "skills.intentGated": {
+    label: "Intent-gated skills",
+    hint: "Offer skill tools on agent requests only when the latest message plausibly wants skill work.",
+    more: "true mirrors the web-search intent gating and keeps plain coding sessions lean; false offers the tools whenever the client sends tools[].",
   },
   "webapp.schedules.enabled": {
     label: "Scheduled tasks",
@@ -1226,6 +1270,14 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "webapp.enabled",
     showValues: [true],
   },
+  "skills.syncIntervalSec": {
+    parent: "skills.enabled",
+    showValues: [true],
+  },
+  "skills.intentGated": {
+    parent: "skills.enabled",
+    showValues: [true],
+  },
   "webapp.schedules.enabled": {
     parent: "webapp.enabled",
     showValues: [true],
@@ -1503,8 +1555,11 @@ export function fieldCategory(path: string): string {
   if (path === "server.enableWebSearch" || path === "server.enableImageTools")
     return "toolsGeneral";
   if (path.startsWith("server.metrics.")) return "metrics";
-  if (path.startsWith("connectors.")) return "connectors";
-  if (path.startsWith("webapp.")) return "webapp";
+  if (path.startsWith("webapp.schedules.")) return "webappSchedules";
+  if (path.startsWith("webapp.")) return "webappGeneral";
+  if (path.startsWith("connectors.filesystem.")) return "connectorsFilesystem";
+  if (path.startsWith("connectors.bash.")) return "connectorsBash";
+  if (path.startsWith("connectors.")) return "connectorsBrowser";
   if (path.startsWith("server.compaction.")) return "compaction";
   if (path.startsWith("server.reasoning.")) return "reasoning";
   if (

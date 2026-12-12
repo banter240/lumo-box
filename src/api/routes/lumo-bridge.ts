@@ -245,6 +245,11 @@ interface BridgeOptions {
   /** Live in-memory session; the vault file may lag (deleted while the
    * server holds tokens, or rewritten on the next refresh). */
   isAuthenticated?: () => boolean;
+  /** SSOT skill cache, shared with the API skill runtime. Unset = the
+   * router builds its own (tests, standalone bridge mounts); production
+   * always injects the runtime's instance so web-app pushes and API
+   * catalogue/execution see the same bundles. */
+  skillCache?: import("../../skills/skill-cache.js").SkillCache;
   /** Authenticated API for server-side protocol calls (user settings). */
   protonApi?: () => import("../../lumo-client/types.js").ProtonApi | undefined;
   /** keyPassword when the session can decrypt keys; else undefined. */
@@ -256,12 +261,18 @@ interface BridgeOptions {
         masterKeys?: unknown[];
       }
     | undefined;
+  /** Receives the live registry (rebuilt on config change) so other
+   * surfaces (API skill execution) share the SAME approval gate. */
+  onRegistry?: (accessor: () => ConnectorRegistry) => void;
 }
 
 export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
   const readConfig = options.config ?? getConnectorsConfig;
   const bridge = new Bridge(readConfig);
   const router = Router();
+  // Share the live registry (sync() rebuilds on config change): the API
+  // skill executor must pass through the SAME approval gate as the webapp.
+  options.onRegistry?.(() => bridge.sync());
 
   // Latest connected web client; work_available must carry its connectionId
   // or the vendored bridge discards the notice (schedules.ts payload check).
@@ -281,9 +292,16 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
   // Skill runtime cache (desktop skills.rs contract): plaintext bundles,
   // account-bound, cleared on sign-out. One account today (the vault);
   // the id changes with sign-in state so plaintext never crosses sessions.
-  const skillCache = new SkillCache(resolveDataPath("skill-cache"));
+  const skillCache =
+    options.skillCache ?? new SkillCache(resolveDataPath("skill-cache"));
   const skillAccount = () => (options.isAuthenticated?.() ? "vault" : null);
-  skillCache.activate(skillAccount());
+  // Auth can flip after router construction (login via /auth while the
+  // server is already running). The cache lifetime must follow: activate()
+  // is a no-op while the account is unchanged and re-binds (clearing the
+  // plaintext) the moment it changes — exactly like the API skill runtime
+  // does via refreshAuthBindings, which this router has no hook into.
+  const bindSkillCache = () => skillCache.activate(skillAccount());
+  bindSkillCache();
   const coordinator = options.scheduleRunner
     ? new ScheduleCoordinator(
         scheduleStore,
@@ -332,6 +350,7 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
 
     // --- skills (skills.rs contract) ---
     skill_sync_bundle: async (args) => {
+      bindSkillCache(); // auth may have flipped since construction
       const account = skillAccount();
       if (!account) throw new Error("Skill sync requires a signed-in account");
       const files = Array.isArray(args.files)
@@ -351,6 +370,7 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       return {};
     },
     skill_execute_script: async (args) => {
+      bindSkillCache();
       const account = skillAccount();
       if (!account)
         throw new Error("Skill execution requires a signed-in account");
@@ -374,6 +394,7 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       }
     },
     skill_cache_retain: (args) => {
+      bindSkillCache();
       const account = skillAccount();
       if (!account)
         throw new Error("Skill retention requires a signed-in account");
