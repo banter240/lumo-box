@@ -500,7 +500,7 @@ const COPY: Record<string, FieldCopy> = {
   "conversations.enableSync": {
     label: "Sync chats to Proton",
     hint: "Off (default): the box works, Proton stores nothing. On: sessions appear in the web app.",
-    more: "Off by default — busy agent sessions append every tool round into a space and Lite-tier spaces hit Proton's message cap within hours (LimitReachedError, chat disabled). Human-facing installs can flip it on: requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Without sync, chat still works; Proton will not store the thread.",
+    more: "Off by default. With sync on, requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Without sync, chat still works and no store machinery runs; Proton will not store the thread.",
   },
   "conversations.projectName": {
     label: "Proton project name",
