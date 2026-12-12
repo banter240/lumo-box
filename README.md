@@ -107,7 +107,7 @@ Settings UI afterwards: `http://<host>:3003/config`.
 
 Point your favorite OpenAI-compatible app at `http://yourhost:3003/v1` with that API key — see [API clients](#api-clients).
 
-Self-update, the optional browser sidecar and update-button caveats are covered in [Docker](#docker).
+Self-update and update-button caveats are covered in [Docker](#docker).
 
 ### Quick Start (from source)
 
@@ -122,13 +122,13 @@ npm link
 ```
 
 ```bash
-lumo_box auth               # opens /auth — Proton sign-in (any device) or password; tokens are saved
+lumo_box auth               # opens /auth — Proton sign-in (any device); tokens are saved
 lumo_box                    # interactive CLI
 lumo_box "What is 2+2?"     # one-shot prompt
 lumo_box server             # start the API server
 ```
 
-`/auth` is enough to chat through the API. It does **not** load or sync Proton chat history (`lumo.proton.me` threads). To work with chat history, use the browser method — desktop: `auth.browser.launch: true` + `conversations.enableSync: true`, then `lumo_box auth browser`; Docker: browser sidecar, see [authentication](docs/authentication.md#browser).
+`/auth` is enough to chat through the API. Whether it can also sync Proton chat history (`lumo.proton.me` threads) depends on the sign-in fork carrying Lumo scope — see [authentication](docs/authentication.md).
 
 User files (`config.yaml`, `sessions/`, logs) live next to the install by default. Override with `BOX_HOME` or `lumo_box --home /path`.
 
@@ -377,37 +377,7 @@ docker compose up -d lumo_box
 # open http://<host>:3003/auth
 ```
 
-Type your Proton email, password, and 2FA if you use it. No extra Chromium container.
-
-<details>
-<summary><strong>CAPTCHA, 2028 abuse lock, or hardware-key login (browser sidecar)</strong></summary>
-
-First try logging in to [lumo.proton.me](https://lumo.proton.me) in a normal browser from the **same internet** as the server, then `/auth` again.
-
-If Proton still blocks password login, start the optional Chromium sidecar (~1 GB, only for this login):
-
-```bash
-docker compose --profile browser up -d browser
-# open http://<host>:3001  -> log in at lumo.proton.me
-docker compose run --rm -it lumo_box auth browser   # CDP http://browser:9222
-# Reload http://<host>:3003/auth — lumo_box picks up the vault. Do not restart it.
-```
-
-That writes `auth.method: browser`, `auth.browser.launch: false`, and `cdpEndpoint: http://browser:9222`. Do not set `launch: true` or `localhost:9222` inside Docker.
-
-Then remove **only** the sidecar (leave `lumo-box` on port 3003):
-
-```bash
-docker compose --profile browser stop browser
-docker compose --profile browser rm -f browser
-# optional — image + Chromium profile (next start is clean):
-# docker rmi $(docker images -q --filter reference='*lumo-box*browser*') 2>/dev/null
-# rm -rf ./browser-data
-docker ps -a --filter name=lumo-box-browser   # empty = gone
-```
-
-Portainer: start/stop/remove `lumo-box-browser` only. Console on `lumo-box` can run `lumo_box auth browser`. Do not stop the stack. Details: [authentication](docs/authentication.md#headless--docker).
-</details>
+Sign in at `account.proton.me/desktop/login` (shown by the page) — approve on any device, no extra Chromium container. Details: [authentication](docs/authentication.md).
 
 ### Run
 

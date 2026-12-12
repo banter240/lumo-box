@@ -42,18 +42,6 @@ export function getProviderConfig(): ProviderConfig {
     return configuredVault();
 }
 
-// Factory function type for creating browser provider (avoids circular import)
-type BrowserProviderFactory = (tokens: StoredTokens, config: ProviderConfig) => AuthProvider;
-
-// Will be set by browser.ts on import
-let browserProviderFactory: BrowserProviderFactory | null = null;
-
-/**
- * Register the browser provider factory (called by browser.ts)
- */
-export function registerBrowserProvider(factory: BrowserProviderFactory): void {
-    browserProviderFactory = factory;
-}
 
 export class AuthProvider implements IAuthProvider {
     readonly method: AuthMethod;
@@ -62,7 +50,7 @@ export class AuthProvider implements IAuthProvider {
 
     /**
      * Create an auth provider by loading tokens from vault.
-     * Returns BrowserAuthProvider for browser method, AuthProvider otherwise.
+     * Single implementation: tokens come from the vault regardless of how
      */
     static async create(): Promise<AuthProvider> {
         const config = getProviderConfig();
@@ -84,13 +72,7 @@ export class AuthProvider implements IAuthProvider {
             );
         }
 
-        // Create appropriate provider
-        let provider: AuthProvider;
-        if (tokens.method === 'browser' && browserProviderFactory) {
-            provider = browserProviderFactory(tokens, config);
-        } else {
-            provider = new AuthProvider(tokens, config);
-        }
+        const provider = new AuthProvider(tokens, config);
 
         // Refresh if expired
         await provider.refreshIfNeeded();
@@ -111,7 +93,7 @@ export class AuthProvider implements IAuthProvider {
 
     constructor(tokens: StoredTokens, config: ProviderConfig) {
         this.tokens = tokens;
-        this.method = tokens.method || 'browser'; // Default for legacy vaults
+        this.method = tokens.method || 'login'; // Legacy vaults pre-date rclone
         this.config = config;
     }
 
@@ -276,9 +258,6 @@ export class AuthProvider implements IAuthProvider {
      * obtained real Proton keys (Lumo-scoped SRP succeeded).
      */
     supportsFullApi(): boolean {
-        if (this.method === 'browser') {
-            return true;
-        }
         return hasProtonSyncKeys(this.tokens);
     }
 
@@ -329,7 +308,7 @@ export class AuthProvider implements IAuthProvider {
         }
 
         if (!this.tokens.keyPassword) {
-            return 'Conversation sync disabled: no keyPassword. Conversations will NOT sync to Proton. Re-run "lumo_box auth browser" to enable.';
+            return 'Conversation sync disabled: no keyPassword. Conversations will NOT sync to Proton. Re-run "lumo_box auth" to enable.';
         }
 
         return null;

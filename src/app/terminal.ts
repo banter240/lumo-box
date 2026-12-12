@@ -1,4 +1,4 @@
-import { CDP, PORTS } from './const.js';
+import { PORTS } from './const.js';
 
 /** Print a message to the user's terminal (bypasses console shim). */
 export function print(text: string, newline = true): void {
@@ -43,8 +43,6 @@ lumo_box auth - Authenticate to Proton
 
 Usage:
   lumo_box auth                 Open /auth in your browser (Proton sign-in)
-  lumo_box auth login           Password (scripts)
-  lumo_box auth browser         Sidecar / CDP extract
   lumo_box auth rclone          Paste rclone config
   lumo_box auth status          Show current authentication status
   lumo_box auth --help          Show this help

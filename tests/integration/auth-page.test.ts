@@ -36,26 +36,8 @@ describe("auth page", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toMatch(/html/);
     const html = await res.text();
-    expect(html).toContain("Proton email");
-    expect(html).toContain("/auth/login");
     expect(html).toContain('id="signInBtn"');
     expect(html).toContain("/auth/sign-in/start");
-    expect(html).toContain("If login fails");
-    expect(html).toContain("Sidecar");
-    expect(html).toContain("--profile browser");
-    expect(html).toContain("auth browser");
-    expect(html).toContain("http://browser:9222");
-    expect(html).toContain("launch: false");
-    expect(html).toContain("rm -f browser");
-    expect(html).toContain(
-      "docker rmi $(docker images -q --filter reference='*lumo-box*browser*')",
-    );
-    expect(html).toContain("browser-data");
-    expect(html).toContain("lumo-box-browser");
-    expect(html).toContain("port 3003");
-    expect(html).not.toContain("playwright install");
-    expect(html).toContain('autocomplete="one-time-code"');
-    expect(html).toContain('id="one-time-code"');
     expect(html).toContain("box-nav");
     expect(html).toContain("themeToggle");
     expect(html).toContain("box-nav-host");
@@ -81,7 +63,6 @@ describe("auth page", () => {
       const html = await res.text();
       expect(html).toContain(SESSION_EXPIRED_NOTICE);
       expect(html).toContain("Log in again to restore Lumo");
-      expect(html).toContain("Proton email");
       expect(html).not.toContain('class="signed-kicker"');
       expect(html).not.toContain("Lumo API Ready");
     } finally {
@@ -126,17 +107,6 @@ describe("auth page", () => {
     } finally {
       await closeServer(server);
     }
-  });
-
-  it("rejects missing credentials", async () => {
-    const res = await fetch(`${baseUrl}/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "", password: "" }),
-    });
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(body.error).toMatch(/required/i);
   });
 
   it("returns 503 on chat endpoints until logged in", async () => {

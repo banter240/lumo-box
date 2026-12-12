@@ -25,26 +25,6 @@ auth:
     # Refresh tokens on 401 errors
     onError: true
 
-  # Browser-specific config (only used when method: browser)
-  browser:
-    # lumo_box auth browser: launch a Chromium window. Docker sidecar uses launch: false + CDP.
-    launch: false
-    # Persistent profile for the launched window (cookies only, not a browser install)
-    userDataDir: "sessions/browser-profile"
-    # Chrome DevTools Protocol endpoint when launch: false (Docker / already-running Chrome)
-    cdpEndpoint: "http://localhost:9222"
-    # Docker/Portainer sidecar (lumo_box has no Chrome). Also set launch: false.
-    # After `lumo_box auth browser` this is written for you as http://browser:9222
-    # cdpEndpoint: "http://browser:9222"
-
-  # Login-specific config (only used when method: login)
-  login:
-    # Path to proton-auth Go binary
-    binaryPath: "./dist/proton-auth"
-    # Headers to help avoid CAPTCHA - see docs/authentication.md
-    appVersion: "macos-drive@1.0.0-alpha.1+rclone"
-    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
 # Test/development configuration
 test:
   mock:

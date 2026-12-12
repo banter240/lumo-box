@@ -48,52 +48,6 @@ services:
       - BOX_CONTAINER_NAME=lumo-box
     restart: unless-stopped
 
-  # Optional Chromium+noVNC (~1 GB). Not started by a normal `compose up`.
-  # Prefer http://<host>:3003/auth. Start this only when Proton blocks
-  # password login (CAPTCHA / 2028) or you need a hardware key:
-  #   docker compose --profile browser up -d browser
-  #   open http://<host>:3001  -> lumo.proton.me
-  #   docker compose run --rm -it lumo_box auth browser   # CDP http://browser:9222
-  #   # writes auth.browser.launch: false + cdpEndpoint (not localhost)
-  #   docker compose --profile browser stop browser
-  #   docker compose --profile browser rm -f browser
-  # Optional image + profile wipe (lumo_box / port 3003 stays up):
-  #   docker rmi $(docker images -q --filter reference='*lumo-box*browser*')
-  #   # rm -rf ./browser-data
-  #   docker ps -a --filter name=lumo-box-browser   # empty = gone
-  browser:
-    profiles: ["browser"]
-    # image: lscr.io/linuxserver/chromium:latest
-    build:
-      context: .
-      dockerfile: Dockerfile.browser
-    container_name: lumo-box-browser
-    environment:
-      - PUID=1000
-      - PGID=1000
-      - TZ=Etc/UTC
-      # we use port=9221 here, socat in the image will forward 9222 to it
-      # allowed-origins: only the host's own DevTools UI origins (audit F2 —
-      # `*` let any website reach the CDP websocket; our Node auth client sends
-      # no Origin header and is unaffected by this list).
-      # Ports must stay in sync with PORTS.CDP (src/app/const.ts): the auth
-      # client connects to the same port.
-      - CHROME_CLI=https://lumo.proton.me --remote-debugging-address=0.0.0.0 --remote-debugging-port=9221 --remote-debugging-allowed-origins=http://127.0.0.1:9222,http://localhost:9222 --disable-dev-shm-usage
-    volumes:
-      # Persist browser profile and state
-      - ./browser-data:/config
-    ports:
-      # Loopback-bound (audit F2): CDP grants full browser control, noVNC the
-      # GUI — neither may be reachable from the network.
-      - "127.0.0.1:9222:9222" # CDP endpoint (forwarded via socat)
-      - "127.0.0.1:3001:3001" # noVNC web interface (access browser GUI)
-    shm_size: 2gb
-    restart: unless-stopped
-    security_opt:
-      - seccomp:unconfined
-    stdin_open: true
-    tty: true
-
   # Optional: Open WebUI for testing
   open-webui:
     profiles: ["webui"]

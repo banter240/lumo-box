@@ -7,7 +7,6 @@ import {
   APP,
   APP_GITHUB_URL,
   AUTH,
-  CDP,
   DOCKER_UPDATE,
   ENUMS,
   GITHUB,
@@ -308,18 +307,6 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Encrypted token storage and its key material.",
   },
   {
-    id: "expertLogin",
-    title: "Login Binary",
-    parent: "expert",
-    blurb: "proton-auth Go binary path and spoofed client headers.",
-  },
-  {
-    id: "expertBrowser",
-    title: "Browser Extract",
-    parent: "expert",
-    blurb: "Chromium sidecar extraction for browser sign-in.",
-  },
-  {
     id: "expertMock",
     title: "Mock Mode",
     parent: "expert",
@@ -420,8 +407,8 @@ const COPY: Record<string, FieldCopy> = {
   },
   "auth.method": {
     label: "Sign-in method",
-    hint: "login = /auth. browser and rclone are fallbacks.",
-    more: `login: Proton sign-in or password on /auth. That is the normal path.\nbrowser: extract a Chromium session (CDP sidecar). Not everyday login.\nrclone: paste an rclone Proton config. Last resort.`,
+    hint: "login = /auth (Proton sign-in, like the desktop app). rclone is the fallback.",
+    more: `login: Proton sign-in on /auth. That is the normal path (same flow as the desktop app).\nrclone: paste an rclone Proton config. Last resort.`,
     choices: AUTH_METHODS,
     noDefault: true,
   },
@@ -436,24 +423,6 @@ const COPY: Record<string, FieldCopy> = {
   "auth.autoRefresh.onError": {
     label: "Refresh on 401",
     hint: "Refresh immediately when Proton returns 401.",
-  },
-  "auth.browser.launch": {
-    label: "Launch a browser window",
-    hint: "Playwright Chromium extract only. Everyday login is /auth in your own browser.",
-    more: "On a desktop with a display, leave this on. Inside Docker there is no Chrome in the lumo_box image — leave this off. After a sidecar login, lumo_box writes launch: false for you. Do not turn it back on in the container.",
-  },
-  "auth.browser.userDataDir": {
-    label: "Browser profile directory",
-    hint: "Persistent profile for that window (cookies only). Relative to BOX_HOME.",
-  },
-  "auth.browser.cdpEndpoint": {
-    label: "Chrome DevTools endpoint",
-    hint: "Chrome DevTools URL when launch is off (Docker sidecar or already-running Chrome).",
-    more: `Used only when launch is false. localhost is a Chrome on the same machine (desktop). Inside Docker/Portainer the sidecar is ${CDP.DOCKER} — not localhost. After extraction, stop and remove only ${APP.BROWSER_CONTAINER_NAME}; leave lumo_box on port ${PORTS.BOX}.`,
-    examples: [
-      { label: "Example 1 — desktop Chrome", value: CDP.DESKTOP },
-      { label: "Example 2 — Docker sidecar", value: CDP.DOCKER },
-    ],
   },
   "auth.vault.path": {
     label: "Vault file",
@@ -543,7 +512,7 @@ const COPY: Record<string, FieldCopy> = {
   "conversations.enableSync": {
     label: "Sync chats to Proton",
     hint: "Push threads to Proton so they show up on lumo.proton.me. Only available with Lumo-scoped login.",
-    more: "Only works when auth.method is browser or login. rclone has no Lumo scope. Without scope, chat still works; Proton will not store the thread.",
+    more: "Only works when auth.method is login (Proton keys in the vault). rclone has no Lumo scope. Without scope, chat still works; Proton will not store the thread.",
   },
   "conversations.projectName": {
     label: "Proton project name",
@@ -1240,13 +1209,6 @@ const PREFIX_COPY: Array<[string, FieldCopy]> = [
     },
   ],
   [
-    "auth.browser.",
-    {
-      hint: "Desktop window vs already-running Chrome (CDP). Prefer /auth on Docker.",
-      more: "Prefer /auth (login) on Docker/Portainer. Browser mode is for a machine with a display, or for a sidecar whose CDP URL you set below.",
-    },
-  ],
-  [
     "auth.login.",
     {
       hint: "Go SRP binary and Drive-fallback headers if Lumo-scope hits CAPTCHA.",
@@ -1276,24 +1238,9 @@ export interface FieldDependency {
 }
 
 export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
-  "auth.browser.launch": { parent: "auth.method", showValues: ["browser"] },
-  // userDataDir only on the launch branch; cdpEndpoint only when NOT
-  // launching (authenticate.ts). Transitive: launch itself is
-  // method-gated, so the outer gate is preserved via the cascade.
-  "auth.browser.userDataDir": {
-    parent: "auth.browser.launch",
-    showValues: [true],
-  },
-  "auth.browser.cdpEndpoint": {
-    parent: "auth.browser.launch",
-    showValues: [false],
-  },
-  "auth.login.binaryPath": { parent: "auth.method", showValues: ["login"] },
-  "auth.login.appVersion": { parent: "auth.method", showValues: ["login"] },
-  "auth.login.userAgent": { parent: "auth.method", showValues: ["login"] },
   "conversations.enableSync": {
     parent: "auth.method",
-    showValues: ["browser", "login"],
+    showValues: ["login"],
   },
   "conversations.projectName": {
     parent: "conversations.enableSync",
@@ -1775,8 +1722,6 @@ export function fieldCategory(path: string): string {
 
   // Expert internals — things a normal user should never need to touch.
   if (path.startsWith("auth.vault.")) return "expertVault";
-  if (path.startsWith("auth.login.")) return "expertLogin";
-  if (path.startsWith("auth.browser.")) return "expertBrowser";
   if (path.startsWith("test.")) return "expertMock";
   // cli.instructions.template must NOT hit this rule — the CLI branch
   // below claims it first with its own variable docs. replacePatterns

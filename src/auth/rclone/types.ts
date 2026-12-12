@@ -24,3 +24,16 @@ export const REQUIRED_RCLONE_FIELDS = [
     'client_refresh_token',
     'client_salted_key_pass',
 ] as const;
+
+/**
+ * Extended auth tokens that include keyPassword (formerly login/types.ts).
+ */
+export interface SRPAuthTokens {
+    accessToken: string;
+    refreshToken: string;
+    uid: string;
+    userID: string;
+    keyPassword: string;
+    expiresAt: string;
+    extractedAt: string;
+}
