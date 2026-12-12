@@ -376,10 +376,11 @@ server:
     # Prefix for all metric names
     prefix: "lumo_"
 
-  # Native web_search (and weather, stock, cryptocurrency). Off: Lumo should
-  # not hit the open web unless you ask. On if you want the website extras
-  # (and accept more native/custom tool mix-ups).
-  enableWebSearch: false
+  # Native web_search (and weather, stock, cryptocurrency). On by default:
+  # desktop parity — the toggle is the single budget control and the model
+  # decides per request whether to search. Set false to keep Lumo off the
+  # open web (and avoid native/custom tool mix-ups).
+  enableWebSearch: true
 
   # Native image tools: generate_image, edit_image, describe_image (like the
   # Lumo website). Generated images are streamed back as markdown data URLs
