@@ -81,7 +81,7 @@ export interface PersistedSessionData {
   persistedAt: number;
   // Legacy fields - only present in old vaults that need re-auth
   blob?: string;
-  payloadVersion?: 1 | 2;
+  payloadVersion?: 1 | 2 | 3;
   clientKey?: string;
 }
 
