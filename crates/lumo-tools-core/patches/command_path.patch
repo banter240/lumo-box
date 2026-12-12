@@ -1,0 +1,18 @@
+--- a/command_path.rs
++++ b/command_path.rs
+@@ -233,6 +233,8 @@
+         candidates
+     }
+ 
++    
++
+ }
+ 
+ #[cfg(windows)]
+@@ -320,4 +322,6 @@
+             .join(";")
+     }
+ 
++    
++
+ }

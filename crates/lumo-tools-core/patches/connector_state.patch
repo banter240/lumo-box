@@ -1,0 +1,60 @@
+--- a/connector_state.rs
++++ b/connector_state.rs
+@@ -1,8 +1,5 @@
+-use crate::account::AccountId;
+-use crate::reporting::config_failure;
+ use serde::{Deserialize, Serialize};
+ use std::collections::{HashMap, HashSet};
+-use tauri::AppHandle;
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+@@ -165,39 +162,26 @@
+     }
+ }
+ 
+-pub fn connector_state_path(
+-    app_handle: &AppHandle,
+-    account: &AccountId,
+-) -> Result<std::path::PathBuf, String> {
+-    crate::settings::account_config_dir(app_handle, account)
+-        .map(|dir| dir.join("connector_state.json"))
+-}
+-
+-pub fn load_connector_state(
+-    app_handle: &AppHandle,
+-    account: &AccountId,
++/// Persistence seam: the host (lumo-box TS side) owns the location and
++/// passes the target path; the crate itself stays filesystem-root-free.
++pub fn load_connector_state_from_path(
++    path: &std::path::Path,
+ ) -> Result<ConnectorState, String> {
+-    let path = connector_state_path(app_handle, account)?;
+     if !path.exists() {
+         return Ok(ConnectorState::default());
+     }
+     let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+-    serde_json::from_str(&content)
+-        .inspect_err(|_| config_failure("Connector state load failed"))
+-        .map_err(|e| e.to_string())
++    serde_json::from_str(&content).map_err(|e| e.to_string())
+ }
+ 
+-pub fn save_connector_state(
+-    app_handle: &AppHandle,
+-    account: &AccountId,
++pub fn save_connector_state_to_path(
++    path: &std::path::Path,
+     state: &ConnectorState,
+ ) -> Result<(), String> {
+-    let path = connector_state_path(app_handle, account)?;
+     if let Some(parent) = path.parent() {
+         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+     }
+-    let content = serde_json::to_string_pretty(state)
+-        .inspect_err(|_| config_failure("Connector state save failed"))
+-        .map_err(|e| e.to_string())?;
++    let content = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+     std::fs::write(path, content).map_err(|e| e.to_string())
+ }
++

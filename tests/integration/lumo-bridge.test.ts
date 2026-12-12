@@ -18,7 +18,7 @@ import { listen, closeServer } from "../helpers/listen.js";
 
 const connectors = (): WebappConfig["connectors"] => ({
   filesystem: { enabled: true, roots: ["/tmp"], read: "auto", write: "deny" },
-  bash: { enabled: false, policy: "ask", executors: {}, timeoutSec: 10 },
+  bash: { enabled: false, policy: "ask" },
   browser: { enabled: true, policy: "auto" },
   approvals: { timeoutSec: 1 },
 });
@@ -167,11 +167,12 @@ describe("tauri command bridge", () => {
       });
       expect(res.status).toBe(200);
       const envelope = res.body as {
-        value: string;
+        value: { content: { encoding: string; content: string } };
         file_transport: boolean;
       };
       expect(envelope.file_transport).toBe(false);
-      expect(envelope.value).toBe("envelope");
+      expect(envelope.value.content.encoding).toBe("utf-8");
+      expect(envelope.value.content.content).toBe("envelope");
     } finally {
       await closeServer(server);
     }

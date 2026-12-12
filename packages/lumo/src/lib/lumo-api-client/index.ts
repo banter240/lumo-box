@@ -7,5 +7,19 @@
  * Source: https://github.com/ProtonMail/WebClients/blob/main/applications/lumo/src/app/lib/lumo-api-client/index.ts
  */
 
-// Re-export types from core/types.ts (which re-exports from ../../types.ts)
-export { type RequestId, Role, type Turn, isTurn } from './core/types';
+// Re-export types from the src-anchor types.ts (core/types no longer carries them)
+export { type RequestId, Role, type Turn, isTurn } from "../../types";
+
+// Deep-import funnels: src/ consumers must go through this barrel instead of
+// reaching into lib/lumo-api-client/core/* (coupling point: 1 not 7), so an
+// upstream layout change inside the vendored package is a one-file fix.
+export { DEFAULT_LUMO_PUB_KEY, encryptTurns } from "./core/encryption.js";
+export {
+  generateRequestId,
+  generateRequestKey,
+  RequestEncryptionParams,
+} from "./core/encryptionParams.js";
+export type { LumoApiGenerationRequest, ToolName } from "../../types-api.js";
+export type { GenerationResponseMessage } from "../../types-api.js";
+export type { AesGcmCryptoKey } from "../../crypto/types.js";
+export { postProcessTitle } from "./utils.js";

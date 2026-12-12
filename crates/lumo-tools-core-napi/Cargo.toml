@@ -1,0 +1,18 @@
+[package]
+name = "lumo-tools-core-napi"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lumo-tools-core = { path = "../lumo-tools-core" }
+napi = { version = "2", features = ["async", "serde-json"] }
+napi-derive = "2"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync"] }
+
+[build-dependencies]
+napi-build = "2"

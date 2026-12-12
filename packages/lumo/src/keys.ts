@@ -18,7 +18,7 @@
            UserID: Proton Lumo (Prod Key 0002) <support@proton.me>
  */
 
-export const LUMO_GPG_PUB_KEY_PROD_2 = `-----BEGIN PGP PUBLIC KEY BLOCK-----
+const LUMO_GPG_PUB_KEY_PROD_2 = `-----BEGIN PGP PUBLIC KEY BLOCK-----
 
 xjMEaA9k7RYJKwYBBAHaRw8BAQdABaPA24xROahXs66iuekwPmdOpJbPE1a8A69r
 siWP8rfNL1Byb3RvbiBMdW1vIChQcm9kIEtleSAwMDAyKSA8c3VwcG9ydEBwcm90
@@ -39,7 +39,7 @@ dZMbxO6yWPA5uQk=
  * To use a custom key (e.g., for local dev backend):
  * 1. Save your dev public key to a file: ~/.proton/lumo-dev.pub
  * 2. Set environment variable: export LUMO_PUB_KEY_PATH=~/.proton/lumo-dev.pub
- * 3. Start the app: yarn workspace proton-lumo start
+ * 3. Start the app: pnpm --filter proton-lumo run start
  *
  * The custom key is loaded by webpack at build time and injected as a compile-time constant.
  * No key material needs to be committed to the repository.

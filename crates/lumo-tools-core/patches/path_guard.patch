@@ -1,0 +1,169 @@
+--- a/path_guard.rs
++++ b/path_guard.rs
+@@ -1,10 +1,8 @@
+ //! Path access control for tools: paths must be inside a user-granted folder and outside
+ //! Lumo's own data.
+ 
+-use crate::settings::get_config_dir;
+ use crate::error::ToolError;
+ use std::path::{Component, Path, PathBuf, Prefix};
+-use tauri::{AppHandle, Manager};
+ use walkdir::{DirEntry, WalkDir};
+ 
+ pub(crate) struct PathGuard {
+@@ -48,6 +46,10 @@
+     }
+ 
+     /// Walks `root`, or every granted folder when `root` is `None`, skipping protected paths.
++    /// Deviation from upstream (lumo-box, audit F9): also prunes dependency/VCS
++    /// directories during traversal — `fs_search` over a large root must not
++    /// traverse `node_modules`/`.git`; the desktop has no such roots behind a
++    /// server-exposed API. Registered as modification 4 in UPSTREAM.md.
+     pub(crate) fn walk(
+         &self,
+         root: Option<&str>,
+@@ -77,7 +79,9 @@
+             let protected = protected.clone();
+             WalkDir::new(root)
+                 .into_iter()
+-                .filter_entry(move |entry| !is_protected(&protected, entry.path()))
++                .filter_entry(move |entry| {
++                    !is_protected(&protected, entry.path()) && !is_walk_skip(entry)
++                })
+                 .filter_map(Result::ok)
+         }))
+     }
+@@ -158,34 +162,6 @@
+     }
+ }
+ 
+-/// Directories where Lumo stores state, including the webview's cookies and storage.
+-pub(crate) fn app_directories(app_handle: &AppHandle) -> Vec<PathBuf> {
+-    let path = app_handle.path();
+-    let mut dirs: Vec<PathBuf> = [
+-        get_config_dir(app_handle).ok(),
+-        path.app_data_dir().ok(),
+-        path.app_local_data_dir().ok(),
+-        path.app_cache_dir().ok(),
+-        path.app_log_dir().ok(),
+-    ]
+-    .into_iter()
+-    .flatten()
+-    .collect();
+-    #[cfg(target_os = "macos")]
+-    if let Ok(home) = path.home_dir() {
+-        let mut names = vec![app_handle.config().identifier.clone()];
+-        // Unbundled builds have no identifier; WebKit names their storage after the binary.
+-        if let Some(binary) = std::env::current_exe().ok().and_then(|exe| {
+-            exe.file_stem()
+-                .map(|stem| stem.to_string_lossy().into_owned())
+-        }) {
+-            names.push(binary);
+-        }
+-        dirs.extend(macos_library_paths(&home.join("Library"), &names));
+-    }
+-    dirs
+-}
+-
+ /// The macOS data volume, which is firmlinked into `/`. `canonicalize` does not resolve
+ /// firmlinks, so `/System/Volumes/Data/Users/me` and `/Users/me` are returned as different paths
+ /// to the same folder. Stored case-folded to match [`comparable`].
+@@ -255,6 +231,17 @@
+         .any(|protected| path.starts_with(comparable(protected)))
+ }
+ 
++/// Walk-prune list (audit F9): dependency/VCS trees can be enormous and hold
++/// no user-selectable content, but each traversal node costs the server
++/// budget. Desktop parity deviation — see UPSTREAM.md modification 4.
++fn is_walk_skip(entry: &DirEntry) -> bool {
++    entry.file_type().is_dir()
++        && matches!(
++            entry.file_name().to_str(),
++            Some("node_modules") | Some(".git"),
++        )
++}
++
+ /// Normalizes `path` for comparison on case-insensitive filesystems (macOS and Windows).
+ ///
+ /// `canonicalize` corrects the case only of components that exist. A file being created keeps
+@@ -316,3 +303,80 @@
+         .collect()
+ }
+ 
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn case_folding_matches_what_apfs_treats_as_the_same_name() {
++        assert_eq!(fold_case("ME.PROTON.LUMO-APP"), "me.proton.lumo-app");
++        assert_eq!(fold_case("\u{212A}ookie"), "kookie");
++        assert_eq!(fold_case("cookieſ"), "cookies");
++        assert_eq!(fold_case("ẞ ß"), "ss ss");
++        assert_eq!(fold_case("ﬁle ﬆate"), "file state");
++    }
++
++    #[test]
++    fn local_paths_still_pass_the_path_check() {
++        assert!(sanitize_user_path("notes/today.txt").is_ok());
++        assert!(sanitize_user_path("/Users/me/notes.txt").is_ok());
++        if cfg!(windows) {
++            assert!(sanitize_user_path(r"C:\Users\me\notes.txt").is_ok());
++            assert!(sanitize_user_path(r"\\?\C:\Users\me\notes.txt").is_ok());
++        }
++    }
++
++    #[test]
++    fn walk_prunes_dependency_and_vcs_directories() {
++        // Audit F9 pin: fs_search must not traverse node_modules/.git trees.
++        let dir = std::env::temp_dir().join(format!("f9-walk-{}", std::process::id()));
++        let inner = dir.join("node_modules/pkg/a.txt");
++        let git = dir.join(".git/HEAD");
++        let keep = dir.join("src/a.txt");
++        std::fs::create_dir_all(&inner).unwrap();
++        std::fs::create_dir_all(&git).unwrap();
++        std::fs::create_dir_all(&keep).unwrap();
++        std::fs::write(inner.join("a.txt"), "dep").unwrap();
++        std::fs::write(git.join("HEAD"), "ref").unwrap();
++        std::fs::write(keep.join("a.txt"), "ours").unwrap();
++
++        let guard = super::PathGuard::new(vec![dir.clone()], Vec::new());
++        let visited: Vec<_> = guard
++            .walk(None)
++            .unwrap()
++            .map(|e| e.path().to_string_lossy().into_owned())
++            .collect();
++        assert!(
++            !visited.iter().any(|p| p.contains("node_modules")),
++            "node_modules leaked into the walk: {visited:?}"
++        );
++        assert!(
++            !visited.iter().any(|p| p.contains(".git")),
++            ".git leaked into the walk: {visited:?}"
++        );
++        assert!(visited.iter().any(|p| p.ends_with("src")));
++
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn the_data_volume_alias_names_the_same_protected_file() {
++        let protected = [PathBuf::from("/Users/me/Library/Preferences/app.plist")];
++        for alias in [
++            "/System/Volumes/Data/Users/me/Library/Preferences/app.plist",
++            "/system/volumes/DATA/Users/me/Library/Preferences/app.plist",
++            "/System/Volumes/Data/System/Volumes/Data/Users/me/Library/Preferences/app.plist",
++        ] {
++            assert!(is_protected(&protected, Path::new(alias)), "{alias}");
++        }
++        assert!(!is_protected(
++            &protected,
++            Path::new("/System/Volumes/Data/Users/me/Library/Preferences/other.plist")
++        ));
++        assert!(!is_protected(
++            &protected,
++            Path::new("/System/Volumes/Database/Users/me/Library/Preferences/app.plist")
++        ));
++    }
++}

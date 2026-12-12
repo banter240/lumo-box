@@ -70,6 +70,53 @@ export function formatClientToolCall(toolName: string, args?: unknown): string {
   return "```json\n" + payload + "\n```";
 }
 
+/**
+ * NATIVE mode: past tool call as the official client sends it: a dedicated
+ * tool_call turn whose content is the RAW call frame.
+ *
+ * Parity pin (upstream lumo-api-client core/client.ts appendClientToolResults):
+ * the frame is `{"id","name","arguments"}` — the `id` MUST be present when a
+ * real (client-issued) tool_call_id exists, and the args key MUST be
+ * `arguments` (Proton's encoder only reads `arguments`; `parameters` args are
+ * DROPPED, and the model imitates history verbatim).
+ *
+ * Synthetic ids (`toolname__synth__…`) are lumo-box inventions Lumo never
+ * issued; they are omitted from the frame consistently (upstream always has a
+ * real id, so omission is the only stable choice for minted ones).
+ */
+export function nativeToolCallContent(
+  toolName: string,
+  args?: unknown,
+  callId?: string,
+): string {
+  const frame: Record<string, unknown> = {
+    name: toolName,
+    arguments: argsToObject(args),
+  };
+  if (callId && !isSyntheticCallId(callId)) {
+    return JSON.stringify({ id: callId, ...frame });
+  }
+  return JSON.stringify(frame);
+}
+
+/**
+ * NATIVE mode: past tool result as the OFFICIAL CLIENT sends it.
+ * Upstream: packages/lumo/src/lib/lumo-api-client/utils.ts createToolResultTurn.
+ */
+export function nativeToolResultContent(output: string): string {
+  return output;
+}
+
+/** Whether client tools ride the request as native function schemas
+ * (mode "native") rather than the legacy JSON-in-text protocol. */
+export function isNativeToolMode(): boolean {
+  try {
+    return getCustomToolsConfig().mode === "native";
+  } catch {
+    return false;
+  }
+}
+
 function argsToObject(args: unknown): Record<string, unknown> {
   if (args === undefined || args === null) return {};
   if (typeof args === "string") {
@@ -108,27 +155,25 @@ function asText(value: unknown): string {
 }
 
 /**
- * Lumo has no OpenAI tool protocol. Every client tool call/result must become
- * plain text before it hits Proton, regardless of call_id shape.
- *
- * OpenCode often echoes `call_…` / `fc-…` instead of our `toolname__synth__…`
- * ids. Matching only synth ids left those items intact → missing user message
- * (400) or a function_call_output JSON body Proton rejects (400) → retry loop.
+ * Flattened OpenAI tool item. "tool_call"/"tool_result" occur in NATIVE
+ * mode only (official-client wire roles; mapped to lumo_tool_call / tool
+ * by proton/chat-completions-body.ts serializeMessages).
  */
 export interface FlattenedToolTurn {
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool_call" | "tool_result";
   content: string;
   /** OpenAI call id when the shape carried one, for dedup. */
   callId?: string;
 }
 
 /**
- * Flatten one OpenAI tool item — role:'tool', assistant tool_calls,
- * function_call, function_call_output — into a plain text turn.
- * The single OpenAI-to-Lumo tool mapping; callers add their own shaping.
- * Null for non-tool items; empty content means "drop the item".
+ * Flatten one OpenAI tool item into wire turns; the single
+ * OpenAI-to-Lumo tool mapping. Null for non-tool items, empty content
+ * means "drop the item".
  */
-export function flattenToolItem(item: unknown): FlattenedToolTurn | null {
+export function flattenToolItem(
+  item: unknown,
+): FlattenedToolTurn | FlattenedToolTurn[] | null {
   if (typeof item !== "object" || item === null) return null;
   const obj = item as Record<string, unknown>;
 
@@ -138,6 +183,13 @@ export function flattenToolItem(item: unknown): FlattenedToolTurn | null {
       callId,
       typeof obj.name === "string" ? obj.name : undefined,
     );
+    if (isNativeToolMode()) {
+      return {
+        role: "tool_result",
+        content: nativeToolResultContent(asText(obj.output)),
+        callId,
+      };
+    }
     return {
       role: "user",
       content: formatSyntheticToolResult(name, asText(obj.output)),
@@ -152,6 +204,13 @@ export function flattenToolItem(item: unknown): FlattenedToolTurn | null {
       callId,
       typeof obj.name === "string" ? obj.name : undefined,
     );
+    if (isNativeToolMode()) {
+      return {
+        role: "tool_result",
+        content: nativeToolResultContent(asText(obj.content)),
+        callId,
+      };
+    }
     return {
       role: "user",
       content: formatSyntheticToolResult(name, asText(obj.content)),
@@ -165,6 +224,13 @@ export function flattenToolItem(item: unknown): FlattenedToolTurn | null {
       callId,
       typeof obj.name === "string" ? obj.name : undefined,
     );
+    if (isNativeToolMode()) {
+      return {
+        role: "tool_call",
+        content: nativeToolCallContent(name, obj.arguments, callId),
+        callId,
+      };
+    }
     return {
       role: "assistant",
       content: formatClientToolCall(name, obj.arguments),
@@ -173,6 +239,29 @@ export function flattenToolItem(item: unknown): FlattenedToolTurn | null {
   }
 
   if (obj.role === "assistant" && Array.isArray(obj.tool_calls)) {
+    const native = isNativeToolMode();
+    const content = typeof obj.content === "string" ? obj.content : "";
+    if (native) {
+      const turns: FlattenedToolTurn[] = [];
+      if (content) {
+        turns.push({ role: "assistant", content });
+      }
+      for (const tc of obj.tool_calls as Array<{
+        id?: string;
+        function?: { name?: string; arguments?: unknown };
+      }>) {
+        turns.push({
+          role: "tool_call",
+          content: nativeToolCallContent(
+            resolveClientToolName(tc.id, tc.function?.name),
+            tc.function?.arguments,
+            tc.id,
+          ),
+          callId: tc.id,
+        });
+      }
+      return turns.length === 1 ? turns[0]! : turns;
+    }
     const calls = (
       obj.tool_calls as Array<{
         id?: string;
@@ -186,7 +275,6 @@ export function flattenToolItem(item: unknown): FlattenedToolTurn | null {
         ),
       )
       .join("\n");
-    const content = typeof obj.content === "string" ? obj.content : "";
     const text = [content, calls].filter(Boolean).join("\n");
     return { role: "assistant", content: text };
   }
@@ -201,8 +289,12 @@ export function flattenClientToolItems<T>(items: T[]): T[] {
     const flat = flattenToolItem(item);
     if (flat === null) {
       result.push(item);
-    } else if (flat.content !== "") {
-      result.push({ role: flat.role, content: flat.content } as T);
+      continue;
+    }
+    for (const turn of Array.isArray(flat) ? flat : [flat]) {
+      if (turn.content !== "") {
+        result.push({ role: turn.role, content: turn.content } as T);
+      }
     }
   }
 
@@ -219,13 +311,18 @@ function clientToolCallId(item: unknown): string | undefined {
   return undefined;
 }
 
-/** Track completed client tool ids, then flatten items to Lumo text turns. */
+/**
+ * Track completed client tool ids, then flatten toward the Lumo turn
+ * shape. NATIVE mode passes through: the wire mapping happens once in the
+ * message converter, and route validation must still see the original
+ * OpenAI shapes (role:"tool" / type:"function_call_output").
+ */
 export function flattenAndTrackClientTools<T>(items: T[]): T[] {
   for (const item of items) {
     const callId = clientToolCallId(item);
     if (callId) trackCustomToolCompletion(callId);
   }
-  return flattenClientToolItems(items);
+  return isNativeToolMode() ? items : flattenClientToolItems(items);
 }
 
 // ── Completion tracking ───────────────────────────────────────────────

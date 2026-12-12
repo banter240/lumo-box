@@ -1,31 +1,62 @@
 export type ToolCallData =
     | WebSearchToolCallData
+    | WebExtractToolCallData
     | DescribeImageToolCallData
     | GenerateImageToolCallData
     | EditImageToolCallData
     | ProtonInfoToolCallData
     | WeatherToolCallData
     | StockToolCallData
-    | CryptocurrencyToolCallData;
+    | CryptocurrencyToolCallData
+    | NativeToolCallData;
 export type ToolCallName = ToolCallData['name'];
 
-export function isToolCallData(data: unknown): data is ToolCallData {
+/**
+ * Announce chunk: backend has named the tool but arguments are still streaming.
+ * Carries enough info to show a label immediately.
+ */
+export type ToolCallAnnouncement = { name: string; arguments?: never };
+
+function isToolCallAnnouncement(data: unknown): data is ToolCallAnnouncement {
+    return (
+        typeof data === 'object' &&
+        data !== null &&
+        'name' in data &&
+        typeof data.name === 'string' &&
+        !('arguments' in data)
+    );
+}
+
+export function tryParseToolCallAnnouncement(content: string): ToolCallAnnouncement | null {
+    if (!content) return null;
+    try {
+        const parsed = JSON.parse(content);
+        return isToolCallAnnouncement(parsed) ? parsed : null;
+    } catch {}
+    return null;
+}
+
+function isToolCallData(data: unknown): data is ToolCallData {
     return (
         isWebSearchToolCallData(data) ||
+        isWebExtractToolCallData(data) ||
         isDescribeImageToolCallData(data) ||
         isGenerateImageToolCallData(data) ||
         isEditImageToolCallData(data) ||
         isProtonInfoToolCallData(data) ||
         isWeatherToolCallData(data) ||
         isStockToolCallData(data) ||
-        isCryptocurrencyToolCallData(data)
+        isCryptocurrencyToolCallData(data) ||
+        isNativeToolCallData(data)
     );
 }
 
 export type WebSearchToolCallData = { name: 'web_search'; arguments: WebSearchArguments };
 
+export type WebExtractToolCallData = { name: 'web_extract'; arguments: WebSearchArguments };
+
 export function isWebSearchToolCallData(data: unknown): data is WebSearchToolCallData {
-    // prettier-ignore
+    // oxfmt-ignore
     return (
         typeof data === 'object' &&
         data !== null &&
@@ -34,12 +65,23 @@ export function isWebSearchToolCallData(data: unknown): data is WebSearchToolCal
     );
 }
 
-export type WebSearchArguments = {
+export function isWebExtractToolCallData(data: unknown): data is WebExtractToolCallData {
+    // oxfmt-ignore
+    return (
+        typeof data === 'object' &&
+        data !== null &&
+        ('name' in data && data.name === 'web_extract') &&
+        ('arguments' in data && isWebSearchArguments(data.arguments))
+    );
+}
+
+type WebSearchArguments = {
     query: string;
+    urls?: string[];
 };
 
-export function isWebSearchArguments(args: unknown): args is WebSearchArguments {
-    // prettier-ignore
+function isWebSearchArguments(args: unknown): args is WebSearchArguments {
+    // oxfmt-ignore
     return (
         typeof args === 'object' &&
         args !== null &&
@@ -47,10 +89,10 @@ export function isWebSearchArguments(args: unknown): args is WebSearchArguments 
     );
 }
 
-export type DescribeImageToolCallData = { name: 'describe_image'; arguments: DescribeImageArguments };
+type DescribeImageToolCallData = { name: 'describe_image'; arguments: DescribeImageArguments };
 
-export function isDescribeImageToolCallData(data: unknown): data is DescribeImageToolCallData {
-    // prettier-ignore
+function isDescribeImageToolCallData(data: unknown): data is DescribeImageToolCallData {
+    // oxfmt-ignore
     return (
         typeof data === 'object' &&
         data !== null &&
@@ -59,13 +101,13 @@ export function isDescribeImageToolCallData(data: unknown): data is DescribeImag
     );
 }
 
-export type DescribeImageArguments = {
+type DescribeImageArguments = {
     image_id: string;
     question?: string | null;
 };
 
-export function isDescribeImageArguments(args: unknown): args is DescribeImageArguments {
-    // prettier-ignore
+function isDescribeImageArguments(args: unknown): args is DescribeImageArguments {
+    // oxfmt-ignore
     return (
         typeof args === 'object' &&
         args !== null &&
@@ -74,10 +116,10 @@ export function isDescribeImageArguments(args: unknown): args is DescribeImageAr
     );
 }
 
-export type GenerateImageToolCallData = { name: 'generate_image'; arguments: GenerateImageArguments };
+type GenerateImageToolCallData = { name: 'generate_image'; arguments: GenerateImageArguments };
 
-export function isGenerateImageToolCallData(data: unknown): data is GenerateImageToolCallData {
-    // prettier-ignore
+function isGenerateImageToolCallData(data: unknown): data is GenerateImageToolCallData {
+    // oxfmt-ignore
     return (
         typeof data === 'object' &&
         data !== null &&
@@ -86,15 +128,15 @@ export function isGenerateImageToolCallData(data: unknown): data is GenerateImag
     );
 }
 
-export type GenerateImageArguments = {
+type GenerateImageArguments = {
     negative_prompt?: string | null;
     output_format?: string | null;
     prompt: string;
     seed?: number | null;
 };
 
-export function isGenerateImageArguments(args: unknown): args is GenerateImageArguments {
-    // prettier-ignore
+function isGenerateImageArguments(args: unknown): args is GenerateImageArguments {
+    // oxfmt-ignore
     return (
         typeof args === 'object' &&
         args !== null &&
@@ -105,10 +147,10 @@ export function isGenerateImageArguments(args: unknown): args is GenerateImageAr
     );
 }
 
-export type EditImageToolCallData = { name: 'edit_image'; arguments: EditImageArguments };
+type EditImageToolCallData = { name: 'edit_image'; arguments: EditImageArguments };
 
-export function isEditImageToolCallData(data: unknown): data is EditImageToolCallData {
-    // prettier-ignore
+function isEditImageToolCallData(data: unknown): data is EditImageToolCallData {
+    // oxfmt-ignore
     return (
         typeof data === 'object' &&
         data !== null &&
@@ -117,15 +159,15 @@ export function isEditImageToolCallData(data: unknown): data is EditImageToolCal
     );
 }
 
-export type EditImageArguments = {
+type EditImageArguments = {
     image: string[];
     prompt: string;
     cfg_scale?: number | null;
     seed?: number | null;
 };
 
-export function isEditImageArguments(args: unknown): args is EditImageArguments {
-    // prettier-ignore
+function isEditImageArguments(args: unknown): args is EditImageArguments {
+    // oxfmt-ignore
     return (
         typeof args === 'object' &&
         args !== null &&
@@ -136,10 +178,10 @@ export function isEditImageArguments(args: unknown): args is EditImageArguments 
     );
 }
 
-export type ProtonInfoToolCallData = { name: 'proton_info' };
+type ProtonInfoToolCallData = { name: 'proton_info' };
 
-export function isProtonInfoToolCallData(data: unknown): data is ProtonInfoToolCallData {
-    // prettier-ignore
+function isProtonInfoToolCallData(data: unknown): data is ProtonInfoToolCallData {
+    // oxfmt-ignore
     return (
         typeof data === 'object' &&
         data !== null &&
@@ -147,10 +189,10 @@ export function isProtonInfoToolCallData(data: unknown): data is ProtonInfoToolC
     );
 }
 
-export type WeatherToolCallData = { name: 'weather'; arguments: WeatherArguments };
+type WeatherToolCallData = { name: 'weather'; arguments: WeatherArguments };
 
-export function isWeatherToolCallData(data: unknown): data is WeatherToolCallData {
-    // prettier-ignore
+function isWeatherToolCallData(data: unknown): data is WeatherToolCallData {
+    // oxfmt-ignore
     return (
         typeof data === 'object' &&
         data !== null &&
@@ -159,14 +201,14 @@ export function isWeatherToolCallData(data: unknown): data is WeatherToolCallDat
     );
 }
 
-export type WeatherLocation = { city: string; country_code?: string | null } | { lat: number; lon: number };
+type WeatherLocation = { city: string; country_code?: string | null } | { lat: number; lon: number };
 
-export type WeatherArguments = {
+type WeatherArguments = {
     location: WeatherLocation;
 };
 
-export function isWeatherArguments(args: unknown): args is WeatherArguments {
-    // prettier-ignore
+function isWeatherArguments(args: unknown): args is WeatherArguments {
+    // oxfmt-ignore
     return (
         typeof args === 'object' &&
         args !== null &&
@@ -174,7 +216,7 @@ export function isWeatherArguments(args: unknown): args is WeatherArguments {
     );
 }
 
-export function isWeatherLocation(location: unknown): location is WeatherLocation {
+function isWeatherLocation(location: unknown): location is WeatherLocation {
     if (typeof location !== 'object' || location === null) {
         return false;
     }
@@ -200,7 +242,7 @@ export function isWeatherLocation(location: unknown): location is WeatherLocatio
 export type StockToolCallData = { name: 'stock'; arguments: StockArguments };
 
 export function isStockToolCallData(data: unknown): data is StockToolCallData {
-    // prettier-ignore
+    // oxfmt-ignore
     return (
         typeof data === 'object' &&
         data !== null &&
@@ -209,13 +251,13 @@ export function isStockToolCallData(data: unknown): data is StockToolCallData {
     );
 }
 
-export type StockArguments = {
+type StockArguments = {
     symbol: string;
     days?: number | null;
 };
 
-export function isStockArguments(args: unknown): args is StockArguments {
-    // prettier-ignore
+function isStockArguments(args: unknown): args is StockArguments {
+    // oxfmt-ignore
     return (
         typeof args === 'object' &&
         args !== null &&
@@ -227,7 +269,7 @@ export function isStockArguments(args: unknown): args is StockArguments {
 export type CryptocurrencyToolCallData = { name: 'cryptocurrency'; arguments: CryptocurrencyArguments };
 
 export function isCryptocurrencyToolCallData(data: unknown): data is CryptocurrencyToolCallData {
-    // prettier-ignore
+    // oxfmt-ignore
     return (
         typeof data === 'object' &&
         data !== null &&
@@ -236,13 +278,13 @@ export function isCryptocurrencyToolCallData(data: unknown): data is Cryptocurre
     );
 }
 
-export type CryptocurrencyArguments = {
+type CryptocurrencyArguments = {
     symbol: string;
     currency: string;
 };
 
-export function isCryptocurrencyArguments(args: unknown): args is CryptocurrencyArguments {
-    // prettier-ignore
+function isCryptocurrencyArguments(args: unknown): args is CryptocurrencyArguments {
+    // oxfmt-ignore
     return (
         typeof args === 'object' &&
         args !== null &&
@@ -251,18 +293,44 @@ export function isCryptocurrencyArguments(args: unknown): args is Cryptocurrency
     );
 }
 
-export type ToolResultData = WebSearchToolResultData | ToolResultError;
+/** Desktop connector tools use a `connector__tool` namespaced name. */
+type NativeToolName = `${string}__${string}`;
+export type NativeToolCallData = {
+    name: NativeToolName;
+    arguments: Record<string, unknown>;
+};
 
-export function isToolResultData(data: unknown): data is ToolResultData {
-    return isWebSearchToolResultData(data) || isToolResultError(data);
+export function isNativeToolCallData(data: unknown): data is NativeToolCallData {
+    if (typeof data !== 'object' || data === null || !('name' in data)) {
+        return false;
+    }
+    const name = (data as { name: unknown }).name;
+    if (typeof name !== 'string' || !name.includes('__')) {
+        return false;
+    }
+    if (isWebSearchToolCallData(data) || isWebExtractToolCallData(data) || isProtonInfoToolCallData(data)) {
+        return false;
+    }
+    if (!('arguments' in data)) {
+        return true;
+    }
+    const args = (data as { arguments: unknown }).arguments;
+    return typeof args === 'object' && args !== null && !Array.isArray(args);
 }
 
-export type WebSearchToolResultData = {
+export type ToolResultData = WebSourceToolResultData | ToolResultError;
+
+function isToolResultData(data: unknown): data is ToolResultData {
+    return isWebSourceToolResultData(data) || isToolResultError(data);
+}
+
+// Shared result shape returned by web_search and web_extract tool calls.
+export type WebSourceToolResultData = {
     results: SearchItem[];
 };
 
-export function isWebSearchToolResultData(data: unknown): data is WebSearchToolResultData {
-    // prettier-ignore
+export function isWebSourceToolResultData(data: unknown): data is WebSourceToolResultData {
+    // oxfmt-ignore
     return (
         typeof data === 'object' &&
         data !== null &&
@@ -279,7 +347,7 @@ export type SearchItem = {
     extra_snippets?: string[];
 };
 
-export function isSearchItem(item: unknown): item is SearchItem {
+function isSearchItem(item: unknown): item is SearchItem {
     return (
         typeof item === 'object' &&
         item !== null &&
@@ -294,12 +362,82 @@ export function isSearchItem(item: unknown): item is SearchItem {
     );
 }
 
-export type ToolResultError = {
+type ToolResultError = {
     error: boolean;
 };
 
-export function isToolResultError(data: unknown): data is ToolResultError {
+function isToolResultError(data: unknown): data is ToolResultError {
     return typeof data === 'object' && data !== null && 'error' in data && typeof data.error === 'boolean';
+}
+
+/**
+ * Normalize legacy / OpenAI-adapted tool call payloads into the shape expected by
+ * {@link isToolCallData}. The chat-completions stream adapter can emit `parameters`
+ * (legacy delta path) or `arguments` (server-side tool calls), and arguments may be a
+ * partial JSON string while streaming.
+ *
+ * It also lets the "announce" chunk of a server-side tool call render an in-progress
+ * state: a name-only `web_search`/`web_extract` payload is given an empty `query` so it
+ * validates before the arguments arrive. Other tools (weather, stock, ...) require
+ * specific arguments, so their announce chunk still renders nothing until the matching
+ * "dispatch" chunk replaces it — that's an accepted, minor limitation, not a bug.
+ */
+function normalizeWeatherArguments(argsObj: Record<string, unknown>): Record<string, unknown> {
+    if (typeof argsObj.city !== 'string') {
+        return argsObj;
+    }
+
+    const location: Record<string, unknown> = { city: argsObj.city };
+    if ('country_code' in argsObj) {
+        location.country_code = argsObj.country_code;
+    }
+    return { location };
+}
+
+function normalizeToolCallPayload(parsed: unknown): unknown {
+    if (typeof parsed !== 'object' || parsed === null) {
+        return parsed;
+    }
+
+    const obj = parsed as Record<string, unknown>;
+    const name = obj.name;
+    if (typeof name !== 'string') {
+        return parsed;
+    }
+
+    let args: unknown = obj.arguments ?? obj.parameters ?? {};
+    if (typeof args === 'string' && args.length > 0) {
+        try {
+            args = JSON.parse(args);
+        } catch {
+            // Keep streaming partial argument fragments as-is.
+        }
+    }
+
+    if (typeof args === 'object' && args !== null) {
+        const argsObj = args as Record<string, unknown>;
+        if (name === 'web_search' || name === 'web_extract') {
+            if (typeof argsObj.query !== 'string') {
+                const query =
+                    typeof argsObj.search_term === 'string'
+                        ? argsObj.search_term
+                        : typeof argsObj.q === 'string'
+                          ? argsObj.q
+                          : '';
+                args = { ...argsObj, query };
+            }
+        } else if (name === 'weather' && !('location' in argsObj)) {
+            args = normalizeWeatherArguments(argsObj);
+        }
+    } else if (name === 'web_search' || name === 'web_extract') {
+        args = { query: '' };
+    }
+
+    if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+        args = {};
+    }
+
+    return { name, arguments: args };
 }
 
 export function tryParseToolCall(toolCall: string): ToolCallData | null {
@@ -307,11 +445,9 @@ export function tryParseToolCall(toolCall: string): ToolCallData | null {
         return null;
     }
     try {
-        console.log('Trying to parse tool call:', toolCall);
-        const parsed = JSON.parse(toolCall);
+        const parsed = normalizeToolCallPayload(JSON.parse(toolCall));
         return isToolCallData(parsed) ? parsed : null;
-    } catch (e) {
-        console.log('Failed to parse tool call: ', e);
+    } catch {
         return null;
     }
 }
@@ -321,11 +457,9 @@ export function tryParseToolResult(toolResult: string): ToolResultData | null {
         return null;
     }
     try {
-        console.log('Trying to parse tool result: ', toolResult);
         const parsed = JSON.parse(toolResult);
         return isToolResultData(parsed) ? parsed : null;
-    } catch (e) {
-        console.log('Failed to parse tool result: ', e);
+    } catch {
         return null;
     }
 }

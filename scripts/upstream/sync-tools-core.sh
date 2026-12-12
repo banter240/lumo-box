@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Refresh crates/lumo-tools-core from ProtonLumo/lumo-desktop (see UPSTREAM.md).
+# Usage: bash scripts/upstream/sync-tools-core.sh [commit-or-ref]  (default: master)
+#
+# Mechanism:
+#   1. Clone upstream at the requested ref (defaults to master; pin a commit
+#      for a reproducible refresh).
+#   2. Copy the SOURCE_MAP files verbatim into crates/lumo-tools-core/src/.
+#   3. Strip upstream #[cfg(test)] modules (modification 3; mechanical).
+#      Our own seam tests are reintroduced by the patches — they are part
+#      of the recorded delta, not of upstream.
+#   4. Rewrite `use crate::tools::X` -> `use crate::X` (modification 1).
+#   5. Apply the seam patches in patches/: unified diffs recorded as
+#      seed (state after steps 2-4) -> pinned crate state. Together with
+#      the mechanical steps they reproduce the crate byte-exactly; the
+#      patches are the single source of truth for everything else that
+#      differs from upstream (Tauri seams, F9 prune, seam tests).
+#   6. Regenerate the provenance stamps; print the follow-up checklist.
+#
+# Fail-loud contract: any patch conflict aborts the sync (exit 1) with the
+# failing .rej files left in place for manual resolution. Never hand-edit
+# synced files — extend the patch instead, so the next refresh keeps it.
+
+set -euo pipefail
+
+REPO="ProtonLumo/lumo-desktop"
+REF="${1:-master}"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+CRATE="$ROOT/crates/lumo-tools-core"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+echo "cloning $REPO @ $REF ..."
+git clone --quiet "https://github.com/$REPO.git" "$TMP/repo"
+git -C "$TMP/repo" checkout --detach "$REF" --quiet 2>/dev/null || {
+    echo "ERROR: ref '$REF' not found" >&2
+    exit 1
+}
+COMMIT="$(git -C "$TMP/repo" rev-parse HEAD)"
+SRC="$TMP/repo/src-tauri/src/tools"
+
+# --- source map (UPSTREAM.md:10-21): upstream path -> crate path ----------
+FILES=(
+    "hidden_text.rs"
+    "error.rs"
+    "exposure.rs"
+    "connector_state.rs"
+    "command_path.rs"
+    "child_process.rs"
+    "child_process/env.rs"
+    "child_process/disclaim.rs"
+    "child_process/helper.rs"
+    "path_guard.rs"
+    "connectors.rs"
+    "connectors/bash.rs"
+    "connectors/filesystem.rs"
+    "result_store.rs"
+    "registry/connector.rs"
+)
+
+echo "copying ${#FILES[@]} files verbatim ..."
+for rel in "${FILES[@]}"; do
+    dest="$CRATE/src/$rel"
+    mkdir -p "$(dirname "$dest")"
+    cp "$SRC/$rel" "$dest"
+done
+
+# settings.rs + auth.rs are lumo-box-owned datashape shims (UPSTREAM.md does
+# not list them as verbatim): leave untouched.
+
+echo "stripping upstream test modules ..."
+python3 - "$CRATE/src" <<'PY'
+import pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+changed = 0
+for path in root.rglob("*.rs"):
+    text = path.read_text()
+    lines = text.split("\n")
+    out = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        if lines[i].strip().startswith("#[cfg(test)]"):
+            j = i + 1
+            while j < n and not lines[j].lstrip().startswith("mod "):
+                j += 1
+            if j < n and lines[j].rstrip().endswith(";"):
+                # External test module (`mod tests;` -> tests.rs sibling):
+                # drop the declaration; the tests.rs file is not in FILES.
+                i = j + 1
+                changed += 1
+                continue
+            if j < n and lines[j].rstrip().endswith("{"):
+                depth = 0
+                k = j
+                while k < n:
+                    depth += lines[k].count("{") - lines[k].count("}")
+                    if depth <= 0:
+                        break
+                    k += 1
+                i = k + 1
+                changed += 1
+                continue
+        out.append(lines[i])
+        i += 1
+    if changed and "\n".join(out) != text:
+        path.write_text("\n".join(out))
+print(f"  stripped {changed} test modules")
+PY
+
+echo "rewriting import paths (crate::tools -> crate) ..."
+# grep exits 1 when nothing matches (set -e): guard with `|| true`.
+matched=$(grep -rl 'use crate::tools::' "$CRATE/src" || true)
+if [ -n "$matched" ]; then
+    while read -r f; do
+        sed -i 's|use crate::tools::|use crate::|g' "$f"
+    done <<< "$matched"
+fi
+# Sibling imports of `super::tools::` may appear in nested modules.
+matched=$(grep -rl 'use super::tools::' "$CRATE/src" || true)
+if [ -n "$matched" ]; then
+    while read -r f; do
+        sed -i 's|use super::tools::|use crate::|g' "$f"
+    done <<< "$matched"
+fi
+
+echo "applying seam patches (seed -> pinned crate state) ..."
+fail=0
+for patch in "$CRATE"/patches/*.patch; do
+    # Target = the first +++ path with the b/ prefix stripped (our own
+    # spelling: crates-relative `--- a/<file>` / `+++ b/<file>`, patch -p0).
+    target_rel=$(awk '/^\+\+\+ /{sub(/^b\//, "", $2); print $2; exit}' "$patch")
+    target="$CRATE/src/$target_rel"
+    if [ -z "$target_rel" ] || [ ! -f "$target" ]; then
+        echo "ERROR: cannot resolve target of $(basename "$patch") -> '$target_rel'" >&2
+        fail=1
+        continue
+    fi
+    # Non-interactive; fuzz 0 so upstream drift fails loudly instead of
+    # smearing hunks into shifted contexts.
+    if ! patch --quiet -p0 -F0 -N -d "$CRATE" \
+         "src/$target_rel" < "$patch" >/dev/null 2>&1; then
+        echo "ERROR: patch conflict: $(basename "$patch") -> $target_rel" >&2
+        echo "       resolve .rej next to the file, re-record the patch, re-run." >&2
+        fail=1
+    fi
+done
+if [ "$fail" -ne 0 ]; then
+    echo "sync aborted: resolve the conflicts above, then re-run." >&2
+    exit 1
+fi
+
+cat > "$CRATE/UPSTREAM" <<EOF
+lumo-tools-core synced from ProtonLumo/lumo-desktop (src-tauri/src/tools/) - DO NOT EDIT MANUALLY
+
+Repository: https://github.com/ProtonLumo/lumo-desktop
+Branch: $REF
+Commit: $COMMIT ($(date -u +%Y-%m-%d))
+License: GPL-3.0 (same as lumo-box)
+
+Verified upstream extraction. Allowed local modifications are listed in
+UPSTREAM.md (test strip, import rewrites, seam patches in patches/).
+Refresh: bash scripts/upstream/sync-tools-core.sh <ref>
+EOF
+
+# keep UPSTREAM.md pointing at the new pin
+cd "$ROOT"
+prev=$(grep -oP 'commit \K[0-9a-f]{40}(?=[^)]*$)' crates/lumo-tools-core/UPSTREAM.md | head -1)
+if [ -n "$prev" ]; then
+    sed -i "s/$prev/$COMMIT/" crates/lumo-tools-core/UPSTREAM.md
+else
+    echo "warn: pin line not found in UPSTREAM.md — update the commit hash by hand" >&2
+fi
+
+echo ""
+echo "synced $REF ($COMMIT)"
+echo "follow-up checklist (all fail loud):"
+echo "  1. cargo check  --manifest-path crates/lumo-tools-core/Cargo.toml"
+echo "  2. cargo test   --manifest-path crates/lumo-tools-core/Cargo.toml"
+echo "  3. cargo test   --manifest-path crates/lumo-tools-core-napi/Cargo.toml"
+echo "  4. ./scripts/ci-local.sh  (the full chain — tsc, all vitest suites, cargo)"
+echo "  5. Update the seam patches when upstream touched the touched regions."

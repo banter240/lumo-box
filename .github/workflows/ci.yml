@@ -20,6 +20,25 @@ jobs:
       - run: npm ci
       - run: npm run test:ci
 
+  rust:
+    name: Rust tool core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/lumo-tools-core
+            crates/lumo-tools-core-napi
+      - run: cargo test --manifest-path crates/lumo-tools-core/Cargo.toml --quiet
+      - run: cargo test --manifest-path crates/lumo-tools-core-napi/Cargo.toml --quiet
+      # Clippy only on our seam crate: crates/lumo-tools-core is verbatim
+      # adopted Proton code (see its UPSTREAM.md), not ours to lint.
+      - run: cargo clippy --manifest-path crates/lumo-tools-core-napi/Cargo.toml --quiet -- -D warnings
+
   docker:
     name: Docker build
     runs-on: ubuntu-latest

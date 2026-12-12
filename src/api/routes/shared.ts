@@ -128,18 +128,22 @@ export async function runCompletionAndPersist(
     clientTools?: FunctionTool[];
   },
 ): Promise<ChatResult> {
-  const result = await deps.queue.add(async () =>
-    deps.lumoClient!.chatWithHistory(turns, processor.onChunk, {
-      requestTitle: ctx.requestTitle,
-      instructions: options.instructions,
-      injectInstructionsInto: options.injectInstructionsInto,
-      modelTier: options.modelTier,
-      enableReasoning: options.enableReasoning,
-      onReasoning: options.onReasoning,
-      coachAnnounceWithoutTool: ctx.hasCustomTools,
-      useNativeTools: !ctx.hasCustomTools,
-      clientTools: options.clientTools,
-    }),
+  const result = await deps.queue.add(
+    async () =>
+      deps.lumoClient!.chatWithHistory(turns, processor.onChunk, {
+        requestTitle: ctx.requestTitle,
+        instructions: options.instructions,
+        injectInstructionsInto: options.injectInstructionsInto,
+        modelTier: options.modelTier,
+        enableReasoning: options.enableReasoning,
+        onReasoning: options.onReasoning,
+        coachAnnounceWithoutTool: ctx.hasCustomTools,
+        useNativeTools: !ctx.hasCustomTools,
+        clientTools: options.clientTools,
+      }),
+    // Serialize per conversation; stateless requests (undefined) only
+    // contend for the global concurrency budget.
+    conversationId,
   );
 
   logger.debug("[Server] Stream completed");

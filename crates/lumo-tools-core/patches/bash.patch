@@ -1,0 +1,172 @@
+--- a/connectors/bash.rs
++++ b/connectors/bash.rs
+@@ -1,5 +1,3 @@
+-use crate::account::AccountId;
+-use crate::settings::load_account_settings;
+ use crate::auth::{AuthMechanism, Readiness};
+ use crate::child_process::{tool_process, Environment};
+ #[cfg(not(windows))]
+@@ -7,16 +5,15 @@
+ use crate::connector_state::ToolPolicy;
+ use crate::error::ToolError;
+ use crate::exposure::{Exposure, ToolRisk};
+-use crate::icons::bundled_icon_data_uri;
+ use crate::path_guard::PathGuard;
+ use crate::registry::{Connector, ConnectorDescriptor, ToolDefinition};
++use crate::settings::AccountSettings;
+ use async_trait::async_trait;
+ use serde_json::{json, Value};
+ use std::path::PathBuf;
+ use std::process::Stdio;
+ use std::sync::RwLock;
+ use std::time::Duration;
+-use tauri::AppHandle;
+ use tokio::io::AsyncReadExt;
+ use tokio::time::timeout;
+ 
+@@ -38,9 +35,14 @@
+         }
+     }
+ 
+-    pub fn from_settings(app_handle: &AppHandle, account: &AccountId) -> Self {
+-        let (enabled, allowed_roots) = load_bash_settings(app_handle, account);
+-        Self::new(enabled, allowed_roots)
++    pub fn from_settings(settings: &AccountSettings) -> Self {
++        let allowed_roots = settings
++            .filesystem_allowed_roots
++            .iter()
++            .map(PathBuf::from)
++            .filter(|p| p.exists())
++            .collect();
++        Self::new(settings.bash_enabled, allowed_roots)
+     }
+ 
+     fn resolve_workdir(&self, workdir: Option<&str>) -> Result<PathBuf, ToolError> {
+@@ -56,17 +58,6 @@
+     }
+ }
+ 
+-fn load_bash_settings(app_handle: &AppHandle, account: &AccountId) -> (bool, Vec<PathBuf>) {
+-    let settings = load_account_settings(app_handle, account).unwrap_or_default();
+-    let roots = settings
+-        .filesystem_allowed_roots
+-        .into_iter()
+-        .map(PathBuf::from)
+-        .filter(|p| p.exists())
+-        .collect();
+-    (settings.bash_enabled, roots)
+-}
+-
+ fn format_allowed_roots_block(roots: &[String]) -> String {
+     if roots.is_empty() {
+         return "Configure allowed folders under Filesystem before enabling shell commands.".into();
+@@ -115,7 +106,7 @@
+             display_name: "Shell".into(),
+             description: None,
+             version: "1.0.0".into(),
+-            icon: bundled_icon_data_uri("bash"),
++            icon: Some("icon:bash".into()),
+             auth: AuthMechanism::None,
+         }
+     }
+@@ -312,3 +303,100 @@
+     }
+ }
+ 
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn timeout_stops_shell_and_descendant() {
++        let dir = tempfile::tempdir().unwrap();
++        std::fs::write(
++            dir.path().join("run.sh"),
++            "sleep 30 &\nprintf '%s %s' \"$$\" \"$!\" > pids\nwait\n",
++        )
++        .unwrap();
++        let connector = BashConnector::new(true, vec![dir.path().to_path_buf()]);
++        let error = connector
++            .run_command(json!({ "command": "sh run.sh", "timeout": 500 }))
++            .await
++            .unwrap_err();
++        assert!(error.to_string().contains("command timed out after 500ms"));
++        let pids = std::fs::read_to_string(dir.path().join("pids"))
++            .expect("shell and descendant must have started before timeout");
++        let pids: Vec<_> = pids.split_whitespace().collect();
++        assert_eq!(pids.len(), 2);
++        let mut surviving = Vec::new();
++        // An orphan can briefly remain a zombie until its new parent reaps it.
++        for _ in 0..100 {
++            surviving.clear();
++            for pid in &pids {
++                let output = std::process::Command::new("ps")
++                    .args(["-p", pid, "-o", "stat="])
++                    .output()
++                    .unwrap();
++                assert!(output.stderr.is_empty(), "ps failed: {output:?}");
++                let state = String::from_utf8(output.stdout).unwrap();
++                if !state.trim().is_empty() && !state.trim().starts_with('Z') {
++                    surviving.push(*pid);
++                }
++            }
++            if surviving.is_empty() {
++                break;
++            }
++            tokio::time::sleep(Duration::from_millis(10)).await;
++        }
++        // Clean up even if a regression leaves a process alive.
++        for pid in &surviving {
++            let _ = std::process::Command::new("kill")
++                .args(["-KILL", pid])
++                .status();
++        }
++        assert!(
++            surviving.is_empty(),
++            "processes survived timeout: {surviving:?}"
++        );
++    }
++
++    #[test]
++    fn a_network_share_is_never_a_workdir() {
++        let dir = tempfile::tempdir().unwrap();
++        let connector = BashConnector::new(true, vec![dir.path().to_path_buf()]);
++        for workdir in [r"\\attacker.example\share", "//attacker.example/share"] {
++            assert!(
++                matches!(
++                    connector.resolve_workdir(Some(workdir)),
++                    Err(ToolError::AccessDenied(message)) if message.contains("network")
++                ),
++                "{workdir}"
++            );
++        }
++    }
++
++    #[tokio::test]
++    async fn command_captures_output_and_exit_status() {
++        let dir = tempfile::tempdir().unwrap();
++        let connector = BashConnector::new(true, vec![dir.path().to_path_buf()]);
++        let command = if cfg!(windows) {
++            "echo stdout & echo stderr >&2 & exit 7"
++        } else {
++            "echo stdout; echo stderr >&2; exit 7"
++        };
++        let result = connector
++            .run_command(json!({ "command": command }))
++            .await
++            .unwrap();
++        assert_eq!(result["exit_code"], 7);
++        assert!(result["stdout"].as_str().unwrap().contains("stdout"));
++        assert!(result["stderr"].as_str().unwrap().contains("stderr"));
++    }
++
++    #[test]
++    fn output_limit_does_not_split_unicode() {
++        let text = "a".repeat(MAX_OUTPUT_BYTES - 1) + "🦀";
++        let (output, truncated) = truncate_output(text);
++        assert!(truncated);
++        assert_eq!(output, "a".repeat(MAX_OUTPUT_BYTES - 1));
++        assert_eq!(truncate_output("é🦀".into()), ("é🦀".into(), false));
++    }
++}

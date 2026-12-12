@@ -10,7 +10,6 @@ import { Role } from "../lumo-client/index.js";
 import {
   addToolNameToFunctionOutput,
   flattenToolItem,
-  formatClientToolCall,
   resolveClientToolName,
 } from "./tools/call-id.js";
 import { type MessageForStore } from "src/conversations/types.js";
@@ -101,9 +100,8 @@ export function extractImageContent(content: unknown): {
 /**
  * Convert tool-related message formats to MessageForStore.
  *
- * Detection and text formatting live in flattenToolItem (the single
- * OpenAI-to-Lumo tool mapping); this layer adds Role casting and call_id
- * retention for deduplication.
+ * Detection and shaping live in flattenToolItem; this layer casts to
+ * wire Roles and keeps call_id for deduplication.
  *
  * @returns Converted message(s), or null if item is not a tool message
  */
@@ -112,14 +110,35 @@ export function convertToolMessage(
 ): MessageForStore | MessageForStore[] | null {
   const flat = flattenToolItem(item);
   if (flat === null) return null;
-  if (flat.role === "assistant") {
-    return flat.content === ""
-      ? []
-      : { role: Role.Assistant, content: flat.content };
+  const items = Array.isArray(flat) ? flat : [flat];
+  const converted: MessageForStore[] = [];
+  for (const turn of items) {
+    if (turn.role === "tool_call") {
+      converted.push({ role: Role.ToolCall, content: turn.content });
+      continue;
+    }
+    if (turn.role === "tool_result") {
+      converted.push(
+        turn.callId
+          ? { role: Role.ToolResult, content: turn.content, id: turn.callId }
+          : { role: Role.ToolResult, content: turn.content },
+      );
+      continue;
+    }
+    if (turn.role === "assistant") {
+      if (turn.content !== "") {
+        converted.push({ role: Role.Assistant, content: turn.content });
+      }
+      continue;
+    }
+    converted.push(
+      turn.callId
+        ? { role: Role.User, content: turn.content, id: turn.callId }
+        : { role: Role.User, content: turn.content },
+    );
   }
-  return flat.callId
-    ? { role: Role.User, content: flat.content, id: flat.callId }
-    : { role: Role.User, content: flat.content };
+  if (converted.length === 0) return [];
+  return converted.length === 1 ? converted[0]! : converted;
 }
 
 /**
@@ -237,13 +256,22 @@ export async function convertOpenAIResponseMessages(
         arguments?: unknown;
         call_id?: string;
       };
+      // Re-shape as assistant tool_calls so convertToolMessage applies
+      // the single OpenAI-to-Lumo mapping instead of duplicating it here.
       chatMessages.push({
         role: "assistant",
-        content: formatClientToolCall(
-          resolveClientToolName(fc.call_id, fc.name),
-          fc.arguments,
-        ),
-      });
+        content: null,
+        tool_calls: [
+          {
+            id: fc.call_id,
+            type: "function",
+            function: {
+              name: fc.name,
+              arguments: JSON.stringify(fc.arguments ?? {}),
+            },
+          },
+        ],
+      } as unknown as OpenAIChatMessage);
       continue;
     }
     // function_call_output will be handled by convertToolMessage in convertChatMessages

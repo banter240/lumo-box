@@ -11,12 +11,12 @@ export type {
   RequestId,
   ToolName,
   Turn,
-} from "@lumo/lib/lumo-api-client/core/types.js";
+} from "@lumo/lib/lumo-api-client/index.js";
 
 export { Role } from "@lumo/types-api.js";
 
 export const TOOL_RESULT_PREFIX = "[Tool Result:";
-import type { ToolName } from "@lumo/lib/lumo-api-client/core/types.js";
+import type { ToolName } from "@lumo/lib/lumo-api-client/index.js";
 import type { FunctionTool } from "../proton/chat-completions-body.js";
 // Local-only types
 
