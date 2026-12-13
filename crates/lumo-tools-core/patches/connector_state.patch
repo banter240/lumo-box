@@ -1,15 +1,83 @@
 --- a/connector_state.rs
 +++ b/connector_state.rs
-@@ -1,8 +1,5 @@
+@@ -1,12 +1,10 @@
 -use crate::account::AccountId;
 -use crate::reporting::config_failure;
  use serde::{Deserialize, Serialize};
  use std::collections::{HashMap, HashSet};
 -use tauri::AppHandle;
  
- #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
  #[serde(rename_all = "snake_case")]
-@@ -165,39 +162,26 @@
+ pub enum ToolPolicy {
++    #[default]
+     AutoApprove,
+     Ask,
+     Disable,
+@@ -43,7 +41,7 @@
+ 
+ /// A saved tool policy, validated against the tool's current fingerprint.
+ #[derive(Debug, PartialEq, Eq)]
+-pub(super) enum Choice {
++pub enum Choice {
+     /// No saved policy, or an auto-approval whose pinned fingerprint no longer matches.
+     Unset,
+     Stands(ToolPolicy),
+@@ -56,7 +54,7 @@
+     /// Stores every choice explicitly, AutoApprove included: an absent entry means the tool's
+     /// declared default, which may be Ask. `fingerprint` pins an auto-approval and is `None` for
+     /// tools whose definition cannot change. Withdraws always-allow.
+-    pub(super) fn choose_policy(
++    pub fn choose_policy(
+         &mut self,
+         connector_id: &str,
+         tool_name: &str,
+@@ -80,7 +78,7 @@
+         }
+     }
+ 
+-    pub(super) fn always_allow(
++    pub fn always_allow(
+         &mut self,
+         connector_id: &str,
+         tool_name: &str,
+@@ -98,7 +96,7 @@
+             .insert(tool_name.to_string(), fingerprint.unwrap_or_default());
+     }
+ 
+-    pub(super) fn is_always_allowed(
++    pub fn is_always_allowed(
+         &self,
+         connector_id: &str,
+         tool_name: &str,
+@@ -114,7 +112,7 @@
+         fingerprint().is_none_or(|current| current == *pinned)
+     }
+ 
+-    pub(super) fn tool_choice(
++    pub fn tool_choice(
+         &self,
+         connector_id: &str,
+         tool_name: &str,
+@@ -145,7 +143,7 @@
+         }
+     }
+ 
+-    pub(super) fn pin_approval(
++    pub fn pin_approval(
+         &mut self,
+         connector_id: &str,
+         tool_name: &str,
+@@ -157,46 +155,33 @@
+             .insert(tool_name.to_string(), fingerprint);
+     }
+ 
+-    pub(super) fn forget_tool_choices(&mut self, connector_id: &str) {
++    pub fn forget_tool_choices(&mut self, connector_id: &str) {
+         self.tool_policies.remove(connector_id);
+         self.approved_tools.remove(connector_id);
+         self.always_allowed.remove(connector_id);
      }
  }
  

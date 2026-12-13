@@ -72,28 +72,43 @@ echo "stripping upstream test modules ..."
 python3 - "$CRATE/src" <<'PY'
 import pathlib, sys
 
+# Only synced files carry the test strip; owned files (mcp/, oauth.rs,
+# registry/testing.rs, connectors/bash.rs once upstream diverges) keep
+# their #[cfg(test)] blocks — the strip is part of the recorded delta.
+SYNCED = {
+    "hidden_text.rs", "error.rs", "exposure.rs", "connector_state.rs",
+    "command_path.rs", "child_process.rs", "child_process/env.rs",
+    "child_process/disclaim.rs", "child_process/helper.rs",
+    "path_guard.rs", "connectors.rs", "connectors/bash.rs",
+    "connectors/filesystem.rs", "result_store.rs", "registry/connector.rs",
+}
+
 root = pathlib.Path(sys.argv[1])
 changed = 0
 for path in root.rglob("*.rs"):
+    if path.relative_to(root).as_posix() not in SYNCED:
+        continue
     text = path.read_text()
     lines = text.split("\n")
     out = []
     i = 0
     n = len(lines)
     while i < n:
-        if lines[i].strip().startswith("#[cfg(test)]"):
-            j = i + 1
-            while j < n and not lines[j].lstrip().startswith("mod "):
-                j += 1
-            if j < n and lines[j].rstrip().endswith(";"):
+        if lines[i].strip() == "#[cfg(test)]":
+            # Only a DIRECTLY following mod item is a test module. A distant
+            # `mod` (1000 lines below a `#[cfg(test)] use ...`) once made the
+            # scan swallow everything between and gutted owned files (mcp/,
+            # oauth.rs) that are not even in FILES.
+            nxt = lines[i + 1] if i + 1 < n else ""
+            if nxt.lstrip().startswith("mod ") and nxt.rstrip().endswith(";"):
                 # External test module (`mod tests;` -> tests.rs sibling):
                 # drop the declaration; the tests.rs file is not in FILES.
-                i = j + 1
+                i = i + 2
                 changed += 1
                 continue
-            if j < n and lines[j].rstrip().endswith("{"):
+            if nxt.lstrip().startswith("mod ") and nxt.rstrip().endswith("{"):
                 depth = 0
-                k = j
+                k = i + 1
                 while k < n:
                     depth += lines[k].count("{") - lines[k].count("}")
                     if depth <= 0:
@@ -206,7 +221,7 @@ version=$(grep -m1 '^version = "' "$TMP/repo/src-tauri/Cargo.toml" | grep -oP '\
 cdate=$(git -C "$TMP/repo" log -1 --format=%cs "$COMMIT")
 if [ -n "$prev" ] && [ -n "$version" ] && [ -n "$cdate" ]; then
     sed -i "s|$prev\$|$COMMIT|" crates/lumo-tools-core/UPSTREAM.md
-    sed -i "\#$COMMIT\$/ { s/(release .*, .*)\$/(release $version, $cdate)/ }" crates/lumo-tools-core/UPSTREAM.md
+    sed -i "\#${COMMIT}\$# { s/(release .*, .*)\$/(release $version, $cdate)/ }" crates/lumo-tools-core/UPSTREAM.md
 else
     echo "warn: pin line/version/date incomplete — update hash and release annotation by hand" >&2
 fi

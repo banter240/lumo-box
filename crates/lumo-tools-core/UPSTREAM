@@ -1,8 +1,8 @@
 lumo-tools-core synced from ProtonLumo/lumo-desktop (src-tauri/src/tools/) - DO NOT EDIT MANUALLY
 
 Repository: https://github.com/ProtonLumo/lumo-desktop
-Branch: 8009991dd07446206fbd65e101406c4b9d1a22b7
-Commit: 8009991dd07446206fbd65e101406c4b9d1a22b7 (2026-12-04)
+Branch: 54d374ad
+Commit: 54d374ad3db80d844e22fe67ba352b788728ac31 (2026-12-13)
 License: GPL-3.0 (same as lumo-box)
 
 Verified upstream extraction. Allowed local modifications are listed in
