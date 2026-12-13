@@ -18,6 +18,7 @@ import {
   type EngineRegistry,
 } from "./engine.js";
 import { ConnectorError } from "./types.js";
+import { BASH_ENABLE_HINT, BUILD_ADDON_COMMAND } from "./types.js";
 import type {
   ApprovalRequest,
   ApprovalResponder,
@@ -26,15 +27,12 @@ import type {
 
 /** Why bash is disarmed, for the blocked connector card. */
 function bashDisarmReason(configBashEnabled: boolean): string {
-  if (!configBashEnabled) {
-    return "Enable shell access in the settings";
-  }
   if (process.env.BOX_DISARM_BASH === "1") {
     return (
       "Shell is force-disabled via BOX_DISARM_BASH=1 (deployment kill switch)."
     );
   }
-  return "Enable shell access in the settings";
+  return BASH_ENABLE_HINT;
 }
 
 /**
@@ -161,7 +159,7 @@ export class ConnectorRegistry {
   async registerMcp(server: unknown): Promise<string> {
     if (!this.engine?.addMcpServer) {
       throw new ConnectorError(
-        "MCP needs the native addon — run npm run build:addon",
+        `MCP needs the native addon — run ${BUILD_ADDON_COMMAND}`,
         "not_found",
       );
     }
@@ -309,7 +307,7 @@ export class ConnectorRegistry {
       // always-allowed lift inside, so a surviving ask here was not lifted.
       if (
         !exposureAsk &&
-        (this.gate.isAlwaysApproved(connectorId, toolName) ||
+        (this.gate.isAlwaysApproved(connectorId, toolName, input) ||
           this.engine?.isAlwaysAllowed?.(connectorId, toolName))
       ) {
         const result = await backend.run(toolName, input);

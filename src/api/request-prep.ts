@@ -36,7 +36,7 @@ import {
   toolsForChoice,
 } from "./tools/tool-choice.js";
 import { normalizeClientTools } from "../proton/client-tools-normalize.js";
-import type { ConversationId } from "../conversations/types.js";
+import { NEW_CONVERSATION_TITLE, type ConversationId } from "../conversations/types.js";
 import type {
   ConversationStore,
   FallbackStore,
@@ -271,16 +271,32 @@ const NATIVE_TOOL_PIN_INSTRUCTION =
  * human-facing clients (voice, chat integrations, scripts) never see it.
  *
  * Suppressed in JSON mode: brevity advice could nudge the model toward
- * dropping required fields. */
+ * dropping required fields.
+ *
+ * Dedupe: when the client's OWN system prompt already carries a brevity
+ * rule (Lumo Code's /terse appends exactly that), the server's copy is
+ * redundant — the same instruction twice in one system turn wastes
+ * tokens and can double-weight the constraint. Pass the raw client
+ * system text to let this skip; without it, behavior is unchanged. */
+const CLIENT_BREVITY_RE =
+  /\b(?:concise|conciseness|concisely|brevity|terse|tersely)\b|\bbrief(?:ly)?\s+(?:repl(?:y|ies)|answ(?:er|ers)|response[s]?)\b|\b(?:repl(?:y|ies)|answ(?:er|ers)|response[s]?)\s+brief(?:ly)?\b|\b(?:be\s+|stay\s+|style:\s*)brief\b|keep\s+(?:repl(?:y|ies)|answ(?:er|ers)|it|the\s+answer|response[s]?)\s+(?:short|brief)\b/i;
+
 export function terseInstruction(
   hasClientSystem: boolean,
   jsonMode: boolean,
   hasClientTools = false,
+  clientSystemText?: string,
 ): string | undefined {
   const config = getTerseConfig();
   if (!config.enabled || jsonMode) return undefined;
   if (hasClientSystem && config.appliesTo === "no-system") return undefined;
   if (config.appliesTo === "agentic" && !hasClientTools) return undefined;
+  if (
+    clientSystemText !== undefined &&
+    CLIENT_BREVITY_RE.test(clientSystemText)
+  ) {
+    return undefined;
+  }
   const prompt = config.prompt.trim();
   return prompt.length > 0 ? prompt : undefined;
 }
@@ -352,6 +368,7 @@ export function prepareToolsAndInstructions(
       Boolean(clientInstructions),
       Boolean(extraInstructions),
       effective.length > 0,
+      clientInstructions,
     );
     return {
       tools: effective,
@@ -382,6 +399,8 @@ export function prepareToolsAndInstructions(
   const terse = terseInstruction(
     Boolean(clientInstructions),
     Boolean(extraInstructions),
+    false,
+    clientInstructions,
   );
   return {
     tools: effective,
@@ -430,7 +449,8 @@ export function shouldRequestTitle(
     return false;
   }
   return (
-    deps.conversationStore?.get(conversationId)?.title === "New Conversation"
+    deps.conversationStore?.get(conversationId)?.title ===
+    NEW_CONVERSATION_TITLE
   );
 }
 

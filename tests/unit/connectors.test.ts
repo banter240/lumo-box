@@ -109,6 +109,65 @@ describe("approval gate", () => {
     const gate = new ApprovalGate(1000);
     expect(gate.respond("nope", true)).toBe(false);
   });
+
+  it("re-prompts when the arguments differ from the always-approved call", async () => {
+    const requests: ApprovalRequest[] = [];
+    const gate = new ApprovalGate(5000, (request) => requests.push(request));
+    const first = gate.ask("bash", "run", { command: "echo a" });
+    await new Promise<void>((resolve) => {
+      const poll = setInterval(() => {
+        if (requests.length > 0) {
+          clearInterval(poll);
+          resolve();
+        }
+      }, 5);
+    });
+    expect(gate.respond(requests[0]!.requestId, true, true)).toBe(true);
+    expect(await first).toBe(true);
+    // Same arguments: settles without prompting.
+    expect(gate.isAlwaysApproved("bash", "run", { command: "echo a" })).toBe(true);
+    // Different arguments: the fingerprint pin does not cover them.
+    expect(gate.isAlwaysApproved("bash", "run", { command: "rm -rf /" })).toBe(false);
+  });
+
+  it("honors pre-fingerprint always-allows (backwards compatibility)", async () => {
+    const requests: ApprovalRequest[] = [];
+    const gate = new ApprovalGate(5000, (request) => requests.push(request));
+    const decision = gate.ask("filesystem", "fs_read", { path: "a.txt" });
+    await new Promise<void>((resolve) => {
+      const poll = setInterval(() => {
+        if (requests.length > 0) {
+          clearInterval(poll);
+          resolve();
+        }
+      }, 5);
+    });
+    gate.respond(requests[0]!.requestId, true, true);
+    expect(await decision).toBe(true);
+    // Pin was stored WITH a fingerprint (respond always stores one), so a
+    // different path re-prompts — no heuristic ever widens a fresh pin.
+    expect(gate.isAlwaysApproved("filesystem", "fs_read", { path: "b.txt" })).toBe(
+      false,
+    );
+    // Input-less check keeps approving so a pin never silently lapses.
+    expect(gate.isAlwaysApproved("filesystem", "fs_read")).toBe(true);
+  });
+
+  it("honors explicitly seeded legacy pins argument-agnostically", () => {
+    const gate = new ApprovalGate(5000);
+    // Simulates restoring a pre-fingerprint pin from a persisted
+    // connector_state.json via pinAlwaysAllowed.
+    gate.pinAlwaysAllowed("bash", "run");
+    expect(gate.isAlwaysApproved("bash", "run", { command: "anything" })).toBe(
+      true,
+    );
+    // A legacy pin on one pair never widens a fresh fingerprint pin on
+    // another — pairs are independent.
+    gate.ask("filesystem", "fs_read", { path: "a.txt" });
+    expect(gate.isAlwaysApproved("filesystem", "fs_read", { path: "b.txt" })).toBe(
+      false,
+    );
+  });
 });
 
 describe("registry policy routing", () => {

@@ -56,3 +56,11 @@ export interface ApprovalRequest {
 export interface ApprovalResponder {
   (request: ApprovalRequest): void;
 }
+
+/** Blocked-manifest remedies shared by engine and registry so the wording
+ * cannot drift between the blocked card, the load error and the CLI hint.
+ * Shown to container operators; keep them plain and actionable. */
+export const BASH_ENABLE_HINT = "Enable shell access in the settings";
+export const BUILD_ADDON_COMMAND = "npm run build:addon";
+export const ADDON_MISSING_DETAIL = `Native addon missing — run ${BUILD_ADDON_COMMAND}`;
+export const FILESYSTEM_BLOCKED_DETAIL = "Add a folder to grant access";

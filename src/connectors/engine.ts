@@ -13,6 +13,12 @@ import { join } from "path";
 import { createRequire } from "module";
 import { logger } from "../app/logger.js";
 import { ConnectorError } from "./types";
+import {
+  ADDON_MISSING_DETAIL,
+  BASH_ENABLE_HINT,
+  BUILD_ADDON_COMMAND,
+  FILESYSTEM_BLOCKED_DETAIL,
+} from "./types";
 import type { ConnectorManifest } from "./types";
 
 export interface EngineBackendOptions {
@@ -133,7 +139,7 @@ function loadAddon(addonDir?: string): {
     throw new ConnectorError(
       `Native connector addon failed to load (${bindingPath}): ` +
         `${(e as Error).message}. build the native addon first: ` +
-        `npm run build:addon`,
+        BUILD_ADDON_COMMAND,
       "not_found",
     );
   }
@@ -201,7 +207,7 @@ export function createEngineBackends(
         // not-connected connector.
         logger.warn(
           { error: e },
-          "Native connector addon unavailable — connectors blocked (npm run build:addon)",
+          `Native connector addon unavailable — connectors blocked (${BUILD_ADDON_COMMAND})`,
         );
         return undefined;
       }
@@ -210,11 +216,24 @@ export function createEngineBackends(
         filesystem_write_enabled: options.filesystem.write,
         bash_enabled: options.bash.enabled,
       };
-      return new ctorResult.ctor(
+      const armed = new ctorResult.ctor(
         settings,
         [...options.protected],
         options.dataDir ?? process.cwd(),
       );
+      // Old/addon builds may lack the exposure-tracking methods; a silently
+      // skipped untrusted-content gate must not go unnoticed.
+      if (
+        armed &&
+        (typeof armed.exposureGate !== "function" ||
+          typeof armed.exposureRecord !== "function")
+      ) {
+        logger.warn(
+          "Native connector addon lacks exposure tracking (exposureGate/exposureRecord) — " +
+            `the untrusted-content gate is inactive; rebuild the addon: ${BUILD_ADDON_COMMAND}`,
+        );
+      }
+      return armed;
     })();
   const byId = new Map(
     ((registry?.manifests() as ConnectorManifest[] | undefined) ?? []).map(
@@ -235,9 +254,9 @@ export function createEngineBackends(
             ? // Point at the actual remedy. The registry knows why bash is
               // disarmed (settings toggle vs container opt-in gate) — see
               // bashBlockedDetail in EngineBackendOptions.
-              options.bashBlockedDetail ?? "Enable shell access"
-            : "Add a folder to grant access"
-          : "Native addon missing — run npm run build:addon",
+              options.bashBlockedDetail ?? BASH_ENABLE_HINT
+            : FILESYSTEM_BLOCKED_DETAIL
+          : ADDON_MISSING_DETAIL,
       );
     const armed = byId.has(id);
     const toolNames = TOOL_NAMES[id];

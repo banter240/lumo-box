@@ -24,6 +24,7 @@ import { BUSY_INDICATOR, clearBusyIndicator, print } from "../app/terminal.js";
 import type { Application } from "../app/index.js";
 import { randomUUID } from "crypto";
 import * as readline from "readline";
+import { NEW_CONVERSATION_TITLE } from "../conversations/types.js";
 import type { AssistantMessageData } from "../lumo-client/index.js";
 import {
   createBlockHandlers,
@@ -270,7 +271,7 @@ export class CLIClient {
       const existingConv = this.store.get(this.conversationId);
       const requestTitle =
         this.app.isSyncInitialized() &&
-        existingConv?.title === "New Conversation";
+        existingConv?.title === NEW_CONVERSATION_TITLE;
 
       let lumoResponse = await this.sendToLumo({ requestTitle });
       this.store.appendAssistantResponse(

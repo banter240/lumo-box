@@ -52,6 +52,35 @@ describe("terseInstruction (agentic default)", () => {
   it("is suppressed in JSON mode", () => {
     expect(terseInstruction(false, true, true)).toBeUndefined();
   });
+
+  it("is suppressed when the client system prompt already demands brevity", () => {
+    // Lumo Code's /terse appends exactly this to its own system prompt;
+    // OpenCode agents may carry their own brevity rule too. One brevity
+    // instruction per system turn is enough — the server copy skips.
+    for (const system of [
+      "Keep replies concise. Skip preambles.",
+      "Reply style: brief.",
+      "You must be terse.",
+      "Answer briefly.",
+      "Keep the answer short.",
+      "Answer concisely.",
+      "Respond tersely.",
+      "Keep responses short.",
+    ]) {
+      expect(terseInstruction(true, false, true, system)).toBeUndefined();
+    }
+    // A miss never widens the gap: unrecognized wording still gets the
+    // server copy — worst case a duplicate, never a missing brevity rule.
+    expect(
+      terseInstruction(true, false, true, "Du bist ein Coding-Agent."),
+    ).toBeTruthy();
+  });
+
+  it("fires under a client system prompt without brevity wording", () => {
+    expect(
+      terseInstruction(true, false, true, "You are a helpful coding agent."),
+    ).toBeTruthy();
+  });
 });
 
 describe("terseInstruction (explicit appliesTo modes)", () => {
