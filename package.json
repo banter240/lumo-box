@@ -16,6 +16,7 @@
     "dev:server:debug": "tsx watch --inspect=0.0.0.0:9229 src/box.ts server",
     "dev:cli:debug": "tsx --inspect=0.0.0.0:9229 src/box.ts",
     "sync-upstream": "./scripts/upstream/sync.sh",
+    "upstream:status": "bash scripts/upstream/status.sh",
     "build": "node scripts/write-build-info.mjs && npx tsc && npx tsc-alias && node scripts/build-webapp.mjs",
     "build:all": "npm run build",
     "build:addon": "cargo build --release --manifest-path crates/lumo-tools-core-napi/Cargo.toml && node -e \"const fs=require('fs');const d='build/Release';fs.mkdirSync(d,{recursive:true});const src='crates/lumo-tools-core-napi/target/release/'+(process.platform==='win32'?'lumo_tools_core_napi.dll':process.platform==='darwin'?'liblumo_tools_core_napi.dylib':'liblumo_tools_core_napi.so');fs.copyFileSync(src,d+'/lumo-tools-core-napi.node');console.log('addon -> '+d)\"",

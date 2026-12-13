@@ -293,25 +293,46 @@ const connectorIcons = typeof __LUMO_CONNECTOR_ICONS__ === 'undefined' ? {} : __
   /** Searchable whether or not they are deferred right now, so a conversation that started with
    *  search keeps working after a connector is removed and deferral switches off. */
   let deferrableTools: NamespacedTool[] = [];
-  let deferredTools: NamespacedTool[] = [];
   let advertisedTools: OpenAITool[] = [];
   let initPromise: Promise<void> | null = null;
+  /** Connectors attached to each scheduled run, by run id, as registered with native. */
+  const runConnectors = new Map<string, { connectors: Set<string>; readOnly: Set<string> }>();
+  const MAX_TRACKED_RUNS = 64;
+
+  type ToolSet = { deferrable: NamespacedTool[]; advertised: OpenAITool[] };
+
+  function buildToolSet(available: NamespacedTool[]): ToolSet {
+    const deferrable = available.filter(
+      (t) => !ALWAYS_LOADED_CONNECTORS.has(t.connector_id) && !builtinTools.includes(t)
+    );
+    const deferred =
+      isTauri() && JSON.stringify(toOpenAITools(deferrable)).length > DEFERRAL_THRESHOLD_CHARS ? deferrable : [];
+    const loaded = available.filter((t) => !deferred.includes(t));
+    return {
+      deferrable,
+      advertised: [...toOpenAITools(loaded), ...(deferred.length > 0 ? toolSearchTools(deferred) : [])],
+    };
+  }
+
+  /**
+   * A scheduled run sees only the tools it may call: its attached connectors, and only the
+   * read-only tools of read-only ones. Deferral and search are worked out over those.
+   */
+  function toolSetFor(scheduleContext?: ScheduleToolContext): ToolSet {
+    if (!scheduleContext) return { deferrable: deferrableTools, advertised: advertisedTools };
+    const run = runConnectors.get(scheduleContext.runId);
+    if (!run) return buildToolSet([]);
+    return buildToolSet(
+      availableTools.filter(
+        (t) => run.connectors.has(t.connector_id) && (!run.readOnly.has(t.connector_id) || t.read_only === true)
+      )
+    );
+  }
 
   function refreshToolLists(): void {
     nativeTools = [...namespaceTools(manifests.filter((c) => c.enabled !== false)), ...builtinTools];
     availableTools = [...namespaceTools(manifests.filter(isConnectorReady)), ...builtinTools];
-    deferrableTools = availableTools.filter(
-      (t) => !ALWAYS_LOADED_CONNECTORS.has(t.connector_id) && !builtinTools.includes(t)
-    );
-    deferredTools =
-      isTauri() && JSON.stringify(toOpenAITools(deferrableTools)).length > DEFERRAL_THRESHOLD_CHARS
-        ? deferrableTools
-        : [];
-    const loaded = availableTools.filter((t) => !deferredTools.includes(t));
-    advertisedTools = [
-      ...toOpenAITools(loaded),
-      ...(deferredTools.length > 0 ? toolSearchTools(deferredTools) : []),
-    ];
+    ({ deferrable: deferrableTools, advertised: advertisedTools } = buildToolSet(availableTools));
   }
 
   function isToolSearchTool(name: string): boolean {
@@ -486,11 +507,11 @@ const connectorIcons = typeof __LUMO_CONNECTOR_ICONS__ === 'undefined' ? {} : __
   }
 
   /** A bare name matching tools on several connectors returns each of them. */
-  function lookUpTools(names: string[], connector: string | undefined): unknown {
+  function lookUpTools(names: string[], connector: string | undefined, deferrable: NamespacedTool[]): unknown {
     const tools: NamespacedTool[] = [];
     const notFound: string[] = [];
     for (const name of names.slice(0, MAX_SEARCH_LIMIT)) {
-      const matched = deferrableTools.filter(
+      const matched = deferrable.filter(
         (tool) =>
           tool.name === name || (tool.tool_name === name && (!connector || tool.connector_id === connector))
       );
@@ -504,7 +525,7 @@ const connectorIcons = typeof __LUMO_CONNECTOR_ICONS__ === 'undefined' ? {} : __
     return { tools: tools.map(describeTool), ...(notes.length ? { note: notes.join(' ') } : {}) };
   }
 
-  function searchDeferredTools(input: Record<string, unknown>): unknown {
+  function searchDeferredTools(input: Record<string, unknown>, deferrable: NamespacedTool[]): unknown {
     const query = typeof input.query === 'string' ? input.query.trim() : '';
     const terms = searchTerms(query);
     const connector = typeof input.connector === 'string' ? input.connector : undefined;
@@ -512,12 +533,12 @@ const connectorIcons = typeof __LUMO_CONNECTOR_ICONS__ === 'undefined' ? {} : __
       ? input.names.filter((name): name is string => typeof name === 'string' && name.length > 0)
       : [];
     if (names.length > 0) {
-      return lookUpTools(names, connector);
+      return lookUpTools(names, connector, deferrable);
     }
     const requested = typeof input.limit === 'number' ? Math.floor(input.limit) : DEFAULT_SEARCH_LIMIT;
     const limit = Math.min(Math.max(requested || DEFAULT_SEARCH_LIMIT, 1), MAX_SEARCH_LIMIT);
     const exact = (tool: NamespacedTool) => query === tool.tool_name || query === tool.name;
-    const matches = deferrableTools
+    const matches = deferrable
       .filter((tool) => !connector || tool.connector_id === connector)
       .map((tool) => ({
         tool,
@@ -670,10 +691,11 @@ const connectorIcons = typeof __LUMO_CONNECTOR_ICONS__ === 'undefined' ? {} : __
 
   /**
    * OpenAI Chat Completions `tools` array for inference requests. When connected services have
-   * too many tools, theirs are replaced by `SEARCH_TOOL` and `CALL_TOOL`.
+   * too many tools, theirs are replaced by `SEARCH_TOOL` and `CALL_TOOL`. A scheduled run gets
+   * only its attached connectors' tools.
    */
-  function getOpenAITools(): OpenAITool[] {
-    return getAdvertisedTools();
+  function getOpenAITools(scheduleContext?: ScheduleToolContext): OpenAITool[] {
+    return toolSetFor(scheduleContext).advertised;
   }
 
   /** @deprecated Prefer getOpenAITools. */
@@ -892,11 +914,12 @@ const connectorIcons = typeof __LUMO_CONNECTOR_ICONS__ === 'undefined' ? {} : __
     scheduleContext?: ScheduleToolContext,
     options?: ToolCallOptions
   ): Promise<ToolResultMessage> {
+    const { deferrable } = toolSetFor(scheduleContext);
     if (name === SEARCH_TOOL) {
-      return { role: 'tool', tool_call_id: id, name, content: serializeToolResult(searchDeferredTools(args)) };
+      return { role: 'tool', tool_call_id: id, name, content: serializeToolResult(searchDeferredTools(args, deferrable)) };
     }
     const requested = typeof args.name === 'string' ? args.name : '';
-    const sameName = deferrableTools.filter((tool) => tool.tool_name === requested);
+    const sameName = deferrable.filter((tool) => tool.tool_name === requested);
     const target = !isAvailableTool(requested) && sameName.length === 1 ? sameName[0]!.name : requested;
     if (!target || target === SEARCH_TOOL || target === CALL_TOOL) {
       return {
@@ -1047,7 +1070,16 @@ const connectorIcons = typeof __LUMO_CONNECTOR_ICONS__ === 'undefined' ? {} : __
 
   async function registerScheduleExecutionContext(input: ScheduleExecutionInput): Promise<ScheduleToolContext> {
     if (!isTauri()) throw new Error('Scheduled tool execution requires Lumo Desktop.');
-    return tauriInvoke<ScheduleToolContext>('register_schedule_execution_context', input);
+    const context = await tauriInvoke<ScheduleToolContext>('register_schedule_execution_context', input);
+    runConnectors.delete(context.runId);
+    runConnectors.set(context.runId, {
+      connectors: new Set(input.connectorIds),
+      readOnly: new Set(input.readOnlyConnectorIds ?? []),
+    });
+    if (runConnectors.size > MAX_TRACKED_RUNS) {
+      runConnectors.delete(runConnectors.keys().next().value!);
+    }
+    return context;
   }
 
   const connectorApi: LumoConnectorsApi = {
@@ -1080,7 +1112,7 @@ const connectorIcons = typeof __LUMO_CONNECTOR_ICONS__ === 'undefined' ? {} : __
     dispatchNativeTool,
     executeToolCall,
     executeToolCalls,
-    scheduleExecutionCapabilities: { readOnlyConnectors: isTauri() },
+    scheduleExecutionCapabilities: { readOnlyConnectors: isTauri(), scopedTools: isTauri() },
     registerScheduleExecutionContext,
     connectConnector,
     disconnectConnector,
@@ -1107,7 +1139,7 @@ const connectorIcons = typeof __LUMO_CONNECTOR_ICONS__ === 'undefined' ? {} : __
       executeToolCalls,
       completeFileRead: (resultId: string, value: unknown) =>
         dispatchNativeTool('tool_results__complete_file', { result_id: resultId, value }),
-      scheduleExecutionCapabilities: { readOnlyConnectors: true },
+      scheduleExecutionCapabilities: { readOnlyConnectors: true, scopedTools: true },
       registerScheduleExecutionContext,
     };
   }

@@ -295,3 +295,55 @@ Non-Proton shims that don't need upstream tracking:
 Upstream uses ES2024 `Uint8Array.fromBase64()` and `.toBase64()`. The polyfill in `src/shims/uint8array-base64-polyfill.ts` patches the global prototype at startup.
 
 Native support arrives in Node.js 25+ (V8 14.1). Once Node 25/26 becomes minimum version, the polyfill can be removed.
+
+## Upstream status: one command, all four feeds
+
+`npm run upstream:status` (scripts/upstream/status.sh) prints every feed's
+pin, the drift since that pin (commit counts + subjects in the synced
+trees), and the standing list of deliberately not-adopted surfaces — so a
+new upstream connector, page or prompt feature surfaces in one place
+instead of being discovered late. `--no-clone` skips the network. Exit is
+non-zero when a synced feed is behind, so it can gate a release.
+
+## lumo-code feature feed (watch only, never synced)
+
+`ProtonLumo/lumo-code` is Proton's shipped terminal agent — the harness whose
+behaviour lumo-box mirrors server-side for agent clients (OpenCode, Lumo Code
+against our endpoint, the CLI). It is the third upstream, deliberately
+**watched, not synced**: its Rust agent runs in a terminal, not behind an
+OpenAI-compatible proxy, so the value is in adopted _behaviour_, not code.
+
+Provenance of what already came over from there:
+
+| lumo-code source                            | lumo-box counterpart                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------------------- |
+| `prompt.rs` `TERSE`                         | `server.terse` (src/api/request-prep.ts; the escape clause is our addition)     |
+| `compaction.rs` budget/heuristic model      | `src/lumo-client/compaction.ts` (stub model, cache-stable), `request-budget.ts` |
+| `repeats.rs` result-based repetition        | `src/lumo-client/repeat-guard.ts`                                               |
+| `Tool::pin` fingerprints (via lumo-desktop) | connector fingerprints in `crates/lumo-tools-core`                              |
+
+Grab candidates observed in the tree but not yet adopted, in rough value
+order (each needs its own port + tests + docs before landing):
+
+- **Steering notes** (`notes.rs`): marked `[Lumo Code note: …]` messages the
+  harness injects — plain-text-choice detection, untrusted-content framing
+  after web fetches, pasted-text framing, scratch-file cleanup reminders.
+  Our wire adds tool output the model can't always distinguish; a note layer
+  with a marker the server guarantees would transfer cleanly.
+- **`UNTRUSTED` framing after external content** (`notes.rs`): the strongest
+  single prompt-injection defense in their tree; we currently rely on client
+  system prompts only.
+- **Ask guideline** (`prompt.rs` `ASK`): decision-via-question-tool wording
+  for clients that bring `user__ask`-like tools.
+- **Compaction trigger knobs** (`compaction.rs`): 85% auto, 8k floor, 50%
+  target, 24k keep-recent — our request-budget uses similar math; worth a
+  cross-check before either side tunes.
+- **Privacy mode** (`lumo-cli/src/privacy.rs`): placeholder-swapping for
+  emails/cards/keys per session; would ride our request-prep stage.
+- **Session peers** (`peers.rs`), **pins** (`pins.rs`), **insights/recall**:
+  interesting but need conversation-store machinery we don't run.
+
+Watch procedure: `bash scripts/upstream/watch-lumo-code.sh [--full]` clones
+lumo-code, lists commits touching the watch files since the recorded pin
+(`scripts/upstream/lumo-code-pin`), diffs them, and advances the pin. Nothing
+is applied automatically — every adoption is a deliberate port with tests.

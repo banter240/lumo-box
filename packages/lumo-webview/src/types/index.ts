@@ -202,7 +202,8 @@ export type ScheduleExecutionInput = {
   /** Subset of connectorIds. Omission preserves unrestricted connector access. */
   readOnlyConnectorIds?: string[];
 };
-export type ScheduleExecutionCapabilities = { readOnlyConnectors: boolean };
+/** `scopedTools`: `getOpenAITools` and tool search honour a scheduled run's context. */
+export type ScheduleExecutionCapabilities = { readOnlyConnectors: boolean; scopedTools: boolean };
 
 export type SettingsTab = 'general' | 'connectors';
 
@@ -251,7 +252,7 @@ export type LumoConnectorsApi = {
   /** `always`: auto-approve this tool from now on; untrusted content still makes it ask. */
   respondToolApproval: (requestId: string, approved: boolean, always?: boolean) => Promise<void>;
   getFlatApiTools: () => FlatApiTool[];
-  getOpenAITools: () => OpenAITool[];
+  getOpenAITools: (scheduleContext?: ScheduleToolContext) => OpenAITool[];
   toFlatApiTool: (tool: ToolDefinition) => FlatApiTool;
   toFlatApiTools: (tools: ToolDefinition[]) => FlatApiTool[];
   toOpenAITool: (tool: ToolDefinition) => OpenAITool;
@@ -289,8 +290,8 @@ export type LumoConnectorsApi = {
 export type DesktopExternalTools = {
   completeFileRead?: (resultId: string, value: unknown) => Promise<unknown>;
   ready: Promise<void>;
-  getTools: () => OpenAITool[];
-  getOpenAITools: () => OpenAITool[];
+  getTools: (scheduleContext?: ScheduleToolContext) => OpenAITool[];
+  getOpenAITools: (scheduleContext?: ScheduleToolContext) => OpenAITool[];
   getFlatApiTools: () => FlatApiTool[];
   getAvailableTools: () => NamespacedTool[];
   isNativeTool: (name: string) => boolean;

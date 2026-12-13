@@ -1,8 +1,13 @@
 packages/lumo-webview synced from ProtonLumo/lumo-desktop (webview/) - DO NOT EDIT MANUALLY
 
 Repository: https://github.com/ProtonLumo/lumo-desktop
-Branch: master
-Commit: b977c17705964b51d31d1ae384b068b105dd9f2d (2026-11-28)
+Branch: master (ref used: 54d374ad)
+Commit: 54d374ad3db80d844e22fe67ba352b788728ac31 (release 0.5.12, 2026-12-11)
 License: GPL-3.0 (same as lumo-box)
 
-Refresh: bash scripts/upstream/sync-webview.sh
+Local tree is verbatim upstream: no local modifications are permitted.
+Anything lumo-box-specific belongs OUTSIDE packages/lumo-webview/src
+(see src/webapp/ for our own chrome) — if that ever becomes impossible,
+this script needs a patch layer like sync-tools-core.sh first.
+
+Refresh: bash scripts/upstream/sync-webview.sh [ref]
