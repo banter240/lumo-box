@@ -161,6 +161,34 @@ describe("/v1/chat/completions", () => {
       const lastEvent = jsonEvents[jsonEvents.length - 1];
       expect((lastEvent.data as any).choices[0].finish_reason).toBe("stop");
     });
+
+    it("chunks carry the bridge's U2L status as a top-level encrypted flag", async () => {
+      // lumo-box mirrors Proton's U2L wire family onto its own chunks: the
+      // box encrypts its upstream hop to Proton, and every chunk says so at
+      // the top level. Plaintext deltas stay plaintext — the flag is
+      // request metadata, not a per-delta decryption hint.
+      const res = await postChat(ts, {
+        model: "lumo",
+        messages: userMessage("Hello"),
+        stream: true,
+      });
+
+      const text = await res.text();
+      const events = parseSSEEvents(text);
+      const jsonEvents = events.filter((e) => typeof e.data === "object");
+      expect(jsonEvents.length).toBeGreaterThan(0);
+      for (const event of jsonEvents) {
+        // Test server runs the box WITHOUT encryption, so the flag must be
+        // absent — presence with a false value would be wrong too.
+        expect((event.data as any).encrypted).toBeUndefined();
+      }
+
+      const plain = await postChat(ts, {
+        model: "lumo",
+        messages: userMessage("Hello"),
+      });
+      expect((await plain.json()).encrypted).toBeUndefined();
+    });
   });
 
   describe("misroutedToolCall scenario (bounce)", () => {

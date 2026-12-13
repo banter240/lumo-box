@@ -59,6 +59,11 @@ export class MetricsService {
   readonly pacingWaitMs: Histogram;
   readonly backoffRetriesTotal: Counter;
 
+  // Wire-protocol anomaly metrics: rate-limit hits classified by the known
+  // upstream code vs. only by message shape (code likely renamed), and
+  // error events carrying an unclassified code (possible schema shift).
+  readonly wireAnomaliesTotal: Counter;
+
   // Allowance metrics (from the final usage SSE chunk)
   readonly lumoRemainingLimits: Gauge;
   readonly lumoAppliedLimitCategory: Gauge;
@@ -206,7 +211,14 @@ export class MetricsService {
       registers: [this.registry],
     });
 
-    // Allowance metrics
+    this.wireAnomaliesTotal = new Counter({
+      name: `${prefix}wire_anomalies_total`,
+      help: "Upstream SSE events that needed fallback matching or carried an unclassified error code — a rise suggests Proton renamed a wire constant",
+      labelNames: ["kind"],
+      registers: [this.registry],
+    });
+
+    // Allowance metrics (from the final usage SSE chunk)
     this.lumoRemainingLimits = new Gauge({
       name: `${prefix}lumo_remaining_limits`,
       help: "Remaining Lumo allowance per bucket (lite/max/images), null on unlimited plans",

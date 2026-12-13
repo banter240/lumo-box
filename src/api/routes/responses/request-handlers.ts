@@ -37,6 +37,12 @@ import { getMetrics } from "../../../app/metrics.js";
 import { resolveRequestTier } from "../../request-prep.js";
 import type { FunctionTool } from "../../../proton/chat-completions-body.js";
 import { runSkillCompletionLoop } from "../skill-completion.js";
+import {
+  FINISH_STATE_LIMIT_REACHED,
+  OPENAI_ERROR_TYPE_RATE_LIMIT,
+  QUOTA_EXHAUSTED_MESSAGE,
+  WIRE_ERROR_CODE_LIMIT_REACHED,
+} from "../../../lumo-client/wire-constants.js";
 
 // ── Output building ────────────────────────────────────────────────
 
@@ -343,21 +349,18 @@ export async function handleRequest(
       // Quota exhausted: end as a recognizable rate-limit error instead of a
       // clean response.completed — agents would fire the next request
       // immediately against the exhausted bucket (webapp pauses instead).
-      if (result.finishState === "limit_reached") {
-        const message =
-          "Lumo quota exhausted for this limit period (upstream unavailable_limit_reached). " +
-          "Wait for the limit window to reset before retrying.";
+      if (result.finishState === FINISH_STATE_LIMIT_REACHED) {
         if (emitter) {
           // Responses-API error event, then end (caller owns res.end()).
-          emitter.emitError(new Error(message));
+          emitter.emitError(new Error(QUOTA_EXHAUSTED_MESSAGE));
           res.statusCode = 429;
           res.end();
         } else {
           res.status(429).json({
             error: {
-              message,
-              type: "rate_limit_error",
-              code: "unavailable_limit_reached",
+              message: QUOTA_EXHAUSTED_MESSAGE,
+              type: OPENAI_ERROR_TYPE_RATE_LIMIT,
+              code: WIRE_ERROR_CODE_LIMIT_REACHED,
             },
           });
         }

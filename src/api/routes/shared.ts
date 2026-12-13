@@ -21,6 +21,7 @@ import type {
   ChatResult,
   AssistantMessageData,
   LumoUsage,
+  LumoClient,
   Turn,
 } from "../../lumo-client/index.js";
 import type { LumoModelTier } from "../../lumo-client/types.js";
@@ -255,6 +256,15 @@ export function generateChatCompletionId(): string {
 }
 
 // ── SSE headers ───────────────────────────────────────────────────
+
+/** True when the bridge encrypts completions to Proton with U2L (per-request
+ * reality, unlike Proton's lumo-code which derives its banner purely from its
+ * local provider config). Surfaced as an `encrypted` flag on the SSE deltas —
+ * the same body-level wire pattern Proton's API uses — so any client can see
+ * whether the hop box→Proton is encrypted. */
+export function u2lActive(deps: { lumoClient?: LumoClient | null }): boolean {
+  return deps.lumoClient?.u2lEnabled === true;
+}
 
 /** Set standard SSE headers on the response. */
 export function setSSEHeaders(res: Response): void {

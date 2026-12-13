@@ -1,0 +1,66 @@
+/**
+ * Central wire-string constants for Lumo's SSE protocol.
+ *
+ * Every string Proton sends on the wire and we pattern-match on lives here,
+ * so a silent rename upstream breaks in ONE reviewable place instead of
+ * three scattered string literals that quietly kill quota protection.
+ *
+ * When a constant here gains a second candidate form (e.g. Proton renames
+ * an error code), keep the old form in the alternation and add the new
+ * one — never replace, until confirmed dead upstream.
+ */
+
+/** Internal finish state for "quota exhausted this limit period".
+ * Set from upstream `unavailable_limit_reached`; do not rename the
+ * exported constant without updating all consumers (routes translate it
+ * to OpenAI 429/rate_limit_error). */
+export const FINISH_STATE_LIMIT_REACHED = "limit_reached" as const;
+
+/** Upstream SSE error `code` for quota exhaustion (webapp
+ * MaxModelAvailability). Matched in addition to the message regex, since
+ * the code is the primary signal and the message wording may drift. */
+export const WIRE_ERROR_CODE_LIMIT_REACHED = "unavailable_limit_reached" as const;
+
+/** Outbound OpenAI-style error envelope the box emits to agents when the
+ * upstream quota is exhausted: type + code + the canonical message. Kept
+ * beside the upstream code they originate from so a rename upstream is
+ * reviewed together with the outbound surface agents match on. */
+export const OPENAI_ERROR_TYPE_RATE_LIMIT = "rate_limit_error" as const;
+
+export const QUOTA_EXHAUSTED_MESSAGE =
+  "Lumo quota exhausted for this limit period (upstream unavailable_limit_reached). " +
+  "Wait for the limit window to reset before retrying.";
+
+/** Upstream SSE error `code` for a prompt that exceeds the model's
+ * context window (upstream core/context-length.ts). Consumed by
+ * request-calibration overflow handling in the client. */
+export const WIRE_ERROR_CODE_CONTEXT_LENGTH = "context_length_exceeded" as const;
+
+/** Defensive fallback: also treat any error message mentioning
+ * limit/quota + reached/exhausted as quota exhaustion, so a renamed
+ * error code degrades to correct behavior instead of a hard throw. */
+export const LIMIT_REACHED_MESSAGE_RE = /limit.{0,20}reached|(quota|credits?).{0,20}(exhaust|used up)/i;
+
+/** In-stream error events worth one clean retry (nothing streamed yet).
+ * Message-based because Proton raises these as generic in-stream errors
+ * with no stable machine-readable code. When a phrase stops matching,
+ * add the observed wording here. */
+export const TRANSIENT_COMPLETION_ERROR_RE =
+  /(timed out waiting for capacity|please try again|temporarily unavailable|overloaded|fetch failed|network|econnreset|econnrefused|etimedout|epipe|socket hang up|terminated|aborted|timed out waiting for response data)/i;
+
+/** Detects quota exhaustion from an upstream error SSE message. */
+export function isLimitReachedErrorCode(code: unknown): boolean {
+  return code === WIRE_ERROR_CODE_LIMIT_REACHED;
+}
+
+/** Quota exhausted either by error code (primary) or message shape
+ * (fallback when the code is renamed upstream). */
+export function isLimitReached(
+  code: unknown,
+  message: string | undefined | null,
+): boolean {
+  return (
+    isLimitReachedErrorCode(code) ||
+    LIMIT_REACHED_MESSAGE_RE.test(message ?? "")
+  );
+}

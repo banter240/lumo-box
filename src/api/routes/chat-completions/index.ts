@@ -19,8 +19,13 @@ import { getMetrics } from "../../../app/metrics.js";
 import { ChatCompletionEventEmitter, toOpenAiFinishReason } from "./events.js";
 import type { Turn } from "../../../lumo-client/index.js";
 import type { FinishState } from "../../../lumo-client/types.js";
-import type { FunctionTool } from "../../../proton/chat-completions-body.js";
-import type { ConversationId } from "../../../conversations/types.js";
+import {
+  FINISH_STATE_LIMIT_REACHED,
+  OPENAI_ERROR_TYPE_RATE_LIMIT,
+  QUOTA_EXHAUSTED_MESSAGE,
+  WIRE_ERROR_CODE_LIMIT_REACHED,
+} from "../../../lumo-client/wire-constants.js";
+import type { FunctionTool } from "../../../proton/chat-completions-body.js";import type { ConversationId } from "../../../conversations/types.js";
 import {
   flattenAndTrackClientTools,
   generateCallId,
@@ -35,6 +40,7 @@ import {
   generateChatCompletionId,
   tryExecuteCommand,
   setSSEHeaders,
+  u2lActive,
   toOpenAIChatUsage,
   nowEpoch,
   runCompletionAndPersist,
@@ -264,9 +270,17 @@ async function handleChatRequest(
     jsonMode = false;
   }
 
-  // Streaming setup
+  // Streaming setup. The emitter flags chunks as U2L when the box's upstream
+  // hop to Proton is encrypted (same wire family as Proton's per-delta flag;
+  // clients read "encrypted": true at the chunk top level).
   const emitter = streaming
-    ? new ChatCompletionEventEmitter(res, id, created, model)
+    ? new ChatCompletionEventEmitter(
+        res,
+        id,
+        created,
+        model,
+        u2lActive(deps),
+      )
     : null;
   if (emitter) {
     setSSEHeaders(res);
@@ -370,11 +384,8 @@ async function handleChatRequest(
       // clean finish — agents (OpenCode) would treat a normal stop as
       // success and fire the next request immediately, burning retries
       // against an exhausted bucket (webapp pauses the composer here).
-      if (finishState === "limit_reached") {
-        emitter.emitRateLimit(
-          "Lumo quota exhausted for this limit period (upstream unavailable_limit_reached). " +
-            "Wait for the limit window to reset before retrying.",
-        );
+      if (finishState === FINISH_STATE_LIMIT_REACHED) {
+        emitter.emitRateLimit(QUOTA_EXHAUSTED_MESSAGE);
         return;
       }
       if (jsonMode) {
@@ -384,14 +395,12 @@ async function handleChatRequest(
     } else {
       // Quota exhausted: 429 with the OpenAI rate-limit error shape, so
       // non-streaming agents back off instead of treating it as success.
-      if (finishState === "limit_reached") {
+      if (finishState === FINISH_STATE_LIMIT_REACHED) {
         res.status(429).json({
           error: {
-            message:
-              "Lumo quota exhausted for this limit period (upstream unavailable_limit_reached). " +
-              "Wait for the limit window to reset before retrying.",
-            type: "rate_limit_error",
-            code: "unavailable_limit_reached",
+            message: QUOTA_EXHAUSTED_MESSAGE,
+            type: OPENAI_ERROR_TYPE_RATE_LIMIT,
+            code: WIRE_ERROR_CODE_LIMIT_REACHED,
           },
         });
         return;
@@ -416,6 +425,8 @@ async function handleChatRequest(
           },
         ],
         ...(usage ? { usage } : {}),
+        // Top-level U2L metadata, same family as the streamed chunks.
+        ...(u2lActive(deps) ? { encrypted: true } : {}),
       };
       res.json(response);
     }

@@ -1,6 +1,10 @@
 import { Response } from "express";
 import { OpenAIStreamChunk, OpenAIToolCall } from "../../types.js";
 import type { FinishState } from "../../../lumo-client/types.js";
+import {
+  OPENAI_ERROR_TYPE_RATE_LIMIT,
+  WIRE_ERROR_CODE_LIMIT_REACHED,
+} from "../../../lumo-client/wire-constants.js";
 
 /**
  * OpenAI finish_reason parity (single mapping for streaming and JSON).
@@ -22,42 +26,64 @@ export class ChatCompletionEventEmitter {
   private created: number;
   private model: string;
   private toolCallIndex = 0;
+  /** Whether this completion traveled to Proton U2L-encrypted (the box's
+   * upstream hop). Mirrored onto every chunk at the top level — the same
+   * wire family as Proton's per-delta `encrypted` flag — but as metadata
+   * (true) rather than a per-delta decryption hint, since the box hands
+   * the client PLAINTEXT deltas; a client treating a flagged delta as
+   * ciphertext would try to decrypt plaintext. */
+  private encrypted: boolean;
 
-  constructor(res: Response, id: string, created: number, model: string) {
+  constructor(
+    res: Response,
+    id: string,
+    created: number,
+    model: string,
+    encrypted = false,
+  ) {
     this.res = res;
     this.id = id;
     this.created = created;
     this.model = model;
+    this.encrypted = encrypted;
+  }
+
+  private wrap(
+    chunk: Omit<OpenAIStreamChunk, "id" | "object" | "created" | "model">,
+  ): string {
+    const full = {
+      id: this.id,
+      object: "chat.completion.chunk",
+      created: this.created,
+      model: this.model,
+      ...(this.encrypted ? { encrypted: true } : {}),
+      ...chunk,
+    } satisfies OpenAIStreamChunk;
+    return `data: ${JSON.stringify(full)}\n\n`;
   }
 
   emitContentDelta(content: string): void {
     if (!content) return;
-    const chunk: OpenAIStreamChunk = {
-      id: this.id,
-      object: "chat.completion.chunk",
-      created: this.created,
-      model: this.model,
-      choices: [{ index: 0, delta: { content }, finish_reason: null }],
-    };
-    this.res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    this.res.write(
+      this.wrap({
+        choices: [{ index: 0, delta: { content }, finish_reason: null }],
+      }),
+    );
   }
 
   emitReasoningDelta(reasoning: string): void {
     if (!reasoning) return;
-    const chunk: OpenAIStreamChunk = {
-      id: this.id,
-      object: "chat.completion.chunk",
-      created: this.created,
-      model: this.model,
-      choices: [
-        {
-          index: 0,
-          delta: { reasoning_content: reasoning },
-          finish_reason: null,
-        },
-      ],
-    };
-    this.res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    this.res.write(
+      this.wrap({
+        choices: [
+          {
+            index: 0,
+            delta: { reasoning_content: reasoning },
+            finish_reason: null,
+          },
+        ],
+      }),
+    );
   }
 
   emitToolCallDelta(
@@ -65,29 +91,26 @@ export class ChatCompletionEventEmitter {
     name: string,
     args: Record<string, unknown>,
   ): void {
-    const chunk: OpenAIStreamChunk = {
-      id: this.id,
-      object: "chat.completion.chunk",
-      created: this.created,
-      model: this.model,
-      choices: [
-        {
-          index: 0,
-          delta: {
-            tool_calls: [
-              {
-                index: this.toolCallIndex++,
-                id: callId,
-                type: "function",
-                function: { name, arguments: JSON.stringify(args) },
-              },
-            ],
+    this.res.write(
+      this.wrap({
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: this.toolCallIndex++,
+                  id: callId,
+                  type: "function",
+                  function: { name, arguments: JSON.stringify(args) },
+                },
+              ],
+            },
+            finish_reason: null,
           },
-          finish_reason: null,
-        },
-      ],
-    };
-    this.res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+        ],
+      }),
+    );
   }
 
   emitDone(
@@ -99,21 +122,18 @@ export class ChatCompletionEventEmitter {
     },
     finishState?: FinishState,
   ): void {
-    const finalChunk: OpenAIStreamChunk = {
-      id: this.id,
-      object: "chat.completion.chunk",
-      created: this.created,
-      model: this.model,
-      choices: [
-        {
-          index: 0,
-          delta: {},
-          finish_reason: toOpenAiFinishReason(finishState, toolCalls),
-        },
-      ],
-      ...(usage ? { usage } : {}),
-    };
-    this.res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
+    this.res.write(
+      this.wrap({
+        choices: [
+          {
+            index: 0,
+            delta: {},
+            finish_reason: toOpenAiFinishReason(finishState, toolCalls),
+          },
+        ],
+        ...(usage ? { usage } : {}),
+      }),
+    );
     this.res.write("data: [DONE]\n\n");
     this.res.end();
   }
@@ -134,8 +154,8 @@ export class ChatCompletionEventEmitter {
     const errorChunk = {
       error: {
         message,
-        type: "rate_limit_error",
-        code: "unavailable_limit_reached",
+        type: OPENAI_ERROR_TYPE_RATE_LIMIT,
+        code: WIRE_ERROR_CODE_LIMIT_REACHED,
       },
     };
     this.res.write(`data: ${JSON.stringify(errorChunk)}\n\n`);

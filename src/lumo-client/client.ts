@@ -41,6 +41,13 @@ import {
   type FinishState,
 } from "./types.js";
 import {
+  FINISH_STATE_LIMIT_REACHED,
+  isLimitReached,
+  isLimitReachedErrorCode,
+  TRANSIENT_COMPLETION_ERROR_RE,
+  WIRE_ERROR_CODE_CONTEXT_LENGTH,
+} from "./wire-constants.js";
+import {
   recordOverflow,
   recordPromptUsage,
   resolveRequestBudget,
@@ -168,9 +175,8 @@ function buildBounceInstruction(toolCall: ParsedToolCall): string {
   return `${instruction}\n${toolCallJson}`;
 }
 
-/** Transient in-stream errors worth one retry; partial output is never retried. */
-const TRANSIENT_COMPLETION_ERROR_RE =
-  /(timed out waiting for capacity|please try again|temporarily unavailable|overloaded|fetch failed|network|econnreset|econnrefused|etimedout|epipe|socket hang up|terminated|aborted|timed out waiting for response data)/i;
+// Wire-string constants (finish states, error codes, retry regexes) live in
+// ./wire-constants.js — one reviewable place for everything matched on the wire.
 
 /** Observed server-side completion cap (slot-3023 log, 2026-12-12: two
  * generations ended at exactly 16384 completion_tokens with
@@ -185,8 +191,8 @@ const OUTPUT_TOKEN_CAP = 16384;
 /** Cap-hit bounce instruction: demands a compressed final answer, not a
  * continuation of the overlong turn that exhausted the budget. */
 const CAP_BOUNCE_INSTRUCTION =
-  "[System] Your previous reply hit the server's per-turn output-token cap " +
-  "(16384 completion tokens — reasoning, visible text and tool-call arguments " +
+  `[System] Your previous reply hit the server's per-turn output-token cap ` +
+  `(${OUTPUT_TOKEN_CAP} completion tokens — reasoning, visible text and tool-call arguments ` +
   "all count). Do NOT redo the reasoning; answer again in the SAME turn with a " +
   "drastically shorter completion: final result first, no preamble, condensed " +
   "supporting facts only, and keep tool calls compact.";
@@ -226,14 +232,14 @@ function buildOutputCapFooter(reasoningTokens: number | undefined): string {
     reasoningTokens >= OUTPUT_TOKEN_CAP / 2
   ) {
     return (
-      "\n\n[System] Your thinking block consumed the entire output budget for this " +
-      "reply (server cap: 16384 completion tokens per turn), so the answer was cut " +
+      `\n\n[System] Your thinking block consumed the entire output budget for this ` +
+      `reply (server cap: ${OUTPUT_TOKEN_CAP} completion tokens per turn), so the answer was cut ` +
       "before it started. Answer again, drastically shorter: skip or condense the " +
       "reasoning and give the final response directly."
     );
   }
   return (
-    "\n\n[System] This reply hit the server's output-token cap (16384 completion " +
+    `\n\n[System] This reply hit the server's output-token cap (${OUTPUT_TOKEN_CAP} completion ` +
     "tokens per turn) and was cut off. Answer again, drastically shorter: give the " +
     "essential result directly, drop elaboration."
   );
@@ -244,6 +250,14 @@ export class LumoClient {
     private protonApi: ProtonApi,
     private defaultOptions?: Partial<LumoClientOptions>,
   ) {}
+
+  /** Whether completions this client sends to Proton are U2L-encrypted
+   * (per-instance default; per-request overrides possible, but the bridge
+   * routes everything through the configured client). Mirrors the default
+   * in chatWithHistory's destructure — keep both in sync. */
+  get u2lEnabled(): boolean {
+    return this.defaultOptions?.enableEncryption ?? true;
+  }
 
   /**
    * Send a message and stream the response
@@ -491,7 +505,7 @@ export class LumoClient {
           // Upstream maps the context-length error code to a distinct client
           // event, not a crash: end gracefully so OpenAI clients receive
           // finish_reason: length with the partial content they already saw.
-          if (msg.code === "context_length_exceeded") {
+          if (msg.code === WIRE_ERROR_CODE_CONTEXT_LENGTH) {
             finishState = "length";
             overflowMessage = msg.message ?? undefined;
             abortEarly = true;
@@ -502,13 +516,26 @@ export class LumoClient {
           // waits; throwing here made OpenCode retry immediately and burn
           // further requests. End the stream gracefully with the quota
           // error surfaced as finish reason, so the agent stops.
-          if (
-            msg.code === "unavailable_limit_reached" ||
-            /limit.{0,20}reached/i.test(msg.message ?? "")
-          ) {
-            finishState = "limit_reached";
+          if (isLimitReached(msg.code, msg.message)) {
+            getMetrics()?.wireAnomaliesTotal.inc({ kind: FINISH_STATE_LIMIT_REACHED });
+            finishState = FINISH_STATE_LIMIT_REACHED;
             abortEarly = true;
             break;
+          }
+          // Anomaly tracking: an error that matched neither the known quota
+          // code nor the fallback message shape may be a renamed upstream
+          // code — count it so a schema shift shows in /metrics before users
+          // report opaque failures.
+          if (
+            msg.code &&
+            !isLimitReachedErrorCode(msg.code) &&
+            typeof msg.message === "string"
+          ) {
+            getMetrics()?.wireAnomaliesTotal.inc({ kind: "unclassified_error" });
+            logger.warn(
+              { code: msg.code, message: msg.message },
+              "Unclassified upstream error code — check if a wire constant needs updating",
+            );
           }
           throw new Error(
             `API returned error${msg.message ? `: ${msg.message}` : ""}`,

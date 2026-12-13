@@ -1,0 +1,22 @@
+# Scheduled upstream drift check: run scripts/upstream/status.sh daily so
+# a behind-sync feed (WebClients code, tools-core, webview, lumo-code news)
+# is noticed in CI instead of only when someone remembers to run it locally.
+# The script exits 1 when any synced feed is behind its pin — a failing
+# scheduled run is the standing reminder to `npm run sync-upstream`.
+
+name: Upstream drift
+
+on:
+  schedule:
+    # 06:11 UTC daily — off common cron minutes to reduce GH load spikes.
+    - cron: "11 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  drift:
+    name: Upstream drift check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check pins and drift
+        run: bash scripts/upstream/status.sh
