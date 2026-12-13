@@ -25,11 +25,18 @@ let batchMembers = 0;
 
 /** Calls arriving within this window of the batch anchor join it. A
  * fan-out dispatches within milliseconds; later arrivals are sequential
- * requests and owe pairwise spacing. */
+ * requests and owe pairwise spacing. 250 ms is a tuned default, not an
+ * upstream observation: comfortably above inter-process fan-out jitter
+ * (~tens of ms) while still clearly separating deliberate consecutive
+ * requests. Batch behavior is covered by pacer unit tests — retune freely. */
 const BATCH_WINDOW_MS = 250;
 
 /** Symmetric triangular draw in [-1, 1]: two uniforms minus one. */
 const triangular = () => Math.random() + Math.random() - 1;
+
+/** Fraction of the pairwise minimum interval between batch members
+ * (see the member-spacing comment in computeDispatchDelay). */
+const BATCH_MEMBER_SPACING_DIVISOR = 4;
 
 /** How a completion is paced. Classified from the RAW turns before any
  *  instruction injection: the injected block would break the
@@ -202,7 +209,13 @@ export function computePacingDelay(
     const memberIndex = batchMembers++;
     // Member spacing: one sub-interval between batch members, so dispatches
     // inside a batch stay visibly ordered but never stack full intervals.
-    const memberSpacing = Math.max(1, Math.round(minInterval / 4));
+    // The 1/4 divisor is a tuned default (not upstream behavior): keeps a
+    // burst of N inside roughly a quarter-interval ladder, which reads as
+    // "typed near-simultaneously" on the wire. Retune with the pacer tests.
+    const memberSpacing = Math.max(
+      1,
+      Math.round(minInterval / BATCH_MEMBER_SPACING_DIVISOR),
+    );
     const earliest = Math.max(
       batchAnchor + memberIndex * memberSpacing,
       Math.round(now + delay),
@@ -224,7 +237,9 @@ export function computePacingDelay(
   return Math.max(0, earliest - now);
 }
 
-/** Exponential backoff for retryable Proton errors, with ±jitterFraction. */
+/** Exponential backoff for retryable Proton errors, with ±jitterFraction.
+ * Base 2 doubling per attempt is the standard backoff convention (and the
+ * upstream client's), so attempt n waits initial·2^(n-1), capped. */
 export function computeRetryDelay(
   retry: PacingConfig["retry"],
   attempt: number,
