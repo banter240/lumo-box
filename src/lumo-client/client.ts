@@ -182,6 +182,15 @@ const TRANSIENT_COMPLETION_ERROR_RE =
  * raise. Used only for detection and honest finish_reason surfacing. */
 const OUTPUT_TOKEN_CAP = 16384;
 
+/** Cap-hit bounce instruction: demands a compressed final answer, not a
+ * continuation of the overlong turn that exhausted the budget. */
+const CAP_BOUNCE_INSTRUCTION =
+  "[System] Your previous reply hit the server's per-turn output-token cap " +
+  "(16384 completion tokens — reasoning, visible text and tool-call arguments " +
+  "all count). Do NOT redo the reasoning; answer again in the SAME turn with a " +
+  "drastically shorter completion: final result first, no preamble, condensed " +
+  "supporting facts only, and keep tool calls compact.";
+
 /** Attached by processStream: whether output was already streamed to the client. */
 interface RetryableErrorInfo {
   hadPartialOutput?: boolean;
@@ -1124,9 +1133,38 @@ export class LumoClient {
     // per-turn output cap (16384 completion tokens — reasoning, visible
     // text and tool-call args all count). The reply is empty or severed
     // mid-sentence; "stop" would tell the agent everything is fine.
-    // Surface it as length AND tell the model, in-band, how to avoid the
-    // repeat — the next request with the same history needs a shorter
-    // path, not a continuation of the same overlong turn.
+    // Bounce it like a misrouted tool call: the severed reply goes back
+    // in history plus one corrective user turn demanding a shorter
+    // retry, so the model answers in-session instead of ending the
+    // agent's turn with an in-band footer it can only read as text.
+    if (
+      !isBounce &&
+      main.outputCapHit &&
+      main.finishState === "stop" &&
+      main.native.clientToolCalls.length === 0 &&
+      !main.native.toolCall
+    ) {
+      logger.warn(
+        {
+          conversationId,
+          completionTokens: main.usage?.completion_tokens,
+          reasoningTokens:
+            main.usage?.completion_tokens_details?.reasoning_tokens,
+          reasoningPresent: Boolean(main.reasoning),
+          contentLength: main.content.length,
+        },
+        "Completion hit the server output-token cap; bouncing once with a shorter-path instruction",
+      );
+      return this.bounceOnce(
+        turns,
+        main.content,
+        CAP_BOUNCE_INSTRUCTION,
+        onChunk,
+        options,
+        titlePromise,
+      );
+    }
+    // Second consecutive cap hit (isBounce): give up honestly instead of looping.
     if (
       main.outputCapHit &&
       main.finishState === "stop" &&
@@ -1143,7 +1181,7 @@ export class LumoClient {
           reasoningPresent: Boolean(main.reasoning),
           contentLength: main.content.length,
         },
-        "Completion hit the server output-token cap; surfacing as length",
+        "Completion hit the server output-token cap again; surfacing as length",
       );
       main.finishState = "length";
       main.overflowMessage =

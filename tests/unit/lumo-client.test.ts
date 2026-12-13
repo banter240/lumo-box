@@ -220,22 +220,73 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
       finish_reason: "stop",
     };
 
-    it("marks an empty cap-hit reply as length and appends the corrective footer", async () => {
-      const { client } = makeClient(() => [
-        cc({ reasoning: "long thinking".repeat(100) }),
-        capUsage,
-      ]);
+    it("BOUNCES a cap-hit reply: retries in-session with a corrective turn", async () => {
+      let call = 0;
+      const { client, api } = makeClient(() => {
+        call++;
+        if (call === 1) {
+          return [cc({ reasoning: "long thinking".repeat(100) }), capUsage];
+        }
+        return [cc({ content: "Short final answer." })];
+      });
       const res = await client.chatWithHistory([
         { role: Role.User, content: "hi" },
       ]);
-      expect(res.finishState).toBe("length");
-      expect(res.message.content).toContain("[System]");
-      expect(res.message.content).toContain("output budget");
+      // The severed reply was re-queued: exactly ONE extra upstream request.
+      expect(api).toHaveBeenCalledTimes(2);
+      expect(res.finishState).toBe("stop");
+      expect(res.message.content).toBe("Short final answer.");
+      expect(res.message.content).not.toContain("[System]");
     });
 
-    it("blames the thinking block when reasoning dominated the budget", async () => {
+    it("bounced retry turns carry the severed reply plus the short-path instruction", async () => {
+      let call = 0;
+      const { client, api } = makeClient(() => {
+        call++;
+        if (call === 1) {
+          return [cc({ reasoning: "long thinking".repeat(100) }), capUsage];
+        }
+        return [cc({ content: "ok" })];
+      });
+      await client.chatWithHistory([{ role: Role.User, content: "hi" }]);
+      const secondOpts = api.mock.calls[1]?.[0] as {
+        data?: unknown;
+      };
+      const payload = secondOpts?.data as {
+        messages?: { role: string; content: string }[];
+      };
+      const msgs = payload?.messages ?? [];
+      const last = msgs[msgs.length - 1];
+      expect(last.role).toBe("user");
+      expect(last.content).toContain("output-token cap");
+      expect(msgs[msgs.length - 2].role).toBe("assistant");
+    });
+
+    it("after a bounced second cap hit, surfaces finish=length with the footer (no loop)", async () => {
+      const { client, api } = makeClient(() => [
+        // First request: cap hit → bounce.
+        cc({ reasoning: "long thinking".repeat(100) }),
+        capUsage,
+        // Bounce request: cap hit AGAIN → give up honestly.
+        cc({ reasoning: "still thinking".repeat(100) }),
+        capUsage,
+      ]);
+      const seen: string[] = [];
+      const res = await client.chatWithHistory(
+        [{ role: Role.User, content: "hi" }],
+        (chunk) => seen.push(chunk),
+      );
+      expect(api).toHaveBeenCalledTimes(2);
+      expect(res.finishState).toBe("length");
+      expect(res.message.content).toContain("[System]");
+      expect(seen.join("")).toContain("[System]");
+    });
+
+    it("blames the thinking block when reasoning dominated the budget (second hit footer)", async () => {
       const { client } = makeClient(() => [
         cc({ reasoning: "long thinking".repeat(100) }),
+        capUsage,
+        cc({ reasoning: "still thinking".repeat(100) }),
         capUsage,
       ]);
       const res = await client.chatWithHistory([
@@ -244,9 +295,17 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
       expect(res.message.content).toContain("thinking block");
     });
 
-    it("gives the generic turn-too-long hint when reasoning did NOT dominate", async () => {
+    it("gives the generic turn-too-long hint when reasoning did NOT dominate (second hit footer)", async () => {
       const { client } = makeClient(() => [
         cc({ content: "a long-winded answer ".repeat(400) }),
+        {
+          ...capUsage,
+          usage: {
+            ...capUsage.usage,
+            completion_tokens_details: { reasoning_tokens: 200 },
+          },
+        },
+        cc({ content: "another long answer ".repeat(400) }),
         {
           ...capUsage,
           usage: {
@@ -263,31 +322,6 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
         "hit the server's output-token cap",
       );
       expect(res.message.content).not.toContain("thinking block");
-    });
-
-    it("marks a partially streamed cap-hit reply the same way", async () => {
-      const { client } = makeClient(() => [
-        cc({ content: "partial answ" }),
-        capUsage,
-      ]);
-      const res = await client.chatWithHistory([
-        { role: Role.User, content: "hi" },
-      ]);
-      expect(res.finishState).toBe("length");
-      expect(res.message.content.startsWith("partial answ")).toBe(true);
-      expect(res.message.content).toContain("[System]");
-    });
-
-    it("streams the footer to onChunk so the agent sees it live", async () => {
-      const { client } = makeClient(() => [cc({ content: "" }), capUsage]);
-      const seen: string[] = [];
-      await client.chatWithHistory(
-        [{ role: Role.User, content: "hi" }],
-        (chunk) => seen.push(chunk),
-      );
-      const joined = seen.join("");
-      expect(joined).toContain("[System]");
-      expect(joined).toContain("output budget");
     });
 
     it("leaves sub-cap completions untouched (stop, no footer)", async () => {
