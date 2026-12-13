@@ -1,3 +1,765 @@
+## [1.1.0](https://github.com/banter240/lumo-box/compare/v1.0.0...v1.1.0) (2026-12-13)
+
+### Features
+
+* feat(api): keyed request queue with pacing-aware concurrency
+
+  RequestQueue moves from one global serial pqueue to two-level
+  scheduling: tasks sharing a key (the conversation id) run strictly one
+  after another in per-key lanes, preserving turn order inside one
+  conversation; keyless stateless requests share one unkeyed lane in
+  arrival order. A counting semaphore caps how many tasks execute at
+  once across all lanes (pacing.concurrency; 1 reproduces the former
+  serial queue), and saturation fails fast with QueueFullError instead
+  of unbounded growth. pacer.ts gains the parallel batch model:
+  near-simultaneous arrivals (fan-outs) share one batch anchor within a
+  250 ms window and pay member spacing (minInterval/4); solo arrivals
+  anchor a fresh batch behind the pairwise floor. The knob is exposed in
+  config + editor copy, documented in docs/opencode.md and
+  docs/upstream.md; queue and pacer tests pin lane serialization, the
+  global cap and the batch math.
+* feat(api): surface upstream terminal states as finish_reason
+
+  OpenAI clients get a finish_reason that says WHY a reply ended, but the
+  proxy only ever emitted stop/tool_calls: a capped or filtered stream
+  looked like a natural end, and agents treated truncated answers as
+  complete. Upstream already distinguishes the terminal states
+  (streaming.ts): content_filter -> harmful event, context_length_
+  exceeded error code -> distinct client event, and ends gracefully on
+  both. The proxy now mirrors that: the parser carries the error code,
+  the client tracks a FinishState (stop/length/content_filter), and
+  harmful + context-length end the stream gracefully instead of throwing
+  mid-answer - so clients receive the partial content they already saw
+  plus the honest finish_reason (length / content_filter).
+
+  Single mapping (toOpenAiFinishReason) shared by the SSE emitter and
+  the JSON response; terminal states outrank tool_calls so the client
+  learns why the stream ended even when calls were in flight.
+* feat(client): output-cap guard — detect the 16384 completion-token per-turn server cap
+
+  Proton ends a generation at 16384 completion tokens — a hard per-turn
+  limit counting ALL output of the completion (reasoning tokens,
+  visible text and tool-call arguments together). No request field can
+  raise it (no max_tokens is sent on the wire, none of Proton's own
+  clients sends one); with thinking on, the reasoning block usually
+  dominates the budget, so a long-thinking reply is cut before the
+  visible answer starts (observed in production: 16384 completion
+  tokens, 16331 of them reasoning, 0–162 chars of reply).
+
+  The guard: when the usage chunk reports completion_tokens >= 16384
+  on a reply with no pending tool calls, lumo-box surfaces
+  finish_reason: "length" instead of a lying "stop", and appends a
+  [System] footer to the content and the live chunk stream naming the
+  dominant consumer the usage chunk actually reports — "your thinking
+  ate the budget" when reasoning_tokens was at least half the cap, a
+  generic turn-too-long hint otherwise — with the instruction to answer
+  again, drastically shorter. The footer rides the persisted history,
+  so the next request in the same session carries the correction
+  in-band; reasoning stays on and is never bounced or disabled.
+
+  Input overflow stays separate: a real context_length_exceeded error
+  still flows through the overflow calibration path and does not count
+  as a cap hit. Tool-loop turns are exempt by design — the client
+  closes those loops itself and a footer would only poison the
+  history. Adapted from usage.completion_tokens_details.reasoning_tokens,
+  now typed in LumoUsage. docs/models.md documents the cap, the footer
+  and the prevention levers.
+* feat(client): webapp-parity request budget, compaction, quotas and wire identity
+
+  Upstream parity for how the web client plans and pays requests:
+
+  - title generation and request bodies upstream parity (title rides a
+    separate lumo-lite completion, source text extracted like the webapp)
+  - monotone cache-stable compaction: pure function of the input history;
+    a turn flips full->stub exactly once when it ages out of the recent
+    tail — restubbing would invalidate the Proton prompt cache and
+    rebill the whole history every request
+  - webapp-parity request budget drives compaction (request-budget.ts):
+    reserve 10% (floor 8k, reasoning 25k, cap 25%), kalibrated per
+    conversation from real prompt_tokens (div 1.15, EMA 0.5, clamp 1..2);
+    keepRecent 20%, target 50% of inputBudget
+  - lumo.client_type pins to the desktop identity (configurable via
+    server.clientType)
+  - overflow recalibration + per-request quota logging
+  - /v1/models advertises the budgeted window (inputBudget - 1k) so the
+    agent compacts roughly where the webapp would
+  - upstream limit_reached surfaces as 429/rate_limit_error instead of
+    burning retries while the quota is exhausted
+* feat(config+store): sync default off for agent installs, no store machinery without it
+
+  A busy OpenCode session appends every tool round into its space; a
+  Lite-tier space hits Proton's message cap within hours (observed:
+  LimitReachedError, 5000+ push sagas retrying forever, chat disabled
+  with CONTEXT_WINDOW_EXCEEDED in the webapp). Agents don't need the
+  space at all — the bridge serves them over the request body.
+
+  Default conversations.enableSync flips to false, with the rationale in
+  the defaults comment and the web editor copy. Human-facing installs
+  flip it back on. Verified live: with enableSync false a completion
+  fires zero push sagas.
+
+  With sync off the primary store was still fully initialized — IDB,
+  Redux, root sagas, boot replication of old messages — a write-only
+  archive nothing reads back (the webapp renders from Proton).
+  initializeConversationStore now short-circuits straight to the fallback
+  store: no IDB, no sagas, no push retries. The machinery starts only
+  when sync is turned on, the only mode that consumes it. Skill-sync
+  intentionally untouched — server skills are fetched regardless of chat
+  sync.
+* feat(config): defaults mirror the web app — primary store and sync on
+
+  The shipped defaults still reflected the inherited Home Assistant
+  proxy heritage: memory-only conversations, sync off. The bridge is
+  the opposite — the whole point is that Proton sees a web/desktop
+  client whose sessions persist and sync.
+
+  - conversations.useFallbackStore: false (was true) and
+    conversations.enableSync: true (was false). Fresh instances now
+    behave like the web app out of the box: the full Redux + IndexedDB
+    store, conversations synced to Proton.
+  - Safe for not-yet-logged-in setups: initializeConversationStore
+    already falls back to the in-memory store when no keyPassword
+    exists or the primary store fails — the new default cannot crash
+    a fresh box.
+  - auth comment: drop the removed 'browser' method from the method
+    hint (enum is login|rclone since the auth refactor).
+  - Web UI coverage verified: walkConfigFields() renders every
+    defaults field automatically; updated the useFallbackStore/
+    enableSync copy to describe the new defaults. Host-only fields
+    (vault paths, server.host, webapp.upstream, connectors arming)
+    stay read-only in the web UI by design.
+
+  webapp.enabled stays true (passthrough is part of the bridge
+  concept); HA/voice-era sections stay — zero runtime cost, and
+  removing them would only widen the upstream merge surface.
+* feat(connectors+mcp): desktop tool policy, persisted always-allow, exposure gate, dynamic MCP registration
+
+  Connectors aligned with the desktop app:
+  - CLI local-action blocks run through the connector registry, ending
+    the parallel legacy path
+  - tool-policy vocabulary aligned with the desktop app, per-tool
+    always-allow, policy state persists with fingerprint lapsing
+  - exposure gate implemented in the native engine: tools only surface
+    when the conversation exposes them; invokes are gated accordingly
+  - retired connectors classify fail-closed
+
+  Full dynamic MCP registration stack, mirroring the desktop app:
+  - lumo-tools-core gains the desktop MCP connector (catalog, config,
+    credentials, migrations, tool cache, oauth callback)
+  - napi surface for registering/unregistering MCP servers at runtime
+  - the engine wires registration through to the live registry
+* feat(conversations): agent sessions become real, per-project spaces
+
+  - requests without an explicit conversation id resolve to one persistent
+    conversation per agent session, anchored on the session's opening
+    user prompt (or x-lumo-conversation header) — OpenCode sessions
+    become real chats: persisted, titled, synced
+  - persistence re-anchors on agent compaction resets (/compact replaced
+    the history with [summary, retained tail, new messages]; the sequence
+    matcher previously appended the whole retained tail again)
+  - per-project spaces via the x-lumo-project header (desktop parity):
+    ConversationStore.forProject() + findOrCreateSpace; the fallback
+    store gets per-project partitions too
+  - tool turns persist as user/assistant, not tool_call roles — the
+    webapp saga's convertRoleToApi rejects tool_call, which stalled the
+    upload silently
+* feat(images): native image capability for agent clients — desktop-parity offering, configurable loop cap
+
+  Desktop parity: image tools are always advertised alongside client
+  tools (upstream sends [...serverTools, ...clientTools] in one request),
+  always offered on every genuine user message - the MODEL decides, no
+  keyword regexes; Germanic verb-final order and neutral follow-ups
+  produced false negatives that made the model deny its own image
+  capability. The dead linguistic web-intent module (asksForWeb heuristic,
+  four-language verb/noun regexes) is removed. Host tools colliding with a
+  native tool offered on the same request are filtered at the single
+  merge point in runCompletion (SSOT: native-tools.ts owns the name-space
+  logic); residual calls on a filtered name still execute server-side as
+  the known native tool - sessions trained on a broken host route keep
+  working whichever route they think they chose.
+
+  Structural boundaries the desktop never needs (human clients send one
+  request per message; agents send tool loops): helper requests
+  (title/compaction) and agent-made turns never see tools, and a tool
+  loop that produced imageToolsLoopCap images (config, default 3) stops
+  getting them - runaway generation was the original motivation for
+  gating. Cap 0 disables the cap entirely; only a positive cap withdraws
+  tools - a 0 previously compared >= 0 and switched image tools off on
+  EVERY request.
+
+  Image tools default to on (server + cli). Direct replies to an
+  assistant image always offer describe_image so the capability cannot
+  be denied. Generated images persist to os.tmpdir()/lumo-box-images
+  (transient, no retention); the file path streams as a footer AFTER the
+  reply and never enters conversation history.
+* feat(images): reference delivery for generated images + fabricated-marker guard
+
+  Agent clients (OpenCode) keep assistant replies as history text, so an
+  inline base64 data URL sat in their token accounting forever: a handful
+  of images blew the context to 116k and triggered repeat client-side
+  compaction for content the upstream never charged for.
+
+  - server.imagesDelivery (default reference): the client gets a short
+    file-path markdown line (bytes persist in tmp/lumo-box-images, where
+    they were already written). data-url keeps the old inline behaviour
+    for clients that render images straight from the message.
+  - Replay: extractGeneratedImages recognizes file:// references, loads
+    the bytes back from disk, and hands upstream the same marker+WireImage
+    contract as before. Only paths inside the images dir are honored; the
+    id, not the path, selects the file (client text is untrusted).
+  - Fabricated markers: stripUnresolvedMarkers removes <lumo-image> ids
+    with no resolved image on replay — the model imitates the marker
+    pattern from its own history, and dangling ids promised the backend
+    images that do not exist (observed fake references in image batches).
+  - Fix in extractGeneratedImages: a marker-only echo (image no longer on
+    disk) now still converts to the marker instead of returning the raw
+    markdown.
+* feat(models): advertise live per-model context windows from Proton
+
+  GET /v1/models served one hardcoded CONTEXT_WINDOW (262144) for every
+  tier. Clients size their compaction budgets from the advertised window
+  (OpenCode trusts context_window from its model config), so every client
+  compacted against a phantom — the 'compacted at 150k / 58%' confusion
+  and too-late compaction both trace back to this.
+
+  model-windows.ts fetches GET ai/v1/models through the authenticated
+  fetch adapter (upstream fetchModels parity, provenance header) and caches
+  max_context_length per model id; routes/models.ts serves the live value
+  with the old constant as fallback (mock mode, pre-login, endpoint down).
+  One refresh per process with a 10-minute retry floor; never throws.
+
+  Also matters for tool-repeat loops: OpenCode compacting against the right
+  window loses less history, so post-compaction amnesia loops shrink.
+* feat(native): Lumo Code transport parity — system channel, terse, code-mode hint, web-tool collision gate
+
+  Wire-observed Lumo Code 0.5.19 contract, applied to native-mode
+  requests:
+
+  - injectInto supports 'system': instructions ride a leading role:'system'
+    message instead of being glued into user turns. Native mode always
+    resolves to 'system' (with or without tools); legacy keeps first/last
+    and the editor toggle is gated to legacy only.
+  - terse: shared config (enabled by default, prompt override). Injected
+    when the client qualifies per appliesTo, suppressed in JSON mode —
+    mirrors Lumo Code's reply-style block.
+  - compaction default flipped to enabled; forTools stubs now carry a
+    refetch notice so the model re-reads instead of guessing.
+  - code-mode hint: when the client advertises an 'execute' tool, a short
+    hint (default on, customTools.codeModeHint kill switch) teaches the
+    model to discover hidden Code Mode tools instead of guessing.
+  - skills.enabled defaults to true (desktop parity).
+
+  Web-tool collision gate (Lumo Code parity): Lumo Code never offers
+  Proton's web tools alongside its own web__fetch; OpenCode brings
+  webfetch/websearch, so the native web pair became a functional
+  duplicate inviting misrouted calls. hasHostWebTools detects
+  well-known host web tool names (webfetch, websearch, browser__fetch,
+  web__fetch, ...) and client.ts withholds web_search/web_extract when a
+  native-mode client ships its own. weather/stock/cryptocurrency have no
+  host equivalents and ride along; legacy routing untouched.
+* feat(native): rust tool core as THE engine — vendored Proton tool stack, napi facade, degraded boot
+
+  crates/lumo-tools-core vendors Proton's Rust tool engine (desktop
+  0.5.10 connector contract) with local deviations maintained as a
+  reviewable .patch suite (bash, command_path, connector,
+  connector_state, connectors, error, exposure, filesystem,
+  hidden_text, path_guard). crates/lumo-tools-core-napi exposes the
+  engine to Node via napi (tool listing and execution, connector
+  registry, exposure and connector-state surface). The API layer grows
+  a native tool-call facade so client tools ride the wire as structured
+  tool_calls through the same engine the desktop uses. Without the
+  compiled addon the box boots degraded: the legacy JSON-in-text
+  transport keeps serving clients. CI gains a rust stage, the crate
+  layout is barrel-refactored, and UPSTREAM.md documents the sync
+  surface.
+* feat(server+config): plain-HTTP API port alongside TLS, config editor rebuilt for predictability
+
+  Two listeners instead of one compromise: the web app needs https
+  (WebCrypto secure context) while API clients like Home Assistant
+  validate certificates and reject the self-signed one — one TLS listener
+  could never serve both. server.apiPort (default 0, needs a restart)
+  opens a second, plain-HTTP listener bound to the same host while the
+  main listener serves https: browsers keep the secure context,
+  HA-class clients talk to the plain port. Only protect that port at the
+  network layer: the API key travels unencrypted to whoever can reach
+  it. Restart and shutdown paths close both listeners.
+
+  server.apiHttp.enabled (default false, web config editor Server
+  category) gates the listener in the editor; server.apiPort appears
+  only while the toggle is on, itself gated on TLS being active; Docker
+  compose publishes 3004 permanently so the toggle is the only switch
+  users need.
+
+  Config editor, rebuilt for predictability — every field sits where a
+  first-time user would look:
+
+  - New Skills top-level group, new Terse sub under Models, new
+    Connectors > Approvals sub (the timeout gates web app, CLI tool
+    loop AND skill scripts), new Tools > Transport sub for
+    customTools.mode (was stranded among host/port plumbing).
+  - cli.instructions.template rejoined its cliPrompts siblings with
+    corrected CLI variable docs (localActions, forLocalActions,
+    executors) instead of inheriting the server template's copy.
+  - server.instructions.replacePatterns moved next to the template it
+    post-processes.
+
+  Dependency graph completed against consuming code, not intuition:
+  certFile/keyFile under TLS, webapp and image-tool children, terse,
+  executors, log.filePath under target=file, pacing sub-toggles;
+  pacing.retry.* un-gated (backoff has no enabled check — the gates
+  hid live knobs); approvals.timeoutSec un-gated (no single honest
+  parent); browser userDataDir/cdpEndpoint re-parented onto the launch
+  branch they actually serve.
+
+  Taxonomy test locks the contract: every leaf path maps to an
+  existing category, expertMisc stays empty, all FIELD_DEPENDENCIES
+  entries reference real fields (caught one bogus cli.imageToolsLoopCap
+  on the way).
+* feat(skills): server-side Lumo skills with native tool exposure
+
+  Sync skills from the Lumo account (skill-sync), expose them natively
+  as skill_list/skill_run, run the server tool loop with activity
+  packets, and alias agent_skill on the wire with human pacing defaults.
+
+  Includes the tool-transport-mode test matrix (legacy vs native
+  invariants), upstream-parity details (web search ungated, web_extract
+  advertised, cloud skill picker declined server-side), and loop
+  hardening: SSOT skill cache, post-login re-bind after a late /auth
+  login, exact-name guidance scoped to the Proton family, empty-id
+  bounce, and skill-loop truncation.
+
+  Ride-alongs from the same epoch: README ToS/enforcement disclaimer
+  plus collapsible config-editor categories, and .gitignore for the
+  ai-core workspace symlink.
+* feat(storage+sync): upstream type system, indexedDb layer, redux core, DEP-3 patch suite for gate-safe sync
+
+  2026-12 upstream sync window (95849e7..dca07ffb):
+
+  - types: upstream type system ported to lumo-box
+  - indexedDb synced to upstream HEAD: new skill stores (putSkill,
+    getAllSkills, softDeleteSkill with tombstone/legacyAgentId,
+    setSkillLegacyAgentId), generationRecoveryDb (48h TTL generation
+    recovery) + localFlagsDb wired into DbApi; indexeddbshim auto-commit
+    workarounds preserved and carried into the regenerated
+    indexedDb-db.patch
+  - redux core ported: slices, sagas, messageHelpers
+  - DbApi receives the upstream getMasterKeys callback: a lazy holder
+    reading selectMasterKeysBundle from the store once the master key
+    has been dispatched, so crash-recovery decryption works (the
+    callback was previously absent and generationRecoveryDb threw on
+    use)
+
+  All local deviations from upstream captured as the DEP-3 patch suite
+  (packages/lumo/patches): applied automatically after every sync run,
+  so upstream sync is gate-safe and every divergence is reviewable.
+  sync.sh hardened: refuses dirty trees, tsc build gate after syncing
+  with rollback on failure.
+
+  Upstream pin moved from 745643b8 (Nov 29) to 359186e6 (Dec 12).
+  Delta examined commit by commit: 51 new WebClients commits, all
+  UI-side (upsell button config, error boundaries, skeleton loaders);
+  wire, headers and lumo-api-client unchanged — nothing to port.
+  All 16 patches applied clean, tsc gate green. Sync docs refreshed;
+  .lumo workspace dir ignored.
+* feat(terse): agentic mode and escape clause — brevity only where it pays
+
+  Terse replies learn a third appliesTo mode, "agentic": the standing
+  brevity instruction rides only requests where the client brings its
+  own tools[] (agents like OpenCode and Lumo Code, whose many turns
+  burn the per-turn output cap). Human-facing clients — voice
+  assistants, chat integrations, scripts — never see it, because their
+  reply IS the product. "agentic" is the new default; "no-system"
+  (only without a client system prompt) and "always" remain.
+
+  The shipped prompt gains an escape clause: "If the request
+  explicitly asks for detail, length, or a specific format, honor that
+  instead." An explicit user request for a detailed list or a specific
+  format therefore beats the standing brevity rule in the same system
+  turn — the distinction happens in the instruction itself instead of
+  per-client heuristics on the wire (agents and e.g. Home Assistant
+  look alike there: both bring tools and system prompts).
+
+  JSON-mode suppression is unchanged. Config schema, defaults, editor
+  copy and the gating-matrix tests cover all three modes and the
+  escape-clause default.
+* feat(tls): https listener for the web app — auto default, self-signed or operator certs
+
+  The proxied web app encrypts end-to-end in the browser with WebCrypto,
+  which only exists in secure contexts (https or localhost): plain http on
+  a LAN IP shows its Unsupported-browser page on every remote device.
+
+  server.tls.enabled becomes auto/on/off, default auto: https whenever
+  the listen host is not loopback (LAN/Docker), plain http on localhost so
+  local API clients keep working — Docker boxes serve the web app over
+  https out of the box. Empty certFile/keyFile generate a self-signed cert
+  on first start (SANs = loopbacks + server.host, 825 days, SHA-256,
+  node-forge IP SANs via the ip field so they decode as real addresses);
+  setting both serves operator-provided CA files unchanged. Warns in the
+  log when reachable without TLS.
+
+  Operational pieces from the same rollout:
+  - node-forge is CommonJS: named ESM imports work under vitest/tsc
+    transforms but crash at startup in the Docker runtime (SyntaxError:
+    Named export md). Import the default and destructure.
+  - ensureVaultKey stopped swallowing every getVaultKey failure with a
+    misleading 'Key file exists but is invalid' — permission/mount
+    failures now surface as what they are; generation only runs when no
+    key material exists anywhere.
+  - Shift-click on an up-to-date update chip force-re-pulls and recreates
+    the container (POST /v1/update?force=1); successful /auth login stays
+    on /auth and reloads instead of redirecting into the proxied app over
+    plain http (the webappAuto field and its consumers are gone).
+* feat(tools): warn the model out of identical tool-call loops
+
+  Agent tool loops close outside the proxy, so a stuck model re-issues
+  the exact same call across requests for dozens of rounds while the user
+  watches identical commands scroll by. detectRepeatedToolCall walks the
+  trailing (tool_call, tool_result) rounds of the history - the one
+  funnel every route shares - and injects a stuck warning over the
+  non-persisted instruction channel when repeatWarnThreshold (config,
+  default 3) identical rounds pile up. The warning never enters
+  conversation history.
+
+  Waiting calls are exempt by design: sleep/poll/watch/timeout/until
+  idioms legitimately repeat identical calls with identical output until
+  the awaited thing flips (CI runs, semantic-release finishing), so those
+  never count - in the name or the serialized arguments.
+
+  Also hardens nativeToolResultContent: an empty tool result must not
+  travel as empty content. A call whose result the model cannot see gets
+  repeated (same failure class already documented and fixed for the
+  legacy path); upstream always carries a real content string, so empty
+  becomes a single space.
+* feat(webapp): Discord and Fluxer links in the sidebar
+
+  The GitHub item in the docked nav gets company: Discord (community
+  support, the invite link the README already badges) and Fluxer (project
+  support). Both open in a new tab with noopener, same styling contract
+  as the GitHub item — icon plus label, aria-label and title for
+  accessibility. nav-shell.ts stays the SSOT: the webapp host and the
+  box's own pages render the same set.
+* feat(webapp): serve the Lumo app same-origin on localhost and LAN IPs
+
+  The proxied web app assumed Proton's subdomain deployment: it derived
+  sibling-app URLs by swapping the first hostname label, so on
+  127.0.0.1 it fabricated hosts like lumo.0.0.1 (invalid IPv4,
+  navigation fails) and logged users out on fresh sessions everywhere
+  except the pre-regression lumo.localhost origin.
+
+  Four coordinated pieces:
+
+  - Host gate (webapp.ts): serve only on hosts upstream can handle
+    same-origin (localhost, *.localhost, IPs); others get a clear 400
+    page. Replaces the old lumo.localhost canonical redirect, which
+    broke remote access.
+  - Server-side bundle patch (webapp.hostRewrite, default on): wrap the
+    compiled getAppHref's domain part in a ternary so sibling-app URLs
+    stay on our host; neutralize webpack SRI (empty sriHashes table,
+    strip script integrity attrs) so patched chunks load. Fail-open:
+    anchor drift means unpatched upstream behavior.
+  - URL-prototype clamp (url-clamp.ts, injected before app boot): keep
+    URL-object helpers from fabricating hosts via hostname/host setter
+    assignment. Navigation sinks cannot be wrapped client-side
+    (Location members are [LegacyUnforgeable]).
+  - Cookie sanitizer: strip Domain/Secure and downgrade SameSite=None to
+    Lax — None without Secure is invalid per spec and browsers silently
+    discard it, which was the fresh-login logout loop.
+
+  Also includes the prompt-token estimate recalibration to Proton's real
+  count (0.79; single-datapoint calibration, documented in const.ts) and
+  execution-based tests pinning every patch contract (patched module
+  bodies must parse and evaluate).
+* feat(wire): desktop build metadata in x-pm-appversion + wire parity reference
+
+  - x-pm-appversion now carries desktop build metadata exactly like the
+    real desktop app: 'web-lumo@5.0.0+<semver>' when a desktop version
+    is present, plain web identity otherwise. Upstream merge logic
+    (desktopVersionPattern) ported into the config shim; version comes
+    from LUMO_DESKTOP_VERSION, launcher defaults it to the current
+    lumo-desktop release.
+  - docs/wire-parity.md: full wire-protocol reference — desktop app
+    (Tauri) vs web app vs lumo-box bridge: detection signals, header
+    set, chat-completion body, login/fork flows, identity mapping
+    table with file/line references, deliberate gaps (feature_flags,
+    answer_now) and debugging recipes. English, AI-friendly.
+
+### Bug Fixes
+
+* fix(auth): decrypt payloadVersion 3 persisted sessions
+
+  Port of upstream ZeroTricks/lumo-tamer 5ccf322 (their fix, verified
+  against Proton SSOT before adoption):
+
+  - Vendored @proton/crypto aesGcm.ts marks encryptDataWith16ByteIV as
+    DEPRECATED legacy; encryptData (12-byte IV) is the current format.
+  - Proton webclients signInWithAnotherDevice forks carry payloadVersion 3
+    (fork parameters typed ProduceForkParameters payloadVersion, tests
+    pin 3).
+  - Their reproduction: v3 blobs failed AES-GCM tag verification because
+    session-keys.ts always assumed the legacy 16-byte IV and only bound
+    AAD for version 2, so keyPassword was never recovered.
+
+  Fix: version-select IV length (16 for v1/v2, 12 for v3) and AAD
+  ('session' for v2 and v3, none for v1). Type widened to 1 | 2 | 3.
+
+  Tests ported with the fix: v3 happy path, v2/v1 legacy regression,
+  negative case (v3-tagged legacy-format blob must fail). 4 green,
+  suite + tsc clean.
+* fix(call-id): preserve empty tool_call/tool_result turns in legacy flatten
+
+  flattenClientToolItems dropped flattened turns with empty content. For
+  tool_call/tool_result pairs that means call-without-result (or worse:
+  result-without-call) reaching Lumo — the model then repeats the call,
+  observed as tool-call loops after '(no output)' results (subagent shell
+  Exit-127 loops, repeated web_search bursts in long sessions). Empty
+  tool turns now become a single space so the pairing always survives the
+  legacy path. Native mode was already safe (passthrough).
+* fix(ci): Docker and clippy fallout from the auth refactor and rust stage
+
+  Three CI-stage fixes from the first push attempts:
+
+  - The auth refactor removed browser extraction and the Go SRP login
+    paths — src/auth/login/go/ no longer exists — but the Dockerfile
+    still built the proton-auth binary from that directory and copied
+    it into the runtime image. The go-builder stage and its runtime
+    COPY are gone (the golang base image goes with it), along with the
+    dead auth.login.* config-editor entries, host-only key and the
+    integration test asserting 403 for auth.login.binaryPath (the
+    setting no longer parses, so the PUT now correctly fails with 400
+    like every other unknown field).
+  - cargo clippy -D warnings tripped two lints the squashed connector
+    work could not see locally: an unused import and four manual
+    iter().any membership checks (manual_contains wants
+    sources().contains(&...)). Behavior identical: fixed order
+    mail,web,shell,service, each name at most once.
+  - The Docker rust-builder copies only crates/, but lumo-tools-core
+    reaches into packages/lumo-webview at compile time: catalog.rs
+    embeds src/shared/connector-catalog.ts (the connector catalog stays
+    one source of truth with the web UI) and oauth.rs embeds
+    src/static/images/lumo-mark.svg for the OAuth callback page. Both
+    files are now copied into the rust-builder stage.
+
+  Verified with a full image build (musl, RUSTFLAGS -crt-static) and a
+  container smoke test: build succeeded, server boots, TLS listener up,
+  auth gate answers 401 for unauthenticated /health — same posture as
+  the production slots.
+* fix(config): coerce legacy tls.enabled booleans instead of rejecting them
+
+  tls.enabled became an auto/on/off enum without a migration path: a
+  config.yaml carrying the previous schema's enabled: true failed
+  validation and crash-looped the container on upgrade - observed on a
+  production box after pulling the new dev image. Booleans now coerce to
+  their old meaning (true -> on, false -> off) during validation.
+* fix(config): enable server web search by default (desktop parity)
+
+  The desktop-parity decision made server.enableWebSearch true, the README
+  and custom-tools docs already document it as on-by-default, but the
+  defaults yaml was never flipped - the docs have lied since February.
+  Server default is now true like the Lumo website; the CLI keeps false.
+  Editor copy rewritten: tools ride every request, the toggle is the
+  single budget control, no intent gating.
+* fix(deps+docker): clear the tar criticals and zod high; make the musl rust-builder actually build cdylibs
+
+  Dependabot/Audit:
+  - The tar advisory pile (14 open alerts incl. the critical DoS
+    CVE-2026-59873, needs >=7.5.19; hardlink traversal series, needs
+    >=7.5.7) all sat on tar@6.2.1, reached only through
+    indexeddbshim@16 -> websql-configurable@3 -> sqlite3@5 -> node-gyp@8 ->
+    cacache -> tar@^6. tar 6.x is EOL (no fix ever). indexeddbshim@19 wires
+    websql-configurable@4 (better-sqlite3) so the whole tar@6 subtree is
+    gone; everything else already resolved to tar@7.5.22 (patched).
+  - zod <4.6.6: memory exhaustion validating oversized constrained
+    collections (high) - direct dep, floor raised to ^4.6.7.
+  - Result: 0 critical/high on prod deps. Full suite 1045 green, tsc clean.
+
+  Docker rust-builder (first CI run of the rust stage caught it - the
+  stage had never built in CI before this branch):
+  - cargo refused the napi cdylib on x86_64-unknown-linux-musl with
+    "target does not support these crate types". Root cause (per
+* fix(security): audit hardening — host-only settings gate, revocable UI sessions, container hardening, pre-auth body gate
+
+  Audit findings F3-F10, M2, S1-S5, K2-K4:
+
+  - Host-only settings gate (F3): server.behindProxy, connector arming
+    (filesystem roots/read/write, bash enabled/policy) can no longer be
+    written from a web session. /v1/config and the bridge's
+    save_app_settings now share one HOST_ONLY list via
+    SETTING_KEY_TO_HOST_ONLY_PATH, closing the side door where the
+    bridge refused values /v1/config still accepted.
+  - UI sessions (F5): the old cookie was HMAC(apiKey, constant) —
+    offline brute-forcable against the key, valid forever, revocable
+    only by rotating the key. Sessions are now opaque 128-bit random
+    tokens in a process-global store: expiring (server-enforced),
+    revocable on logout, nothing derivable from the API key.
+  - Pre-auth body gate: request bodies are not read before the API key
+    verifies; attempt limiting keys on stable identity.
+  - Container + exposure: Dockerfile/compose hardening, the proxied
+    app's frame/CSP exposure tightened (upstream CSP kept and
+    retargeted, not loosened), fs_search path pruning via the new
+    path_guard in lumo-tools-core.
+  - tests: raw-HTTP helper plus integration suites pin the settings gate
+    and the webapp access posture.
+* fix(sync): survive remotely deleted spaces and dead IDB transactions
+
+  Hardening of the sync path, one incident class per part:
+
+  - spaces deleted remotely (e.g. in the webapp mid-session) previously
+    left a dead local->remote mapping that 2501-looped every push
+    forever. Reconcile now heals it: the fetch adapter maps 2501 on
+    /spaces/ to a 404 (no retry storm), the remote id is recovered from
+    the failing URL, and init.ts cascades the local space deletion like
+    the tombstone path; findOrCreateSpace recreates the project space
+    fresh on the next request. An hourly pullSpaces acts as backup.
+  - a push saga hitting an indexeddbshim auto-committed shared
+    transaction threw TransactionInactiveError which escaped the saga,
+    surfaced as unhandledRejection and killed the whole process
+    (box.ts fatal handler). StoreOperations now heal dead transactions
+    (shim flag check + error-driven retry on a fresh tx), the saga
+    middleware logs errors instead of exiting, and the root saga is
+    supervised (restart after 5s).
+  - OpenCode's internal title-summarize request (its own title prompt as
+    the only user message) previously hashed into a second junk
+    'New Conversation' chat per session; both routes now route it
+    stateless.
+* fix(tokens): use Proton's real prompt_tokens, estimate only as fallback
+
+  The usage SSE chunk carries Proton's real prompt_tokens (and
+  total_tokens with prompt_tokens_details.cached_tokens) — visible in
+  production logs. Until now client.ts overwrote the real value with the
+  byte-based estimate, discarding the only ground-truth signal Proton
+  sends. Now the real value passes through; the estimate fills the gap
+  only when the chunk carries none. While both exist, a debug log line
+  records real vs estimated with the ratio, giving the calibration a
+  measurement series from real traffic instead of overflow datapoints.
+
+  toOpenAIChatUsage prefers the backend's total_tokens when present and
+  only sums itself for estimated values. Fallback calibration constant
+  (0.79) kept, now marked as fallback-only.
+* fix(tools): never-blank tool results + evidence-based repeat guard; harden sync.sh
+
+  Tool-call repeat loops (grep no-match, permission denied, file not found)
+  had a structural cause on the wire: lumo-box passed empty tool results
+  through as a single blank space, which the model repeatedly re-issued the
+  call for. The desktop app never sees this because its tool loop guarantees
+  a named result via missingResultFor (lumo-api-client core/client.ts).
+
+  - call-id.ts: emptyToolResultContent ports the missingResultFor mechanic
+    verbatim ('The X tool returned no result. Try again.'); both native and
+    legacy mode swap it in for empty/whitespace-only results.
+  - repeat-guard.ts: rebuilt as result-aware detection. Classification reads
+    result semantics hosts already emit ('(no output, exit code 0)',
+    'exit code 1', 'No such file or directory', 'still in progress'):
+    actionable results (empty-success, failure, uniform success) make the
+    repeat warn-worthy; inconclusive ones (waits on CI/releases) are exempt
+    by classification, no longer by brittle name+args regex. Argument
+    comparison is normalized JSON (key-order-safe), the tail walk tolerates
+    parallel batches and interleaved text turns, and waiting tools are
+    matched on the NAME only.
+  - buildStuckWarning: evidence over verdict — states the observation,
+    attaches the last result VERBATIM so the model can judge false flags
+    itself; the classified kind stays internal (logging only) so a
+    misclassification cannot poison the instruction.
+  - config: repeatWarnThreshold restored (schema + defaults + editor copy).
+  - token-estimate: upstream parity — images count flat 2,000 tokens each
+    (IMAGE_TOKEN_ESTIMATE, llm/requestContextUsage.ts) instead of zero
+    after subtracting base64 payload chars.
+
+  sync.sh hardening after the 2026-12-10 full sync produced 238 tsc errors
+  across 20 intertwined files (artifacts/tool_call_id/masterKeyState
+  refactors we have no shims for yet):
+  - refuse to run on a dirty tree (conflict resolution needs a clean base
+    and an attributable diff)
+  - build gate: tsc --noEmit after syncing; on failure the pin is restored
+    and the rollback path is printed, so the repo is never pinned to a
+    commit it cannot build against
+* fix(webapp): serve nav mount as external script — CSP blocks inline
+
+  The docked sidebar in the proxied Lumo app rendered as an empty grey
+  bar. Root cause: nav-rail.ts injected the mount as an INLINE
+  <script> (textContent = NAV_MOUNT_JS), but the proxied app's CSP
+  (script-src 'self' + one upstream hash, kept and retargeted per audit
+  F6) forbids inline scripts — the mount never executed, so
+
+### Documentation
+
+* docs: audit sweep — fix wrong facts, remove dead intentGated key, desktop-parity web search default
+
+  Findings from a full docs-vs-code audit (README, docs/, config comments,
+  editor copy) executed before the dev release; fixes verified against source:
+
+  Wrong facts fixed:
+  - Skill tools were documented as skill_list/skill_run; the real family
+    (upstream skillTool.ts contract) is use_skill / read_skill_file /
+    execute_skill_script. README, custom-tools.md, opencode.md, config
+    comment and the skillsConfigSchema doc-comment updated; the catalogue
+    (system-turn injection, names private) is now described accurately.
+  - "Image tools were removed from this fork" — false; they exist behind
+    server.enableImageTools. Sentence replaced with a pointer to images.md.
+  - Token estimation docs claimed "Proton doesn't report input tokens" and
+    a 0.435 calibration. Since the real-prompt_tokens fix the estimate is
+    fallback-only and calibrated 0.79 (~5.06 bytes/token). Fixed in
+    config.defaults.yaml, const.ts, config.ts, token-estimate.ts and the
+    /config editor copy.
+  - KNOWN_NATIVE_TOOLS list in custom-tools.md missed web_extract and the
+    image tools; web_extract also added to the native-tools table.
+  - UPSTREAM.md pin annotation said "release 0.5.10, 2026-11-26" while
+    the pin is 8009991 = 0.5.11 (2026-12-01, verified via GitHub). Fixed,
+    and sync-tools-core.sh now rewrites hash AND version/date annotation
+    from the cloned repo so they can't strand again.
+
+  Dead config key removed: skills.intentGated promised intent-gated skill
+  offering in schema/editor copy/docs, but augmentWithSkillTools never read
+  it. Removed everywhere (schema, defaults, editor copy, tests, docs) —
+  same deliberate call as the earlier web-search intent-gate removal, which
+  starved skill-driven research. Docs now state: skills ride every
+  native-mode request carrying tools[].
+
+  Desktop-parity default: server.enableWebSearch flips to true (API
+  matches the desktop app's default-on search; the toggle stays the single
+  budget control, no intent gating). CLI stays false. README/custom-tools
+  sections rewritten to describe the actual always-offer behavior.
+
+  Executable design note: a lumo-client test pins that a stream without
+  a usage chunk leaves result.usage undefined — the mock pipeline never
+  emits usage by design, so a mock box showing no usage is not a
+  prompt_tokens regression; the real passthrough is covered against the
+  real wire shape elsewhere.
+
+  Stale docs refreshed:
+  - Context window: /v1/models advertises LIVE per-model windows from
+    Proton (262144/26214 fallback); README/models/opencode/openclaw/api
+    updated, hardcoding advice softened.
+  - tool_choice instruction enforcement marked legacy-only (native mode
+    passes the wire field, none drops tools[]).
+  - "How Custom Tools Work" + "Instructions Template" sections marked as
+    the legacy transport's protocol.
+  - development.md project tree: crates/ (rust engine + napi), src/
+    connectors|skills|proton|schedules|webapp, model-windows.ts, session
+    -keys.ts, rclone restored (dir still exists); token-estimate.ts
+    described as fallback. Release examples made generic (v1.0.0 era).
+  - api.md endpoint table: images endpoints, auth sign-in flow, ui-login,
+    webapp-signin mount, restart/shutdown added; sign-in params corrected
+    against the router (POST start, GET status ?id=, /webapp-signin/
+    start|auto|handoff).
+  - Mock scenario lists completed (nativeClientToolCall, skillToolCall,
+    mixedClientSkillCall, imageGeneration).
+  - upstream.md map: crates/lumo-tools-core row added (the authoritative
+    "where does Proton code live" table now covers the Rust sync surface).
+  - Webapp host-gate noted in README's web-app bullet; cloud skill-picker
+    declines documented in custom-tools.md execution safety.
+
+  Verification: tsc clean, 1044 tests green (4 new session-keys tests from
+  the prior commit included). config.defaults.yaml stays schema-identical
+  minus the removed key (validated by the config tests).
+* docs(readme): install-first restructure, reference outsourced to docs/
+
+  README.md halves to a quick-start front (install, first login, API
+  key guidance, security warnings, getting-started with the supported
+  agent clients and the client sandbox); the reference material moves
+  into docs/ — new models.md, pacing.md and security.md pages plus
+  expanded api.md and images.md cover tiers/thinking mode, request
+  pacing, and the security posture in depth.
+
 ## [1.0.0](https://github.com/banter240/lumo-box/compare/v0.10.1...v1.0.0) (2026-11-23)
 
 ### ⚠ BREAKING CHANGES
