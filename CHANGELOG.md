@@ -1,3 +1,55 @@
+## [1.2.0-dev.1](https://github.com/banter240/lumo-box/compare/v1.1.0...v1.2.0-dev.1) (2026-12-13)
+
+### Features
+
+* feat(upstream): lumo-code feature feed and drift-guarded webview sync to 0.5.12
+
+  The third upstream joins as a watch-only feed, and the webview sync
+  stops being the blind spot — together with a one-command status over
+  all feeds, so nothing upstream ships goes unnoticed again.
+
+  lumo-code (ProtonLumo/lumo-code) is where terse mode came from; it is
+  the behaviour reference for everything agent-facing in the box, but it
+  is a terminal agent, not wire code, so it is watched, never synced.
+  watch-lumo-code.sh clones it, lists commits touching the
+  behaviour-relevant files (prompt.rs, notes.rs, compaction.rs,
+  repeats.rs, chat/hermes/models, privacy) since the recorded pin, diffs
+  them, and advances scripts/upstream/lumo-code-pin. Nothing is
+  auto-applied: an adoption is a deliberate port with tests and docs,
+  the same way terse went over. docs/upstream.md carries the ledger —
+  what already came over (TERSE -> server.terse, the compaction budget
+  model -> compaction.ts/request-budget.ts, repeats.rs ->
+  repeat-guard.ts, Tool::pin -> connector fingerprints) and the ranked
+  grab candidates (untrusted-content framing, steering notes, ask
+  guideline, compaction trigger knobs, privacy-mode masking).
+
+  The webview sat on pin b977c177 (0.5.10) while lumo-desktop shipped
+  0.5.12, and its sync script could not have told us: it was rm -rf +
+  copy. sync-webview.sh gets the same fail-loud contract as the
+  tools-core sync: the local tree is verified against the recorded pin
+  and modified or local-only files abort with exit 1 before anything is
+  touched (proven: a seeded hack edit and a seeded local-only file both
+  refuse, path named), a drift report prints what the new pin brings
+  (stat + added/removed files — new connectors can no longer slip in),
+  and the tree is re-verified against the clone after the copy. With the
+  guard proven, the pin moves to 54d374ad (release 0.5.12): the webview
+  gains Zendesk subdomain validation for the MCP preset flow, a
+  file-handoff bridge replaying dropped/pasted files as page events
+  (WebKitGTK), a spellcheck-off bridge (WebView2/WKWebView), and
+  settings/type work — 71 files verbatim.
+
+  status.sh + npm run upstream:status aggregate all four feeds —
+  WebClients pin/drift, tools-core pin/drift, webview pin/drift,
+  lumo-code watch pin — plus the standing not-adopted surfaces list.
+  Exit is non-zero when a synced feed is behind, so it can gate a
+  release; docs/upstream.md documents the loop.
+
+  Verification: webview guard aborts proven for both failure shapes,
+  idempotent re-run reports "already HEAD"; upstream:status shows 0
+  drift on all four feeds; watch run establishes the pin and a second
+  run reports "still HEAD"; full ci-local.sh green (991 unit, 110
+  integration, 13 e2e, 61 rust, clippy -D warnings clean).
+
 ## [1.1.0](https://github.com/banter240/lumo-box/compare/v1.0.0...v1.1.0) (2026-12-13)
 
 ### Features
