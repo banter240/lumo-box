@@ -24,7 +24,7 @@ import { logger } from "../../app/logger.js";
 import { insertAfterHead } from "../../webapp/head-inject.js";
 import { BRIDGE_INJECT_PATH } from "../../webapp/bridge-constants.js";
 import { BRIDGE_PREFIX } from "./lumo-bridge.js";
-import { observeForkRedemption } from "./webapp-signin.js";
+import { observeForkRedemption, observeAppSignOut } from "./webapp-signin.js";
 
 /** Box-owned web prefixes. Single source for BOTH the routing table
  * and the access-gate predicates below: adding an owned route must touch
@@ -479,6 +479,11 @@ function proxyHandler(upstream: string) {
         res.status(502).type("text/plain").send("Lumo web app unreachable");
         return;
       }
+    }
+
+    // Mirror the app's own sign-out (DELETE /api/auth/v4/auth) server-side.
+    if (upstreamRes.ok) {
+      observeAppSignOut(target);
     }
 
     if (!upstreamRes.ok && upstreamRes.status !== 304) {

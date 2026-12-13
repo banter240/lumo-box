@@ -30,7 +30,6 @@ import { VERSION } from "../../app/version.js";
 import { getConversationsConfig, getWebappConfig } from "../../app/config.js";
 import { APP, PORTS } from "../../app/const.js";
 
-
 export interface AuthRouterHooks {
   onAuthenticated?: () => Promise<void>;
   onLoggedOut?: () => void | Promise<void>;
@@ -355,9 +354,14 @@ export function createAuthRouter(
       /* still return success so the UI can show the login form */
     }
     logger.info("Logout via /auth");
+    // The proxied web app shares this origin: without Clear-Site-Data its
+    // Proton session (ps-* slots, llid, cookies) survives a box logout
+    // and hijacks the next login onto a stale /u/ slot.
+    res.setHeader("Clear-Site-Data", '"cache", "cookies", "storage"');
     res.json({
       success: true,
-      message: "Signed out. You can log in with another account.",
+      message:
+        "Signed out. Webapp session cleared (storage + cookies). Log in with another account.",
     });
   });
 

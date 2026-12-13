@@ -27,7 +27,10 @@ import { getConfigPath } from "../app/config-file.js";
 import { logger } from "../app/logger.js";
 import { isLoopbackHostname } from "./access.js";
 import { isWebappRequestPath } from "./routes/webapp.js";
-import { createWebappSigninRouter } from "./routes/webapp-signin.js";
+import {
+  createWebappSigninRouter,
+  setAppSignOutHook,
+} from "./routes/webapp-signin.js";
 import {
   createUiLoginRouter,
   setupAuthMiddleware,
@@ -298,6 +301,19 @@ export class APIServer {
     );
 
     const webappRouter = createWebappRouter();
+    // Reverse direction of POST /auth/logout's Clear-Site-Data: when the
+    // app signs ITSELF out (sniffed in the proxy), the box follows —
+    // vault deleted, in-memory auth cleared, bridge bindings dropped.
+    setAppSignOutHook(async () => {
+      const manager = this.app.getAuthManager();
+      try {
+        await manager?.logout();
+      } catch (error) {
+        logger.warn({ error }, "app sign-out mirror: logout failed");
+      }
+      this.app.clearAuth();
+      this.refreshAuthBindings();
+    });
     this.expressApp.use((req, res, next) => {
       if (!getWebappConfig().enabled) return next();
       webappRouter(req, res, next);

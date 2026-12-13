@@ -170,6 +170,38 @@ export function observeForkRedemption(
 }
 
 /**
+ * The web app signs itself out via DELETE /api/auth/v4/auth (Proton's
+ * session revoke, same endpoint as lumo_box's own logout). That request
+ * passes THROUGH this proxy, which is the only place that can see it and
+ * react server-side: mirror it by deleting the vault + clearing in-memory
+ * auth so the box follows the app instead of staying half-signed-in.
+ * Cleared via hooks below (same shape as the fork sniff).
+ */
+const APP_SIGNOUT_RE = /^\/api\/auth\/v4\/auth$/;
+
+/** Called by the webapp proxy on an app-initiated sign-out. */
+export type OnAppSignOut = () => void | Promise<void>;
+
+let onAppSignOut: OnAppSignOut | undefined;
+
+export function setAppSignOutHook(fn: OnAppSignOut | undefined): void {
+  onAppSignOut = fn;
+}
+
+export function observeAppSignOut(target: URL): void {
+  if (!APP_SIGNOUT_RE.test(target.pathname)) return;
+  void Promise.resolve()
+    .then(() => onAppSignOut?.())
+    .then(() => logger.info("webapp proxy: app sign-out mirrored to vault"))
+    .catch((error) =>
+      logger.warn(
+        { error: String(error) },
+        "webapp proxy: app sign-out mirror failed",
+      ),
+    );
+}
+
+/**
  * Single sign-in: mint the webapp fork from the RUNNING lumo_box session
  * (pushForkSession, Independent:1 — separate app tokens, no refresh race)
  * and hand the browser straight to the app's /login#selector&sk redemption.
