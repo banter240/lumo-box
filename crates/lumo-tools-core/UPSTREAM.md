@@ -72,6 +72,40 @@ host-owned (src/connectors/registry.ts + approval-gate.ts, persisted in
 the box config), so the crate-level state would duplicate that source of
 truth. Do not wire it up without collapsing the host gate first.
 
+Known gaps vs upstream 0.5.12 (deliberate, revisited on each refresh):
+
+- `returns_file` on the Connector trait arrived upstream inside the
+  `ToolRegistry` orchestrator rework: the registry now derives the
+  result_store's allow_file from `connector.returns_file()` instead of
+  special-casing filesystem/fs_read. Adopted here via registry/connector.rs
+  (trait subset); result_store.rs carries the matching removal. The napi
+  seam does not route through result_store (invoke returns the payload
+  directly), so the pair is inert until a result_store consumer exists —
+  same caveat as the preview-size deviation above.
+- `registry/testing.rs` (upstream test scaffolding for the un-adopted
+  ToolRegistry) is not synced; `registry.rs` itself remains un-adopted by
+  design (see source map).
+- `connectors/proton_mail/*`, `connectors/luminance/*`, `browser.rs`,
+  `echo.rs`, `keychain/*`, `approvals.rs`, `commands.rs`, `icons.rs`,
+  `oauth.rs` (upstream flavor), `result_reader.rs`, `mcp/preset.rs`,
+  `mcp/chromium_browsers.rs` have no counterpart in this crate.
+  mcp/ mod.rs stays lumo-box-owned and sync-silent (see source map note).
+
+Recorded deviations from upstream 0.5.12 (all others removed at the
+0.5.12 refresh; the crate now compiles against the pure upstream
+shapes wherever the napi seam does not force visibility):
+
+- `registry/connector.rs`: `fingerprint` stays `pub` (upstream
+  `pub(crate)`) — the napi layer hashes auto-approval pinning through it.
+- `connector_state.rs`: `Choice` stays `pub` (upstream `pub(super)`);
+  persistence fns are the `_from_path/_to_path` seams. `ToolPolicy`
+  keeps its upstream shape (no Default; 0.5.12 removed it and nothing
+  here needs it back).
+- `exposure.rs`: `Gate`/`Tracker` stay `pub` — the napi approval flow
+  consumes them.
+- Owned `connectors/mcp/tests.rs` pins the 0.5.12 reality that
+  ToolDefinition caches without a policy no longer deserialize.
+
 Reproduction contract: running the sync script against the pinned commit
 above reproduces this crate byte-exactly (residual `git diff` = 0). Any
 conflict aborts loudly (.rej files left in place); never hand-edit synced

@@ -184,8 +184,12 @@ impl ToolCache for std::sync::Arc<RememberedTools> {
 fn a_tool(name: &str) -> ToolDefinition {
     ToolDefinition {
         name: name.into(),
+        title: None,
         description: name.into(),
-        ..Default::default()
+        input_schema: serde_json::Value::Null,
+        read_only: None,
+        open_world: None,
+        policy: crate::connector_state::ToolPolicy::AutoApprove,
     }
 }
 
@@ -219,11 +223,13 @@ fn discovery_and_cache_preserve_explicit_read_only_classification() {
             serde_json::from_value(serde_json::to_value(definition).unwrap()).unwrap();
         assert_eq!(cached.read_only, hint);
     }
-    let legacy: ToolDefinition = serde_json::from_value(serde_json::json!({
+    // 0.5.12 dropped #[serde(default)] on ToolDefinition.policy: cache entries
+    // without a policy no longer deserialize. The wire that feeds this runs
+    // through intake, which always stamps a policy.
+    let legacy = serde_json::from_value::<ToolDefinition>(serde_json::json!({
         "name": "probe", "description": "", "input_schema": {}
-    }))
-    .unwrap();
-    assert_eq!(legacy.read_only, None);
+    }));
+    assert!(legacy.is_err());
 }
 
 #[tokio::test]

@@ -41,7 +41,7 @@ pub trait RegistryHost: Send + Sync {
     fn notify_changed(&self, connector_id: &str);
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,7 +54,6 @@ pub struct ToolDefinition {
     /// The tool reaches beyond the service it belongs to (MCP `openWorldHint`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_world: Option<bool>,
-    #[serde(default)]
     pub policy: ToolPolicy,
 }
 
@@ -119,7 +118,7 @@ pub struct ConnectorDescriptor {
 
 /// A connector as the frontend sees it.
 ///
-/// A display snapshot, assembled only by [`ToolRegistry::manifest_of`]. Nothing dispatches or
+/// A display snapshot, assembled only by `ToolRegistry::manifest_of` (desktop-only). Nothing dispatches or
 /// gates on it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectorManifest {
@@ -178,6 +177,11 @@ pub trait Connector: Send + Sync {
     /// The URL a call requests, for connectors that fetch pages.
     fn request_url(&self, _tool_name: &str, _input: &Value) -> Option<RequestUrl> {
         None
+    }
+
+    /// Whether a call returns a `lumo_file` for the web app to convert instead of text.
+    fn returns_file(&self, _tool_name: &str, _input: &Value) -> bool {
+        false
     }
 
     async fn invoke(&self, tool_name: &str, input: Value) -> Result<Value, ToolError>;
