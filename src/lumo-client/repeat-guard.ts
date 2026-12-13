@@ -33,6 +33,12 @@ const WAITING_TOOL_RE =
 const FAILURE_RESULT_RE =
   /\b(exit code [1-9]\d*|exit:\s*[1-9]\d*|no such file or directory|permission denied|command not found|enoent|eacces|not found\b)/i;
 
+/** Line-initial CLI error banners: "Error: …", "ERROR …". Hosts pipe
+ * stderr verbatim, so a failing binary that only prints "Error: …" (no
+ * exit-code text — observed: lumo CLI "Error: provider `lumo-box` needs
+ * an API key" looped as kind:"success") must classify as failure. */
+const ERROR_BANNER_RE = /^\s*(?:error|fatal|panic)\b[:! ]/im;
+
 /** Result says the command ran and succeeded — "empty" is definitive here. */
 const SUCCESS_RESULT_RE =
   /\b(exit code 0|exit:\s*0|"exit_code":\s*0\b|\bexit_code\s*0\b)/i;
@@ -54,7 +60,8 @@ export function classifyResult(raw: string): ResultKind {
   const text = raw.trim();
   if (text === "") return "empty-success"; // replaced upstream-style upstream; kept for safety
   if (INCONCLUSIVE_RESULT_RE.test(text)) return "inconclusive";
-  if (FAILURE_RESULT_RE.test(text)) return "failure";
+  if (FAILURE_RESULT_RE.test(text) || ERROR_BANNER_RE.test(text))
+    return "failure";
   if (SUCCESS_RESULT_RE.test(text)) {
     // Success with no visible payload: definitive "ran, nothing came back".
     const body = text
@@ -229,8 +236,14 @@ export function detectRepeatedToolCall(
 /**
  * Warning appended to the (non-persisted) instructions: nudges the model
  * out of the loop without touching conversation history.
+ *
+ * Escalation levels (consecutive detections of the SAME call in the SAME
+ * conversation): 1 = observation, 2 = reinforced, 3+ = imperative. Always
+ * advisory — a repeated call can be a legitimate wait the result text merely
+ * fails to phrase; the inconclusive exemption covers the phrased ones, but
+ * mis-phrased waits exist, so the wording never claims certainty about kind.
  */
-export function buildStuckWarning(call: RepeatedCall): string {
+export function buildStuckWarning(call: RepeatedCall, level = 1): string {
   // Evidence over verdict: the model judges the false-flag risk itself.
   // The observation (count, identical args) is stated, the last result is
   // attached verbatim, and the stop is explicit — but the KIND is not
@@ -239,11 +252,15 @@ export function buildStuckWarning(call: RepeatedCall): string {
     call.resultPreview && call.sameResult
       ? ` The last result, verbatim, so you can judge whether it truly warrants another identical attempt: ${JSON.stringify(call.resultPreview)}.`
       : "";
-  return (
-    `[lumo-box] Observation: you have issued ${JSON.stringify(call.name)} with identical ` +
-    `arguments ${call.count} times in a row${call.sameResult ? ", each time with the same result" : ""}.${verbatim} ` +
-    `Do not issue this exact call again. If the result is the answer, continue the task with it. ` +
-    `If it is not, change arguments or approach, or report to the user what keeps coming ` +
-    `back and why that blocks you.`
-  );
+  const lead =
+    level >= 3
+      ? `[lumo-box] STOP. You have issued ${JSON.stringify(call.name)} with identical arguments ${call.count} times in a row${call.sameResult ? ", each time with the same result" : ""}, and this warning has fired ${level} consecutive times.${verbatim} You MUST NOT issue this exact call again. If the result is the answer, continue the task with it. If you are waiting for something external to change, say so to the user and move on or pick a different approach — repeating the identical call will not change the outcome.`
+      : level === 2
+        ? `[lumo-box] Reminder (repeated): you have issued ${JSON.stringify(call.name)} with identical arguments ${call.count} times in a row${call.sameResult ? ", each time with the same result" : ""}.${verbatim} Do not issue this exact call again unless you can point at concrete evidence in the last result that the situation has changed. If it is not the answer, change arguments or approach, or report to the user what keeps coming back and why that blocks you.`
+        : `[lumo-box] Observation: you have issued ${JSON.stringify(call.name)} with identical ` +
+          `arguments ${call.count} times in a row${call.sameResult ? ", each time with the same result" : ""}.${verbatim} ` +
+          `Do not issue this exact call again. If the result is the answer, continue the task with it. ` +
+          `If it is not, change arguments or approach, or report to the user what keeps coming ` +
+          `back and why that blocks you.`;
+  return lead;
 }

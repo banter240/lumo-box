@@ -188,6 +188,17 @@ function buildBounceInstruction(toolCall: ParsedToolCall): string {
  * raise. Used only for detection and honest finish_reason surfacing. */
 const OUTPUT_TOKEN_CAP = 16384;
 
+/**
+ * Escalation counter for the repeat guard (process-local, per conversation:
+ * tool:args). Detection firing on every request while the model re-issues
+ * anyway is the observed production failure mode — the warning wording
+ * escalates with consecutive detections of the SAME call. A changed
+ * argument set (model reacted) or a fresh process resets it. Stays
+ * advisory: a repeated call can be a legitimate wait the result text
+ * merely fails to phrase, so the guard never hard-stops.
+ */
+const stuckEscalation = new Map<string, number>();
+
 /** Cap-hit bounce instruction: demands a compressed final answer, not a
  * continuation of the overlong turn that exhausted the budget. */
 const CAP_BOUNCE_INSTRUCTION =
@@ -927,6 +938,13 @@ export class LumoClient {
     // success); inconclusive ones ("still running") repeat legitimately. The
     // warning carries the last result verbatim so the model can judge false
     // flags itself. Rides the non-persisted instruction channel.
+    //
+    // Escalation counter (process-local, per conversation): detection firing
+    // EVERY request while the model keeps re-issuing anyway is the observed
+    // failure mode (production: 600+ warnings ignored during one loop). The
+    // wording escalates — stays advisory, never a hard stop, because a
+    // repeated call CAN be a legitimate wait the result text merely fails
+    // to phrase ("not ready yet" — the inconclusive exemption exists for it).
     const repeatThreshold =
       serverConfig?.customTools.recovery.repeatWarnThreshold ?? 3;
     const stuckCall =
@@ -935,11 +953,22 @@ export class LumoClient {
         : null;
     let stuckInstruction: string | undefined;
     if (stuckCall) {
+      // Key: conversation + tool + structural args — a changed argument set
+      // or a different conversation resets the escalation level.
+      const stuckKey = `${conversationId ?? "stateless"}:${stuckCall.name}:${stuckCall.args}`;
+      const priorLevel = stuckEscalation.get(stuckKey) ?? 0;
+      const level = priorLevel + 1;
+      stuckEscalation.set(stuckKey, level);
       logger.warn(
-        { tool: stuckCall.name, count: stuckCall.count, kind: stuckCall.kind },
+        {
+          tool: stuckCall.name,
+          count: stuckCall.count,
+          kind: stuckCall.kind,
+          escalation: level,
+        },
         "Detected stuck tool-call loop; warning the model",
       );
-      stuckInstruction = buildStuckWarning(stuckCall);
+      stuckInstruction = buildStuckWarning(stuckCall, level);
     }
 
     // Routing config (upstream lumo-api-client chat-completions.ts):
@@ -1069,17 +1098,26 @@ export class LumoClient {
       : undefined;
 
     // Inject instructions at the last moment (kept out of persisted turns).
-    // The stuck-loop warning rides the same non-persisted channel.
-    const effectiveInstructions = [instructions, stuckInstruction]
-      .filter(Boolean)
-      .join("\n\n");
-    const turnsWithInstructions = effectiveInstructions
-      ? injectInstructionsIntoTurns(
-          compactTurns(turns, requestBudget),
-          effectiveInstructions,
-          injectInstructionsInto,
-        )
-      : compactTurns(turns, requestBudget);
+    // Project instructions keep their configured placement; the stuck-loop
+    // warning does NOT join them — injected "first" it sat miles away from
+    // the loop it must interrupt (observed ignored in production). It rides
+    // the same non-persisted channel but lands on the LAST user turn, right
+    // where the repeated rounds end, regardless of injectInstructionsInto.
+    let turnsWithInstructions = compactTurns(turns, requestBudget);
+    if (instructions) {
+      turnsWithInstructions = injectInstructionsIntoTurns(
+        turnsWithInstructions,
+        instructions,
+        injectInstructionsInto,
+      );
+    }
+    if (stuckInstruction) {
+      turnsWithInstructions = injectInstructionsIntoTurns(
+        turnsWithInstructions,
+        stuckInstruction,
+        "last",
+      );
+    }
 
     // Classify before injection: the injected block would defeat the
     // [Tool Result: prefix check and inflate the typing measurement.
