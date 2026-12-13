@@ -11,6 +11,7 @@ import { getMetrics } from "../app/metrics.js";
 import {
   findNewMessages,
   hashMessage,
+  SEMANTIC_ID_HEX_CHARS,
   isValidContinuation,
 } from "./deduplication.js";
 import type { ConversationId, Message, MessageForStore } from "./types.js";
@@ -44,7 +45,7 @@ export function semanticIdFor(
   content: string | undefined,
   providedId?: string,
 ): string {
-  return providedId ?? hashMessage(role, content ?? "").slice(0, 16);
+  return providedId ?? hashMessage(role, content ?? "").slice(0, SEMANTIC_ID_HEX_CHARS);
 }
 
 /** Parent of a new message: the last stored message, if any. */

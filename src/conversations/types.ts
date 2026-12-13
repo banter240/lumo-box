@@ -12,6 +12,13 @@ import type { WireImage } from '@lumo/types-api.js';
 // Re-export types for consumers
 export type { ConversationId, MessageId, SpaceId, RemoteId, ProjectSpace, ConversationPriv, MessagePub, ConversationPub };
 
+/** Default title stamped on a freshly created conversation, matching the
+ * upstream webapp's initial conversation title. Request-prep compares
+ * against it to decide whether a (synced) conversation still deserves a
+ * server-generated title, so the setter and the checker must share this
+ * constant — a drifted literal would silently break title generation. */
+export const NEW_CONVERSATION_TITLE = "New Conversation";
+
 /**
  * Full conversation record
  */

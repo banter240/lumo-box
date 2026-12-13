@@ -28,7 +28,7 @@ import {
   serializeToolCall,
   turnsFromMessages,
 } from "../append-helpers.js";
-import { type MessageForStore } from "../types.js";
+import { NEW_CONVERSATION_TITLE, type MessageForStore } from "../types.js";
 import type {
   ConversationId,
   ConversationState,
@@ -480,7 +480,7 @@ export class FallbackStore {
         updatedAt: now,
         starred: false,
       },
-      title: "New Conversation",
+      title: NEW_CONVERSATION_TITLE,
       status: ConversationStatus.COMPLETED,
       messages: [],
       dirty: true, // New conversations need sync

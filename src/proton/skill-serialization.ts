@@ -46,14 +46,12 @@ import { computeSHA256 } from "@proton/crypto/lib/subtle/hash";
 import type { AesGcmCryptoKey } from "@lumo/crypto/types.js";
 import type { Base64 } from "@lumo/types.js";
 import type { RemoteSkill, RemoteSkillFile } from "@lumo/remote/skills.js";
+import {
+  SKILL_KEY_DERIVATION_SALT,
+  SKILL_DEK_CONTEXT,
+} from "./kdf-domains.js";
 
 const APP_NAME = "lumo";
-
-// Upstream SKILL_KEY_DERIVATION_SALT / SKILL_DEK_CONTEXT
-// (applications/lumo/src/app/crypto/index.ts).
-const SKILL_KEY_DERIVATION_SALT =
-  "C/ZOK6odiQmPuRbGF794EqkrihH560JlFwBPYnAGfjo=";
-const SKILL_DEK_CONTEXT = "dek.skill.lumo";
 
 /** Derive the skill data-encryption key from the unwrapped skill key bytes
  * (upstream deriveSkillDataEncryptionKey + getSkillDek, same HKDF domain

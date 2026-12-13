@@ -17,12 +17,17 @@ import type { KeyManager } from "../../key-manager.js";
 import type { SpaceId, RemoteId, ProjectSpace } from "../../types.js";
 import { EncryptionCodec } from "../../../proton/sync-encryption-codec.js";
 
-// HKDF parameters matching Proton's implementation
-const SPACE_KEY_DERIVATION_SALT = Buffer.from(
-  "Xd6V94/+5BmLAfc67xIBZcjsBPimm9/j02kHPI7Vsuc=",
-  "base64",
+// HKDF parameters matching Proton's implementation — single source of
+// truth is src/proton/kdf-domains.ts (kept in sync with the vendored
+// packages/lumo copy; see that file for why it is not imported from there).
+import {
+  SPACE_KEY_DERIVATION_SALT,
+  SPACE_DEK_CONTEXT,
+} from "../../../proton/kdf-domains.js";
+const SPACE_KDF_SALT_BYTES = new Uint8Array(
+  Buffer.from(SPACE_KEY_DERIVATION_SALT, "base64"),
 );
-const SPACE_DEK_CONTEXT = new TextEncoder().encode("dek.space.lumo");
+const SPACE_KDF_INFO_BYTES = new TextEncoder().encode(SPACE_DEK_CONTEXT);
 
 export interface SpaceManagerConfig {
   lumoApi: LumoApi;
@@ -272,8 +277,8 @@ export class SpaceManager {
     const keyBytes = await exportKey(spaceKey);
     return deriveKey(
       keyBytes,
-      new Uint8Array(SPACE_KEY_DERIVATION_SALT),
-      SPACE_DEK_CONTEXT,
+      SPACE_KDF_SALT_BYTES,
+      SPACE_KDF_INFO_BYTES,
     );
   }
 

@@ -17,15 +17,17 @@ import {
     unwrapKey,
     generateKey,
     exportKey,
-    deriveKey,
 } from '@proton/crypto/lib/subtle/aesGcm';
 import { logger } from '../app/logger.js';
 import type { SpaceId } from './types.js';
 import type { ProtonApi } from '../lumo-client/types.js';
 
-// Constants for key derivation
-const SPACE_KEY_SALT = new Uint8Array([0x6c, 0x75, 0x6d, 0x6f, 0x2d, 0x73, 0x70, 0x61, 0x63, 0x65]); // 'lumo-space'
-const SPACE_KEY_INFO = new Uint8Array([0x64, 0x61, 0x74, 0x61, 0x2d, 0x65, 0x6e, 0x63]); // 'data-enc'
+// Unused legacy key-derivation constants removed: the divergent
+// salt/info pair ('lumo-space'/'data-enc') below never matched upstream
+// (upstream uses the SPACE_KEY_DERIVATION_SALT salt + 'dek.space.lumo'
+// context, see src/proton/kdf-domains.ts), and getDataEncryptionKey() had
+// no callers. Real DEK derivation lives in space-manager.ts and the
+// vendored @lumo/crypto deriveDataEncryptionKey.
 
 /**
  * Decode base64 to Uint8Array
@@ -284,19 +286,9 @@ export class KeyManager {
 
         this.spaceKeys.set(spaceId, spaceKey);
         return spaceKey;
-    }
+      }
 
-    /**
-     * Derive data encryption key from space key
-     * This is the key actually used to encrypt/decrypt content
-     */
-    async getDataEncryptionKey(spaceId: SpaceId, wrappedKey?: string): Promise<CryptoKey> {
-        const spaceKey = await this.getSpaceKey(spaceId, wrappedKey);
-        const keyBytes = await exportKey(spaceKey);
-        return deriveKey(keyBytes, SPACE_KEY_SALT, SPACE_KEY_INFO);
-    }
-
-    /**
+      /**
      * Wrap a space key for storage on server
      */
     async wrapSpaceKey(spaceId: SpaceId): Promise<string> {

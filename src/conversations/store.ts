@@ -32,6 +32,7 @@ import {
   turnsFromMessages,
 } from "./append-helpers.js";
 import { findOrCreateSpace } from "./spaces.js";
+import { NEW_CONVERSATION_TITLE } from "./types.js";
 import type {
   ConversationId,
   ConversationState,
@@ -210,7 +211,7 @@ export class ConversationStore {
         spaceId: this.spaceId,
         createdAt: now,
         updatedAt: now,
-        title: "New Conversation",
+        title: NEW_CONVERSATION_TITLE,
         status: ConversationStatus.COMPLETED,
       };
 

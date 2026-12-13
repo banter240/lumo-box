@@ -17,6 +17,20 @@ export function hashMessage(role: Role, content: string): string {
     return createHash('sha256').update(data, 'utf8').digest('hex');
 }
 
+/** Truncated-digest width of a semantic id. Semantic ids only ever compare
+ * against each other, never serve as keys — 64 bits of sha256 is far beyond
+ * collision-irrelevant for per-conversation dedup. Truncation keeps stored
+ * message records small. Must match semanticIdFor() in append-helpers.ts. */
+export const SEMANTIC_ID_HEX_CHARS = 16;
+
+/** Semantic id computed the same way every dedup call site does: caller
+ * supplied id wins, else the truncated role+content hash. Single source of
+ * truth for findNewMessages / isValidContinuation / findCompactionAlignment /
+ * detectBranching so the truncation width can never drift between them. */
+export function semanticIdOf(msg: { id?: string; role: Role; content?: string }): string {
+    return msg.id ?? hashMessage(msg.role, msg.content ?? '').slice(0, SEMANTIC_ID_HEX_CHARS);
+}
+
 interface MessageFingerprint {
     hash: string;               // SHA-256 of role + content
     role: Role;
@@ -81,7 +95,7 @@ export function findNewMessages(
         const incomingMsg = incoming[i];
 
         // Compute semantic ID for incoming message
-        const incomingSemanticId = incomingMsg.id ?? hashMessage(incomingMsg.role, incomingMsg.content ?? '').slice(0, 16);
+        const incomingSemanticId = semanticIdOf(incomingMsg);
 
         if (storedIds.has(incomingSemanticId)) {
             matchedCount++;
@@ -133,7 +147,7 @@ export function isValidContinuation(
     // Check if incoming starts with the same messages (using semantic IDs)
     for (let i = 0; i < stored.length; i++) {
         const storedSemanticId = stored[i].semanticId;
-        const incomingSemanticId = incoming[i].id ?? hashMessage(incoming[i].role, incoming[i].content ?? '').slice(0, 16);
+        const incomingSemanticId = semanticIdOf(incoming[i]);
 
         if (storedSemanticId !== incomingSemanticId) {
             return {
@@ -171,8 +185,7 @@ export function findCompactionAlignment(
 ): { summaryEnd: number; tailStart: number; tailLength: number } | undefined {
     if (stored.length === 0 || incoming.length === 0) return undefined;
 
-    const semanticIdOfIncoming = (i: number): string =>
-        incoming[i].id ?? hashMessage(incoming[i].role, incoming[i].content ?? '').slice(0, 16);
+    const semanticIdOfIncoming = (i: number): string => semanticIdOf(incoming[i]);
 
     // Align the LAST stored message against incoming, then extend backwards:
     // compaction retains a suffix, so the alignment must include stored's end.
@@ -217,7 +230,7 @@ export function detectBranching(
 
     for (let i = 0; i < minLength; i++) {
         const storedSemanticId = stored[i].semanticId;
-        const incomingSemanticId = incoming[i].id ?? hashMessage(incoming[i].role, incoming[i].content ?? '').slice(0, 16);
+        const incomingSemanticId = semanticIdOf(incoming[i]);
 
         if (storedSemanticId !== incomingSemanticId) {
             divergePoint = i;
