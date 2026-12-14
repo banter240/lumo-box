@@ -1,3 +1,92 @@
+## [1.2.0-dev.2](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.1...v1.2.0-dev.2) (2026-12-14)
+
+### Features
+
+* feat(routes): abort upstream generation on client disconnect (ESC/stop)
+
+  Symptom: pressing ESC (stop) and then editing/sending felt endlessly
+  slow. Cause: the generation routes never listened for client
+  disconnects. The host (OpenCode/webapp) kills the SSE connection, but
+  the box kept processing the Proton stream to completion in the
+  background — burning tokens AND holding the conversation lane in the
+  request queue, so the user's follow-up request waited behind a turn
+  nobody was reading anymore.
+
+  Upstream's own client aborts cleanly on AbortSignal (fetch signal +
+  abort transform stream); the box simply never passed one through. Now:
+
+  - chat-completions + responses routes: req "close" (guarded by
+    writableEnded) aborts an AbortController; signal threads
+    route -> runSkillCompletionLoop -> runCompletionAndPersist ->
+    chatWithHistory -> runCompletion (main + title + bounce) ->
+    postWithRetry -> protonApi -> fetch.
+  - postWithRetry checks signal.aborted each iteration — no retry loop
+    after the client is gone.
+  - runCompletion never treats an abort as transient (the transient
+    regex matches "aborted"!) — no backoff-and-retry against a dead
+    client; the lane frees immediately.
+
+  ProtonApiOptions.signal existed all along (api-factory passes it to
+  fetch); this wires the producer side.
+
+  Full suite: 1120 passed, typecheck clean.
+
+### Bug Fixes
+
+* fix(client): output-cap guard bounces the cut reply instead of ending the turn
+
+  The 16384-cap guard appended a "[System] … answer again" footer to the
+  severed reply and marked finish=length. Downstream agents (observed:
+  OpenCode) read that as ordinary assistant text: no tool call, turn over,
+  human must re-prompt — the corrective instruction never reached the
+  model as an actionable turn.
+
+  Now the first cap hit takes the same path as misrouted tool calls:
+  bounceOnce re-queues the severed reply plus a corrective user turn
+  ("drastically shorter completion, final result first") so the model
+  starts a new, shorter generation in the SAME session, on its own.
+  A second consecutive cap hit gives up honestly: finish=length + footer
+  (isBounce guard prevents a loop).
+
+  Unit tests rewritten: single-hit cases assert the retry request carries
+  the assistant reply + instruction turns and returns the short answer;
+  double-hit case asserts length + footer with no third request.
+* fix(repeat-guard): make the stuck-loop warning actually reach the model
+
+  Production evidence (lumo-tamer.log, user-observed loop): the guard
+  DETECTED the identical-call loop correctly and fired on every request
+  (~10 warnings during the API-key loop on :3025), but the model kept
+  re-issuing. Three causes, three fixes — all stay ADVISORY, no hard
+  stop: repeated calls can be legitimate waits (inconclusive results are
+  already exempt; mis-phrased waits exist too).
+
+  1. Wrong placement: the warning joined the project instructions, which
+     inject "first" — miles away from the loop at the end of history.
+     Now it always injects into the LAST user turn, adjacent to the
+     repeated rounds, independent of injectInstructionsInto.
+
+  2. Monotone wording: identical text every request habituates. New
+     escalation counter (process-local, per conversation+tool+args;
+     changed args or new process reset it): level 1 observation,
+     2 reinforced, 3+ imperative STOP. Log gains the escalation level.
+
+  3. Misclassification: results that only print an "Error: ..." banner
+     (no exit-code text; observed with the lumo CLI) fell through as
+     "success". classifyResult now treats line-initial error/fatal/panic
+     banners as failure. (Kind only affects logging/tone; detection
+     already fired either way.)
+
+  Tests: 15 passed, typecheck clean.
+
+### Documentation
+
+* docs(pacer): document tuned defaults, name the batch member-spacing divisor
+
+  BATCH_WINDOW_MS (250), the minInterval/4 member spacing and the
+  backoff base 2 are tuning choices, not upstream observations —
+  recorded as named constants / comments with retune pointers to the
+  pacer tests so nobody mistakes them for wire behavior.
+
 ## [1.2.0-dev.1](https://github.com/banter240/lumo-box/compare/v1.1.0...v1.2.0-dev.1) (2026-12-13)
 
 ### Features
