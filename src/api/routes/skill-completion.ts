@@ -55,6 +55,9 @@ export interface SkillCompletionOptions {
   /** Live text streaming for intermediate rounds (final round streams via
    * the processor callback as usual; null on non-streaming requests). */
   streamText?: ((chunk: string) => void) | null;
+  /** Aborts the upstream generation when the requesting client disconnects
+   * (ESC/stop). Threads to every completion round in this loop. */
+  signal?: AbortSignal;
 }
 
 export interface SkillCompletionResult extends ChatResult {

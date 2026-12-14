@@ -179,6 +179,12 @@ export interface LumoClientOptions {
    * `tools` array; the model answers with structured tool_calls instead of
    * JSON code blocks. Ignored when the config mode is legacy. */
   clientTools?: FunctionTool[];
+  /** Aborts the upstream generation when triggered (client disconnects
+   * mid-stream, e.g. ESC/stop in the host UI). Rides LumoClientOptions
+   * through chatWithHistory into every completion it spawns (main, title,
+   * bounce): a disconnected client wants the whole turn dead, not just
+   * the visible part. */
+  signal?: AbortSignal;
   /** Conversation identity for per-conversation budget calibration
    * (upstream requestCalibration.ts, keyed by conversationId). Drives
    * budget-driven compaction; without it the legacy window heuristic runs. */

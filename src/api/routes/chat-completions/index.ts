@@ -25,7 +25,8 @@ import {
   QUOTA_EXHAUSTED_MESSAGE,
   WIRE_ERROR_CODE_LIMIT_REACHED,
 } from "../../../lumo-client/wire-constants.js";
-import type { FunctionTool } from "../../../proton/chat-completions-body.js";import type { ConversationId } from "../../../conversations/types.js";
+import type { FunctionTool } from "../../../proton/chat-completions-body.js";
+import type { ConversationId } from "../../../conversations/types.js";
 import {
   flattenAndTrackClientTools,
   generateCallId,
@@ -177,7 +178,10 @@ export function createChatCompletionsRouter(
         req,
         firstUserTurn?.content,
       );
-      if (!conversationId && isAgentInternalTitleRequest(firstUserTurn?.content)) {
+      if (
+        !conversationId &&
+        isAgentInternalTitleRequest(firstUserTurn?.content)
+      ) {
         logger.debug(
           "Agent-internal title request detected — running stateless",
         );
@@ -222,6 +226,7 @@ export function createChatCompletionsRouter(
 
       // Add to queue and process
       await handleChatRequest(
+        req,
         res,
         deps,
         request,
@@ -242,6 +247,7 @@ export function createChatCompletionsRouter(
 }
 
 async function handleChatRequest(
+  req: Request,
   res: Response,
   deps: EndpointDependencies,
   request: OpenAIChatRequest,
@@ -274,17 +280,28 @@ async function handleChatRequest(
   // hop to Proton is encrypted (same wire family as Proton's per-delta flag;
   // clients read "encrypted": true at the chunk top level).
   const emitter = streaming
-    ? new ChatCompletionEventEmitter(
-        res,
-        id,
-        created,
-        model,
-        u2lActive(deps),
-      )
+    ? new ChatCompletionEventEmitter(res, id, created, model, u2lActive(deps))
     : null;
   if (emitter) {
     setSSEHeaders(res);
   }
+
+  // Client-disconnect abort (ESC/stop in the host UI): the agent drops the
+  // SSE connection, but the generation must not keep streaming "to nobody"
+  // upstream — it burns tokens and, worse, HOLDS THE CONVERSATION LANE in
+  // the request queue, so the user's edited/follow-up message waits behind
+  // a turn nobody is reading anymore. req "close" fires for both the
+  // non-streaming and SSE path once the client goes away; the AbortSignal
+  // travels chatWithHistory -> runCompletion -> postWithRetry -> fetch.
+  const abortController = new AbortController();
+  req.on("close", () => {
+    // Responses are already fully written: nothing to abort.
+    if (res.writableEnded) return;
+    abortController.abort(
+      new Error("Client disconnected; generation cancelled"),
+    );
+  });
+  const signal = abortController.signal;
 
   let accumulatedText = "";
   let reasoningContent: string | undefined;
@@ -338,6 +355,7 @@ async function handleChatRequest(
           conversationId: conversationId ?? null,
           projectName,
           streamText: null,
+          signal,
         },
       );
 

@@ -143,6 +143,9 @@ export async function runCompletionAndPersist(
     /** Per-request project (x-lumo-project): new conversations land in the
      * project's space instead of the default one. */
     projectName?: string;
+    /** Aborts the upstream generation when the requesting client
+     * disconnects (ESC/stop). Threads to the queued fetch. */
+    signal?: AbortSignal;
   },
 ): Promise<ChatResult> {
   const result = await deps.queue.add(
@@ -158,6 +161,7 @@ export async function runCompletionAndPersist(
         useNativeTools: true,
         clientTools: options.clientTools,
         conversationId: options.conversationId ?? conversationId ?? undefined,
+        signal: options.signal,
       }),
     // Serialize per conversation; stateless requests (undefined) only
     // contend for the global concurrency budget.
@@ -204,7 +208,8 @@ export function persistTitle(
  * The message data (including JSON-serialized tool call) comes from ChatResult.message.
  */
 export function persistAssistantTurn(
-  storeOrDeps: ConversationStore | FallbackStore | EndpointDependencies | undefined,
+  storeOrDeps:
+    ConversationStore | FallbackStore | EndpointDependencies | undefined,
   conversationId: ConversationId | undefined,
   message: AssistantMessageData,
   customToolCalls?: Array<{ name: string; arguments: string; call_id: string }>,

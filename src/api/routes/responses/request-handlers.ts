@@ -223,6 +223,18 @@ export async function handleRequest(
     emitter.emitContentPartAdded(itemId, 0, 0);
   }
 
+  // Client-disconnect abort (ESC/stop in the host UI): see the chat
+  // completions route — same rationale (token burn + lane hold) and same
+  // chain, this handler just speaks the Responses wire shape.
+  const abortController = new AbortController();
+  req.on("close", () => {
+    if (res.writableEnded) return;
+    abortController.abort(
+      new Error("Client disconnected; generation cancelled"),
+    );
+  });
+  const signal = abortController.signal;
+
   logger.debug(
     { hasCustomTools: ctx.hasCustomTools, toolCount: request.tools?.length },
     "[Server] Tool detector state",
@@ -313,6 +325,7 @@ export async function handleRequest(
           streamText: streaming
             ? (t: string) => emitter?.emitOutputTextDelta(itemId, 0, 0, t)
             : undefined,
+          signal,
         },
       );
 

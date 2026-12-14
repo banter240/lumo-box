@@ -528,7 +528,9 @@ export class LumoClient {
           // further requests. End the stream gracefully with the quota
           // error surfaced as finish reason, so the agent stops.
           if (isLimitReached(msg.code, msg.message)) {
-            getMetrics()?.wireAnomaliesTotal.inc({ kind: FINISH_STATE_LIMIT_REACHED });
+            getMetrics()?.wireAnomaliesTotal.inc({
+              kind: FINISH_STATE_LIMIT_REACHED,
+            });
             finishState = FINISH_STATE_LIMIT_REACHED;
             abortEarly = true;
             break;
@@ -542,7 +544,9 @@ export class LumoClient {
             !isLimitReachedErrorCode(msg.code) &&
             typeof msg.message === "string"
           ) {
-            getMetrics()?.wireAnomaliesTotal.inc({ kind: "unclassified_error" });
+            getMetrics()?.wireAnomaliesTotal.inc({
+              kind: "unclassified_error",
+            });
             logger.warn(
               { code: msg.code, message: msg.message },
               "Unclassified upstream error code — check if a wire constant needs updating",
@@ -624,10 +628,15 @@ export class LumoClient {
   private async postWithRetry(
     endpoint: string,
     body: unknown,
+    signal?: AbortSignal,
   ): Promise<ReadableStream<Uint8Array>> {
     const retry = getPacingConfig().retry;
     let lastError: ProtonApiError | undefined;
     for (let attempt = 0; ; attempt++) {
+      // Client disconnected during backoff/wait: stop retrying, fail fast,
+      // let the route error path release the queue lane.
+      if (signal?.aborted)
+        throw new Error("Client disconnected; generation cancelled");
       if (attempt > 0) {
         const delayMs = computeRetryDelay(retry, attempt);
         const reason = String(lastError?.status ?? "unknown");
@@ -644,6 +653,7 @@ export class LumoClient {
           method: "post",
           data: body,
           output: "stream",
+          signal,
         })) as ReadableStream<Uint8Array>;
       } catch (error) {
         const status = (error as ProtonApiError).status;
@@ -675,6 +685,12 @@ export class LumoClient {
       plan: PacingPlan;
       /** Feeds per-conversation calibration from real prompt_tokens. */
       conversationId?: string;
+      /** Aborts the upstream fetch when the requesting HTTP client
+       * disconnects (ESC/stop). Flow: route listens on req "close",
+       * aborts the controller, chain: chatWithHistory -> runCompletion
+       * -> postWithRetry -> protonApi -> fetch. Title/bounce completions
+       * inherit it — a disconnected client wants the whole turn dead. */
+      signal?: AbortSignal;
     },
   ): Promise<CompletionResult> {
     let processedTurns = turns;
@@ -788,7 +804,11 @@ export class LumoClient {
         await paceOutgoingRequest(params.plan);
       }
       try {
-        const stream = await this.postWithRetry(params.endpoint, body);
+        const stream = await this.postWithRetry(
+          params.endpoint,
+          body,
+          params.signal,
+        );
 
         const result = await this.processStream(stream, encryptionContext, {
           onChunk: params.onChunk,
@@ -850,6 +870,12 @@ export class LumoClient {
         return result;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        // Client disconnect (ESC/stop): never retry — the requester is
+        // gone; the lane must free immediately, not back off and re-run.
+        if (params.signal?.aborted) {
+          logger.info("Completion aborted by client disconnect");
+          throw error;
+        }
         if (
           attempt >= retry.maxAttempts - 1 ||
           !isRetryableCompletionError(error)
@@ -920,6 +946,7 @@ export class LumoClient {
         ?.coachAnnounceWithoutTool ?? false,
       clientTools = this.defaultOptions?.clientTools,
       conversationId,
+      signal,
     } = options;
 
     // Native mode turns off the legacy heuristics. These config sections are
@@ -1145,6 +1172,7 @@ export class LumoClient {
               target: "title",
               suppressBounce: true,
               plan: { kind: "aux" },
+              signal,
             },
           ).catch((error) => {
             logger.warn({ error }, "Title generation failed");
@@ -1165,6 +1193,7 @@ export class LumoClient {
       suppressBounce: isBounce,
       plan: pacingPlan,
       conversationId,
+      signal,
     });
 
     logger.debug(
