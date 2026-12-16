@@ -72,8 +72,8 @@ body {
 }
 a { color: var(--purple); text-decoration: none; font-weight: 600; }
 a:hover { text-decoration: underline; }
-.shell { width: min(74rem, calc(100% - 2rem)); margin: 3rem auto 4rem; }
-.wrap { width: min(var(--page-width, 26rem), 100%); margin-inline: auto; }
+.shell { width: auto; margin: 3rem clamp(1rem, 3vw, 3rem) 4rem; }
+.wrap { width: 100%; max-width: var(--page-width, 26rem); margin-inline: auto; }
 .brand { display: flex; align-items: center; gap: 0.7rem; margin-bottom: 1.25rem; }
 .brand-home { display: flex; align-items: center; gap: 0.7rem; min-width: 0; color: inherit; font-weight: inherit; text-decoration: none; }
 .brand-home:hover { text-decoration: none; color: inherit; }
@@ -189,7 +189,10 @@ export function htmlPage(options: {
    * /config with a hint toast. Defaults to the current config value. */
   webappOn?: boolean;
 }): string {
-  const width = options.wide ? "74rem" : "26rem";
+  // wide = uncapped: the page fills the viewport (minus shell margins);
+  // narrow pages center their content at 26rem. Pages decide per
+  // section how much width they can use (cards cap themselves).
+  const width = options.wide ? "none" : "26rem";
   const verTag = options.version
     ? ` <span class="ver">v${options.version}</span>`
     : "";

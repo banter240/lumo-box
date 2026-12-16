@@ -66,6 +66,7 @@ describe("auth page", () => {
       expect(html).toContain("Log in again to restore Lumo");
       expect(html).not.toContain('class="signed-kicker"');
       expect(html).not.toContain("Lumo API Ready");
+      expect(html).not.toContain("Signed in via");
     } finally {
       await closeServer(server);
     }
@@ -125,10 +126,7 @@ describe("auth page", () => {
   });
 
   it("renders the account list on the signed-in page when the roster hook provides accounts", async () => {
-    // NOTE: multiAccount.enabled gates BOTH the list rendering and the
-    // routes; this suite runs against the hermetic defaults dir where it
-    // is FALSE, so the list must NOT appear even when the hook lists
-    // accounts (listAccounts wired) — the disabled-server contract.
+    // multiAccount off in this suite → solo layout.
     const app = express();
     app.use(express.json());
     const accounts: AccountMeta[] = [
@@ -163,12 +161,14 @@ describe("auth page", () => {
     try {
       const page = await fetch(`${baseUrl}/auth`);
       const html = await page.text();
-      // Disabled server: no account list anywhere on the page.
-      expect(html).not.toContain('class="accounts"');
-      expect(html).not.toContain("acct-add");
+      expect(html).toContain('class="accounts accounts-single"');
+      // The binds ship inert handlers; assert rendered buttons, not
+      // handler strings.
+      expect(html).not.toContain("addAccountBtn");
       expect(html).not.toContain("+ Add account");
-      // The signed-in card renders as always.
-      expect(html).toContain('class="signed-kicker"');
+      expect(html).not.toContain(">Use</button>");
+      expect(html).toContain('id="logout"');
+      expect(html).toContain("Signed in via");
     } finally {
       await closeServer(server);
     }

@@ -48,10 +48,19 @@ export const NAV_ITEMS = [
   { id: "lumo", label: "Lumo webapp", href: "/", icon: NAV_ICON_LUMO },
   { id: "auth", label: "Account", href: "/auth", icon: NAV_ICON_ACCOUNT },
   { id: "config", label: "Settings", href: "/config", icon: NAV_ICON_SETTINGS },
-  { id: "logs", label: "Logs", href: "/logs", icon: NAV_ICON_LOGS },
 ] as const;
 
-export type NavActive = (typeof NAV_ITEMS)[number]["id"];
+/** Logs renders inside the system group at the rail's bottom (with the
+ * power actions) — it is box operation, not a primary destination. */
+export const NAV_LOGS_ITEM = {
+  id: "logs",
+  label: "Logs",
+  href: "/logs",
+  icon: NAV_ICON_LOGS,
+} as const;
+
+export type NavActive =
+  (typeof NAV_ITEMS)[number]["id"] | (typeof NAV_LOGS_ITEM)["id"];
 
 const THEME_SUN =
   '<svg class="theme-icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
@@ -72,10 +81,9 @@ const NAV_ICON_UPDATE = svg(
 /** Labeled section headers in the rail, visible only when expanded
  * (the collapsed 52px rail shows icons only). */
 const NAV_GROUP_LABELS: Record<string, string> = {
-  status: "Status",
+  webapp: "In this app",
   community: "Community",
-  prefs: "Preferences",
-  power: "Power",
+  system: "System",
 };
 
 /** Server actions per host. Every host gets the SAME set — only the
@@ -88,12 +96,6 @@ function actionsMarkup(actions: NavAction[]): string {
     if (have.length) groups.push({ key, items: have });
   };
 
-  const status: string[] = [];
-  if (actions.includes("updates")) {
-    status.push(
-      `<button type="button" class="box-nav-item box-nav-chip" id="updateChip" aria-label="Updates" title="Updates">${NAV_ICON_UPDATE}<span class="box-nav-label">Updates</span></button>`,
-    );
-  }
   const switcher: string[] = [];
   if (actions.includes("accountswitch")) {
     // Populated by the get_account_list bridge command; switching calls
@@ -102,37 +104,44 @@ function actionsMarkup(actions: NavAction[]): string {
       `<button type="button" class="box-nav-item box-nav-chip" id="accountChip" hidden aria-label="Switch account" title="Switch account">${NAV_ICON_ACCOUNT}<span class="box-nav-label">Switch account</span></button>`,
     );
   }
-  push("status", ...status, ...switcher);
+  push("webapp", ...switcher);
   push(
     "community",
     `<a class="box-nav-item" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">${NAV_ICON_GITHUB}<span class="box-nav-label">GitHub</span></a>`,
     `<a class="box-nav-item" href="${DISCORD_URL}" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord">${NAV_ICON_DISCORD}<span class="box-nav-label">Discord</span></a>`,
     `<a class="box-nav-item" href="${FLUXER_URL}" target="_blank" rel="noopener noreferrer" aria-label="Fluxer" title="Fluxer">${NAV_ICON_FLUXER}<span class="box-nav-label">Fluxer</span></a>`,
   );
-  const prefs: string[] = [];
+  // System group: box operation surfaces. Logs leads (highest-affinity
+  // link), then updates, theme, and the power actions.
+  const system: string[] = [
+    `<a class="box-nav-item" data-id="${NAV_LOGS_ITEM.id}" href="${NAV_LOGS_ITEM.href}" title="${NAV_LOGS_ITEM.label}">${NAV_LOGS_ITEM.icon}<span class="box-nav-label">${NAV_LOGS_ITEM.label}</span></a>`,
+  ];
+  if (actions.includes("updates")) {
+    system.push(
+      `<button type="button" class="box-nav-item box-nav-chip" id="updateChip" aria-label="Updates" title="Updates">${NAV_ICON_UPDATE}<span class="box-nav-label">Updates</span></button>`,
+    );
+  }
   if (actions.includes("theme")) {
-    prefs.push(
+    system.push(
       '<button type="button" class="box-nav-item" id="themeToggle" aria-label="Toggle theme"></button>',
     ); // label comes from the theme binding
   }
-  push("prefs", ...prefs);
-  const power: string[] = [];
   if (actions.includes("restart")) {
-    power.push(
+    system.push(
       `<button type="button" class="box-nav-item" id="uiRestartBtn" aria-label="Restart server" title="Restart server">${NAV_ICON_RESTART}<span class="box-nav-label">Restart</span></button>`,
     );
   }
   if (actions.includes("shutdown")) {
-    power.push(
+    system.push(
       `<button type="button" class="box-nav-item box-nav-danger" id="uiShutdownBtn" aria-label="Shut down server" title="Shut down server">${NAV_ICON_POWER}<span class="box-nav-label">Shutdown</span></button>`,
     );
   }
   if (actions.includes("lock")) {
-    power.push(
+    system.push(
       `<button type="button" class="box-nav-item" id="uiLockBtn" aria-label="Lock web UI" title="Lock web UI (clear the unlock cookie)">${NAV_ICON_LOCK}<span class="box-nav-label">Lock</span></button>`,
     );
   }
-  push("power", ...power);
+  push("system", ...system);
 
   // Separator + label + items per group; the label only reads when
   // expanded.
@@ -145,15 +154,21 @@ function actionsMarkup(actions: NavAction[]): string {
 }
 
 function buildMarkup(actions: NavAction[]): string {
+  const [webappItem, ...manageItems] = NAV_ITEMS;
   return `<nav id="box-nav" aria-label="Box navigation">
   <button type="button" id="box-nav-toggle" aria-label="Toggle navigation"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="box-nav-label">Box</span></button>
-  ${NAV_ITEMS.map(
-    (item) =>
-      `<a class="box-nav-item" data-id="${item.id}" href="${item.href}">${item.icon}<span class="box-nav-label">${item.label}</span>${
-        // The Account item doubles as the session-status indicator.
-        item.id === "auth" ? '<span class="box-nav-dot" hidden></span>' : ""
-      }</a>`,
-  ).join("\n  ")}
+  ${[webappItem, ...manageItems]
+    .map((item, idx) =>
+      idx === 0
+        ? // Webapp stands alone at the top — a separator, not a label,
+          // divides it from the management block below.
+          `<a class="box-nav-item" data-id="${item.id}" href="${item.href}">${item.icon}<span class="box-nav-label">${item.label}</span></a>\n  <div class="box-nav-sep"></div>`
+        : `<a class="box-nav-item" data-id="${item.id}" href="${item.href}">${item.icon}<span class="box-nav-label">${item.label}</span>${
+            // The Account item doubles as the session-status indicator.
+            item.id === "auth" ? '<span class="box-nav-dot" hidden></span>' : ""
+          }</a>`,
+    )
+    .join("\n  ")}
   ${actionsMarkup(actions)}
 </nav>`;
 }
@@ -269,9 +284,14 @@ export function renderNavHost(
   localUi?: boolean,
   webappOn?: boolean,
 ): string {
-  const actions = localUi
-    ? FULL_ACTIONS.filter((a) => a !== "lock")
-    : FULL_ACTIONS;
+  // The account switcher belongs to the proxied web app (Tauri bridge,
+  // get_account_list). Box pages manage accounts on /auth — a "Switch
+  // account" chip in the nav would be a dead control duplicating it.
+  // localUi only strips `lock`; remote box pages KEEP lock but never
+  // get the switcher.
+  const actions = FULL_ACTIONS.filter(
+    (a) => a !== "accountswitch" && !(localUi && a === "lock"),
+  );
   return `<div id="box-nav-host" data-actions="${actions.join(" ")}"${active ? ` data-active="${active}"` : ""} data-webapp="${webappOn === false ? "off" : "on"}"></div>`;
 }
 

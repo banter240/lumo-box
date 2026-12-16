@@ -83,24 +83,13 @@ export interface AuthRouterHooks {
   onAccountReordered?: (id: string, delta: -1 | 1) => Promise<void>;
 }
 
-/** Signed-in card. Owns the session itself only — no config state.
- * Log out hides while a multi-account roster is rendered (Remove per
- * account does that job); the lone remaining account still gets the
- * classic button via this card. */
-function signedInCard(method?: string, hasRoster = false): string {
-  const how = method === "rclone" ? "rclone" : "Proton sign-in";
-  return `<div class="card">
-    <p class="signed-kicker">Signed in</p>
-    <h2 class="signed-title">${how}</h2>
-    <div class="stats">
-      <div class="stat">
-        <div class="stat-top"><span>Lumo API</span><span class="pill pill-ok">Ready</span></div>
-        <p class="stat-note">Clients can call this server (Home Assistant, OpenCode, …). Quota, floors and failover live in the account roster below.</p>
-      </div>
-    </div>
-    <a class="btn" href="/config" style="width:100%">Settings</a>
-    ${hasRoster ? "" : `<button type="button" class="secondary" id="logout" style="width:100%;margin-top:0.5rem">Log out</button>`}
-  </div>`;
+/** Slim one-line session kicker shown above the roster in BOTH modes —
+ * the fat "Signed in / Lumo API Ready / Settings-button" card is gone.
+ * Server state is visible in the nav (status dot, version chip) and the
+ * roster itself; a "ready" badge here restated the obvious. */
+function sessionKicker(method?: string): string {
+  const how = method === "rclone" ? "rclone" : "Proton";
+  return `<p class="hint" style="margin:0 0 0.2rem">Signed in via ${how} — clients (OpenCode, Home Assistant, …) can call this server.</p>`;
 }
 
 function escapeHtml(value: string): string {
@@ -186,15 +175,11 @@ function accountsSection(
   maxAccounts: number,
   showAddForm = false,
   quota: ((id: string) => QuotaSnap | null) | null = null,
+  singleMode = false,
 ): string {
-  // Sort: visionary-tier accounts first, the active account last —
-  // the heavy hitters lead the roster, the live one anchors it.
-  const ordered = [...accounts].sort((x, y) => {
-    const vp = (a: AccountMeta) => (a.plan === "visionary" ? 0 : 1);
-    const ap = (a: AccountMeta) => (a.id === activeId ? 1 : 0);
-    return vp(x) - vp(y) || ap(x) - ap(y);
-  });
-  const rows = ordered
+  // Manifest order IS the display order (and the failover round); the
+  // reorder arrows move a card one manifest slot.
+  const rows = accounts
     .map((a, i) => {
       const active = a.id === activeId;
       const snap = quota ? quota(a.id) : null;
@@ -216,18 +201,21 @@ function accountsSection(
             ${active ? '<span class="pill pill-ok">Active</span>' : ""}
           </div>
           <div class="acct-ctl">
-            ${i > 0 ? `<button type="button" class="secondary acct-up" title="Move up (earlier in the failover round)">↑</button>` : ""}
-            ${i < accounts.length - 1 ? `<button type="button" class="secondary acct-down" title="Move down (later in the failover round)">↓</button>` : ""}
-            ${active ? "" : `<button type="button" class="secondary acct-use">Use</button>`}
+            ${!singleMode ? `<button type="button" class="secondary acct-up" title="Earlier in the failover round"${i > 0 ? "" : " disabled"}>▲</button><button type="button" class="secondary acct-down" title="Later in the failover round"${i < accounts.length - 1 ? "" : " disabled"}>▼</button>` : ""}
+            ${!singleMode && !active ? `<button type="button" class="secondary acct-use">Use</button>` : ""}
             <button type="button" class="secondary acct-rename" title="Rename account">Rename</button>
-            <button type="button" class="secondary acct-remove" title="Remove account">✕</button>
+            ${singleMode ? `<button type="button" class="secondary" id="logout" title="Log out (revokes the session)">Log out</button>` : `<button type="button" class="secondary acct-remove" title="Remove account">✕</button>`}
           </div>
         </div>
         <div class="acct-meta">
           ${planPill(a.plan)}
-          <label class="usage-failover" title="Uncheck to keep this account out of the box's failover rotation and recovery hunt — its quota stays yours alone (phone app, web)">
+          ${
+            singleMode
+              ? ""
+              : `<label class="usage-failover" title="Uncheck to keep this account out of the box's failover rotation and recovery hunt — its quota stays yours alone (phone app, web)">
             <input type="checkbox" class="usage-failover-input" ${a.failover === false ? "" : "checked"}> Failover
-          </label>
+          </label>`
+          }
         </div>
         ${uidLine}
         ${bars ? `<div class="acct-bars">${bars}</div>` : `<p class="hint" style="margin:0.5rem 0 0">No quota observed yet — the bars appear after the first request or re-probe.</p>`}
@@ -244,15 +232,17 @@ function accountsSection(
   const addTitle = full
     ? `Account limit reached (${maxAccounts}). Remove an account first.`
     : "Sign in with another Proton account";
+  const heading = singleMode
+    ? `<div class="acct-head"><span>Account · quota &amp; reservation</span><span class="acct-count">${accounts.length}</span></div>`
+    : `<div class="acct-head"><span>Accounts · quota &amp; reservation</span><span class="acct-count">${accounts.length}${maxAccounts > 0 ? ` / ${maxAccounts}` : ""}</span></div>`;
   return `
-    <div class="accounts">
-      <div class="acct-head"><span>Accounts · quota &amp; reservation</span><span class="acct-count">${accounts.length}${maxAccounts > 0 ? ` / ${maxAccounts}` : ""}</span></div>
-      <p class="hint" style="margin:0.3rem 0 0.2rem">Floors keep the last N messages of a bucket free for other clients (phone app, web) — the box treats anything at or below a floor as exhausted and fails over with the same rate-limit error Proton would send.</p>
-      <p class="hint" style="margin:0.2rem 0 0.1rem">Proton resets each <strong>message 24&nbsp;h after it was used</strong> (per-message rolling window — quota trickles back), <strong>images 1&nbsp;week</strong> after use. A bucket that hit its floor stays locked (amber) until it recovers to the configured resume percent of the official total, so the trickle is not burned the moment it arrives.</p>
+    <div class="accounts${singleMode ? " accounts-single" : ""}">
+      ${heading}
+      <p class="hint" style="margin:0.3rem 0 0.2rem">Floors reserve the last N messages of a bucket for other clients; locked (amber) buckets unlock at the configured resume percent. <details class="quota-explain"><summary>How quota resets work</summary><p>Proton resets each <strong>message 24&nbsp;h after it was used</strong> (per-message rolling window — quota trickles back), <strong>images 1&nbsp;week</strong> after use. The box therefore treats anything at or below a floor as exhausted and fails over with the same rate-limit error Proton would send.</p><p>A bucket that hit its floor stays locked until it recovers to the resume percent of its official total, so the trickle is not burned the moment it arrives.</p></details></p>
       <div class="accounts-grid">
 ${rows}
       </div>
-${showAddForm ? `<p class="hint" style="margin:0.5rem 0 0">Sign in below with the new account — it becomes the active one; switch back anytime via the roster.</p>` : `<button type="button" class="secondary acct-add" id="addAccountBtn" style="width:100%;margin-top:0.5rem"${full ? " disabled" : ""} title="${escapeHtml(addTitle)}">+ Add account</button>`}
+${singleMode ? "" : showAddForm ? `<p class="hint" style="margin:0.5rem 0 0">Sign in below with the new account — it becomes the active one; switch back anytime via the roster.</p>` : `<button type="button" class="secondary acct-add" id="addAccountBtn" style="width:100%;margin-top:0.5rem"${full ? " disabled" : ""} title="${escapeHtml(addTitle)}">+ Add account</button>`}
     </div>`;
 }
 
@@ -434,6 +424,10 @@ function renderAuthPage(state: {
   maxAccounts?: number;
   /** Render the sign-in card under the roster (/auth?add=1). */
   showAddForm?: boolean;
+  /** Single-account mode: the roster is the WHOLE account UI — no
+   * Use/Add/reorder/failover controls, Log out rides the lone card,
+   * the card takes the full section width. */
+  singleMode?: boolean;
   quota?: (
     id: string,
   ) => ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>> | null;
@@ -471,11 +465,29 @@ function renderAuthPage(state: {
     .acct-id { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
     .acct-ctl { display: flex; align-items: center; gap: 0.35rem; flex: none; margin-left: auto; }
     .acct-ctl button { padding: 0.22rem 0.55rem; font-size: 0.76rem; margin-top: 0; width: auto; }
+    /* Wide page: identity/session cards stay narrow and centered,
+     * the roster grid fills the rest of the width. */
+    .card { max-width: 30rem; margin-inline: auto; }
+    .accounts { max-width: none; }
     .acct-meta { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.5rem; }
     .accounts-grid { display: grid; grid-template-columns: 1fr; gap: 0.6rem; }
     @media (min-width: 48rem) { .accounts-grid { grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); } }
+    /* Single-account: one card, full width — a lone account squeezed into
+     * a 20rem column looks lost; the card may use the whole section. */
+    .accounts-single .accounts-grid { grid-template-columns: 1fr; }
+    .accounts-single .acct-card { max-width: none; }
+    .accounts { max-width: none; }
     .acct-card { padding: 0.75rem 0.85rem; border-radius: 10px; margin: 0; }
     .acct-uid { margin-top: 0.45rem; font-size: 0.72rem; color: var(--muted); }
+    .quota-explain { display: inline-block; margin-left: 0.35rem; }
+    .quota-explain > summary {
+      cursor: pointer; list-style: none; color: var(--purple);
+      font-weight: 600; text-decoration: underline dotted;
+    }
+    .quota-explain > summary::-webkit-details-marker { display: none; }
+    .quota-explain[open] > summary::after { content: ' ▴'; font-weight: 500; }
+    .quota-explain > summary::after { content: ' ▾'; font-weight: 500; }
+    .quota-explain p { margin: 0.4rem 0 0; }
     .acct-uid > summary {
       cursor: pointer; list-style: none; font-weight: 600; letter-spacing: 0.03em;
     }
@@ -497,22 +509,23 @@ function renderAuthPage(state: {
     .usage-saved { font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--ok); align-self: center; }
     ${SHARED_QUOTA_CSS}
   `;
+  const roster = state.accounts?.length
+    ? `<span hidden data-page-active="${escapeHtml(state.activeId ?? "")}"></span>` +
+      accountsSection(
+        state.accounts,
+        state.activeId ?? null,
+        state.maxAccounts ?? 0,
+        state.showAddForm,
+        state.quota ?? null,
+        state.singleMode ?? false,
+      ) +
+      `<script>${ACCOUNTS_BIND}</script>` +
+      `<script>${USAGE_BIND}</script>` +
+      `<script>${QUOTA_LIVE_BIND}</script>`
+    : `<button type="button" class="secondary" id="logout" style="margin-top:0.5rem">Log out</button>`;
   const inner = state.loggedIn
-    ? `${signedInCard(state.method, !!state.accounts)}${
-        state.accounts
-          ? `<span hidden data-page-active="${escapeHtml(state.activeId ?? "")}"></span>` +
-            accountsSection(
-              state.accounts,
-              state.activeId ?? null,
-              state.maxAccounts ?? 0,
-              state.showAddForm,
-              state.quota ?? null,
-            ) +
-            `<script>${ACCOUNTS_BIND}</script>` +
-            `<script>${USAGE_BIND}</script>` +
-            `<script>${QUOTA_LIVE_BIND}</script>`
-          : ""
-      }` +
+    ? sessionKicker(state.method) +
+      roster +
       (state.showAddForm
         ? signInCard(state.sessionNotice) + `<script>${SIGNIN_BIND}</script>`
         : "")
@@ -521,6 +534,7 @@ function renderAuthPage(state: {
     title: "Sign in · lumo-box",
     body: inner,
     extraCss,
+    wide: true,
     page: "auth",
     version: VERSION,
     localUi: state.localUi,
@@ -820,21 +834,19 @@ export function createAuthRouter(
           loggedIn: true,
           method: provider.method,
           localUi: isLocalRequest(req),
-          ...(accountsBlock && multiAccount.enabled
+          ...(accountsBlock?.accounts.length
             ? {
                 accounts: accountsBlock.accounts,
                 activeId: accountsBlock.activeId,
-                maxAccounts: multiAccount.maxAccounts,
+                maxAccounts: multiAccount.enabled
+                  ? multiAccount.maxAccounts
+                  : 0,
+                singleMode: !multiAccount.enabled,
+                ...(hooks.accountQuota ? { quota: hooks.accountQuota } : {}),
+                ...(addRequested && multiAccount.enabled && !rosterFull
+                  ? { showAddForm: true }
+                  : {}),
               }
-            : {}),
-          ...(hooks.accountQuota && multiAccount.enabled
-            ? { quota: hooks.accountQuota }
-            : {}),
-          ...(addRequested &&
-          accountsBlock &&
-          multiAccount.enabled &&
-          !rosterFull
-            ? { showAddForm: true }
             : {}),
         }),
       );
