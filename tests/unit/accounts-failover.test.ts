@@ -58,6 +58,45 @@ describe("decideFailover", () => {
   });
 
   it("skips accounts opted OUT of the failover rotation", () => {
+    expect(
+      decideFailover(true, {
+        ...on,
+        accounts: [{ id: "a" }, { id: "b", failover: false }, { id: "c" }],
+      }),
+    ).toBe("c");
+  });
+
+  it("routes HOME first: the primary account beats roster order", () => {
+    expect(
+      decideFailover(true, {
+        ...on,
+        currentId: "c",
+        accounts: [{ id: "a", primary: true }, { id: "b" }, { id: "c" }],
+      }),
+    ).toBe("a");
+  });
+
+  it("does not route home while the home account IS the active one", () => {
+    expect(
+      decideFailover(true, {
+        ...on,
+        accounts: [{ id: "a", primary: true }, { id: "b" }, { id: "c" }],
+      }),
+    ).toBe("b");
+  });
+
+  it("falls back to the normal strategy when home is not viable", () => {
+    expect(
+      decideFailover(true, {
+        ...on,
+        currentId: "b",
+        accounts: [{ id: "a", primary: true }, { id: "b" }, { id: "c" }],
+        candidates: [{ id: "a", depleted: true }],
+      }),
+    ).toBe("c");
+  });
+
+  it("skips opted-out AND wrap-around corner cases", () => {
     // b is opted out: a -> c.
     const roster = [{ id: "a" }, { id: "b", failover: false }, { id: "c" }];
     expect(decideFailover(true, { ...on, accounts: roster })).toBe("c");
@@ -166,6 +205,20 @@ describe("decideFailover — balanced strategy", () => {
 
   it("falls back to roster order without remaining data", () => {
     expect(decideFailover(true, balanced)).toBe("b");
+  });
+
+  it("HOME beats the balanced leader when home is viable", () => {
+    expect(
+      decideFailover(true, {
+        ...balanced,
+        currentId: "b",
+        accounts: [{ id: "a", primary: true }, { id: "b" }, { id: "c" }],
+        candidates: [
+          { id: "a", remaining: 100 },
+          { id: "c", remaining: 900 },
+        ],
+      }),
+    ).toBe("a");
   });
 
   it("unknown remaining never beats a known value", () => {

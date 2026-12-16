@@ -287,6 +287,9 @@ export class APIServer {
         setAccountFailover: async (id, enabled) => {
           await this.app.getAccountStore().setAccountFailover(id, enabled);
         },
+        setAccountPrimary: async (id) => {
+          await this.app.getAccountStore().setAccountPrimary(id);
+        },
       }),
     );
     this.expressApp.use(createUpdatesRouter());
@@ -571,6 +574,41 @@ export class APIServer {
               ? myLite
               : null;
         if (myBest === null) return;
+        // Home account beats the lead: the balanced drain stops drifting
+        // as soon as the home account offers threshold headroom again —
+        // a failover away from home is temporary by construction.
+        const home = accounts.find((a) => a.primary)?.id;
+        const homeSnap = home ? tracker?.snapshot(home) : null;
+        const homeRem = bestMessageRemaining({
+          max: homeSnap?.buckets.max?.remaining ?? null,
+          lite: homeSnap?.buckets.lite?.remaining ?? null,
+        });
+        const homeRefreshing =
+          homeSnap?.buckets.max?.refreshing ||
+          homeSnap?.buckets.lite?.refreshing;
+        if (
+          home &&
+          home !== currentId &&
+          homeRem !== null &&
+          homeRem - myBest >= threshold &&
+          !tracker?.isAnyBucketLocked(home) &&
+          !homeRefreshing
+        ) {
+          await store.activate(home);
+          await this.app.applyVaultAuth(home);
+          this.refreshAuthBindings();
+          broadcastAccountSwitched(home);
+          getMetrics()?.accountFailoversTotal.inc({
+            from: currentId,
+            to: home,
+            reason: "balanced-home",
+          });
+          logger.info(
+            { accountId: home, homeRem },
+            "Balanced switch: home account is back above the threshold",
+          );
+          return;
+        }
         const target = accounts
           .filter(
             (a) =>

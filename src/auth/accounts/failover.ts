@@ -23,7 +23,7 @@ export interface FailoverDecision {
     failoverOnQuota: boolean;
     strategy?: "sequential" | "balanced";
   };
-  accounts: Pick<AccountMeta, "id" | "failover">[];
+  accounts: Pick<AccountMeta, "id" | "failover" | "primary">[];
   currentId: string | null;
   /** Optional live view (QuotaTracker); callers without a tracker pass
    * nothing and the plain round-robin applies. */
@@ -60,6 +60,11 @@ export function decideFailover(
       !candidates.get(id)?.depleted,
   );
   if (viable.length === 0) return null;
+  // Home account beats every strategy: whatever the box switched to
+  // after a quota wall, the next failover routes back home as soon as
+  // the home account is viable again.
+  const home = decision.accounts.find((a) => a.primary)?.id;
+  if (home && viable.includes(home)) return home;
   if (decision.config.strategy === "balanced") {
     const leader = pickHighestRemaining(viable, candidates);
     if (leader) return leader;

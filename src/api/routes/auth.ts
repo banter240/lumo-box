@@ -75,6 +75,9 @@ export interface AuthRouterHooks {
   /** Failover opt-out: false removes the account from the failover
    * rotation and the re-probe hunt. */
   setAccountFailover?: (id: string, enabled: boolean) => Promise<void>;
+  /** Make this account the HOME account: first failover target and the
+   * balanced drain's resting point. Exactly one account holds the flag. */
+  setAccountPrimary?: (id: string) => Promise<void>;
   /** Cosmetic label rename; manifest-only, never touches slots or the
    * active session. */
   onAccountRenamed?: (id: string, label: string) => Promise<string>;
@@ -215,6 +218,7 @@ function accountsSection(
           </div>
           <div class="acct-ctl">
             ${!singleMode ? `<button type="button" class="secondary acct-up" title="Earlier in the failover round"${i > 0 ? "" : " disabled"}>▲</button><button type="button" class="secondary acct-down" title="Later in the failover round"${i < accounts.length - 1 ? "" : " disabled"}>▼</button>` : ""}
+            ${!singleMode && !active ? `<button type="button" class="secondary acct-primary${a.primary ? " acct-primary-on" : ""}" title="${a.primary ? "Home account: the first failover target and the balanced drain's resting point" : "Make this the home account: the first failover target — every failover away from home routes back here as soon as it has quota again"}">${a.primary ? "★" : "☆"}</button>` : ""}
             ${!singleMode && !active ? `<button type="button" class="secondary acct-use">Use</button>` : ""}
             <button type="button" class="secondary acct-rename" title="Rename account">Rename</button>
             ${singleMode ? `<button type="button" class="secondary" id="logout" title="Log out (revokes the session)">Log out</button>` : `<button type="button" class="secondary acct-remove" title="Remove account">✕</button>`}
@@ -290,6 +294,10 @@ list.addEventListener('click',function(ev){
     __acctPost(id,'reorder',{delta:btn.classList.contains('acct-up')?-1:1});return;
   }
   if(btn.classList.contains('acct-use')){__acctPost(id,'activate');return;}
+  if(btn.classList.contains('acct-primary')){
+    __acctPost(id,'primary',null,function(){btn.disabled=false;});
+    return;
+  }
   if(btn.classList.contains('acct-rename')){
     var label=row.querySelector('.acct-name');
     var current=label?label.textContent:id;
@@ -519,6 +527,8 @@ function renderAuthPage(state: {
     .usage-floor input { width: 5.5rem; padding: 0.3rem 0.45rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card, #1d1a26); color: var(--text); font: 600 0.82rem/1.2 system-ui, sans-serif; }
     .usage-failover { font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--muted); display: flex; align-items: center; gap: 0.3rem; cursor: pointer; }
     .usage-failover input { accent-color: var(--ok); }
+  .acct-primary { color: var(--muted); }
+  .acct-primary-on { color: var(--brand, #6d4aff); }
     .usage-saved { font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--ok); align-self: center; }
     ${SHARED_QUOTA_CSS}
   `;
@@ -1130,6 +1140,30 @@ export function createAuthRouter(
         res.status(400).json({ error: message });
       }
     },
+  );
+
+  router.post(
+    "/auth/accounts/:id/primary",
+    gatedOnMultiAccount(async (req: Request, res: Response) => {
+      const id = String(req.params.id ?? "");
+      if (!hooks.setAccountPrimary) {
+        res.status(500).json({
+          error: "Account home selection is not wired on this server",
+        });
+        return;
+      }
+      try {
+        await hooks.setAccountPrimary(id);
+        res.json({ success: true, id });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Setting the home account failed";
+        logger.error({ error, accountId: id }, "Setting home account failed");
+        res.status(400).json({ error: message });
+      }
+    }),
   );
 
   router.post(
