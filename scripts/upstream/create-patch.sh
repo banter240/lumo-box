@@ -50,18 +50,25 @@ if [ ! -s "$TEMP_FILE" ]; then
     exit 1
 fi
 
-# Create patch with DEP-3 header
+# Create patch with DEP-3 header. An EXISTING patch keeps its hand-
+# maintained header (Description prose, Author, Origin) — only the diff
+# body is regenerated. New patches get the minimal starter header.
 echo "Creating patch: ${PATCH_FILE}"
 
-cat > "$PATCH_FILE" << EOF
+if [ -f "$PATCH_FILE" ]; then
+    # Preserve everything before the first diff marker.
+    awk '/^diff --git|^--- a\//{exit} {print}' "$PATCH_FILE" > "$PATCH_FILE.new"
+    printf '%s\n' "" >> "$PATCH_FILE.new"
+    mv "$PATCH_FILE.new" "$PATCH_FILE"
+else
+    cat > "$PATCH_FILE" << EOF
 Description: ${DESCRIPTION}
 Origin: vendor
+Author: lumo-box
 ---
- ${FILE_PATH} | 0 +
- 1 file changed
 
-diff --git a/${FILE_PATH} b/${FILE_PATH}
 EOF
+fi
 
 # Append the diff
 diff -u "$TEMP_FILE" "$LOCAL_FILE" \

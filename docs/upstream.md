@@ -8,7 +8,7 @@ This document is for contributors maintaining the integration with Proton's WebC
 
 - **Repository:** https://github.com/ProtonMail/WebClients
 - **Branch:** `main`
-- **Last sync:** commit `359186e6c832e32c1006d910267a4a6d9d5f4415` — 2026-12-11 (updated by `sync.sh`; the authoritative pins are `scripts/upstream/last-sync-commit` and the per-package `UPSTREAM` files)
+- **Last sync:** commit `7ebe4547b3a6706fd67bdd041f1d8c5e5381318b` — 2026-12-15 (updated by `sync.sh`; the authoritative pins are `scripts/upstream/last-sync-commit` and the per-package `UPSTREAM` files)
 - **Paths:**
   - `applications/lumo/src/app/` - Lumo application code
   - `packages/lumo-api-client/` - Extracted Lumo API client package (successor of the former

@@ -1,7 +1,9 @@
-Description: Keep local initialization slice: setLumoUserSettingsBootstrapped/setRemoteUserSettingsUndecryptable actions and pullSpaces wiring are not ported (web-app boot orchestration; the Node bridge initializes differently).
-Author: lumo-tamer
-Origin: other
+Description: Node.js-adapted redux init slice (drop UI-only wiring)
+Origin: vendor
 ---
+ redux/slices/meta/initialization.ts | 0 +
+ 1 file changed
+
 diff --git a/redux/slices/meta/initialization.ts b/redux/slices/meta/initialization.ts
 --- a/redux/slices/meta/initialization.ts
 +++ b/redux/slices/meta/initialization.ts

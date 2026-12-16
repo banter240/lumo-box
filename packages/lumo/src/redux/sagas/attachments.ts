@@ -53,17 +53,24 @@ import {
 import { addIdMapEntry } from '../slices/core/idmap';
 import type { LumoState } from '../store';
 import { waitForMapping } from './idmap';
-import { ClientError, RETRY_PUSH_EVERY_MS, callWithRetry, isClientError, isConflictClientError } from './index';
+import { ClientError, RETRY_PUSH_EVERY_MS, callWithRetry, isClientError, isConflictClientError , reportLocalSaveFailure } from './index';
 import { waitForSpace } from './spaces';
 
 /*** helpers ***/
 
-function* saveDirtyAttachment(serializedAttachment: SerializedAttachment): SagaIterator {
+function* saveDirtyAttachment(serializedAttachment: SerializedAttachment): SagaIterator<boolean> {
     console.log('Saga triggered: saveDirtyAttachment', serializedAttachment);
     const dbApi: DbApi = yield getContext('dbApi');
-    yield call([dbApi, dbApi.updateAttachment], serializedAttachment, {
-        dirty: true,
-    });
+    // A failed local write, e.g. storage quota exceeded, must not block the upload.
+    try {
+        yield call([dbApi, dbApi.updateAttachment], serializedAttachment, {
+            dirty: true,
+        });
+        return true;
+    } catch (e) {
+        yield call(reportLocalSaveFailure, 'saveDirtyAttachment', e);
+        return false;
+    }
 }
 
 function* clearDirtyIfUnchanged(serializedAttachment: SerializedAttachment): SagaIterator<boolean> {
@@ -370,7 +377,11 @@ export function* pushAttachment({ payload }: { payload: PushAttachmentRequest })
             // Still need to save to IndexedDB if not already there (e.g., after pullSpaces creates idmap)
             if (!idbAttachment) {
                 console.log(`pushAttachment: saving attachment ${localId} on IDB since it is not present there`);
-                yield call([dbApi, dbApi.updateAttachment], serializedAttachment, { dirty: false });
+                try {
+                    yield call([dbApi, dbApi.updateAttachment], serializedAttachment, { dirty: false });
+                } catch (e) {
+                    yield call(reportLocalSaveFailure, 'pushAttachment', e);
+                }
                 yield put(pushAttachmentSuccess(payload));
             } else {
                 yield put(pushAttachmentNoop(payload));
@@ -379,13 +390,13 @@ export function* pushAttachment({ payload }: { payload: PushAttachmentRequest })
         }
 
         // Save the attachment to IndexedDB with a dirty flag
-        yield call(saveDirtyAttachment, serializedAttachment);
+        const savedLocally: boolean = yield call(saveDirtyAttachment, serializedAttachment);
 
         // Always use POST for attachments (which are assets), never PUT
         const entry: IdMapEntry = yield call(callWithRetry, httpPostAttachment, [serializedAttachment, priority]);
 
         // Finish
-        const updated: boolean = yield call(clearDirtyIfUnchanged, serializedAttachment);
+        const updated: boolean = !savedLocally || (yield call(clearDirtyIfUnchanged, serializedAttachment));
         if (updated) {
             yield put(pushAttachmentSuccess({ ...payload, attachment, serializedAttachment, entry }));
         } else {

@@ -1,19 +1,9 @@
 Description: Adapt upstream redux sagas/attachments.ts for lumo-box runtime
- Local derivative of upstream dca07ffb redux/sagas/attachments.ts.
- .
- Not ported from upstream (modules do not exist in this workspace,
- deliberate non-adoption — see docs/HANDOFF-upstream-sync-rest.md):
- meta/errors slice (addResourceLimitError), lib/generatedArtifactAttachment,
- lib/serializeCachedAttachment, constants/limits imports,
- conversationPullState wiring kept from earlier port, spaces
- pagination is a local feature upstream does not have.
- Kept local deviations: attachmentDataCache binary restore,
- waitForAttachment/serializeAttachmentSaga exports, sagaErrors
- re-imported from './index' barrel (local sagas import from there),
- isProject flag instead of SpaceType.Project checks where applicable.
-Author: lumo-tamer
-Origin: other
+Origin: vendor
 ---
+ redux/sagas/attachments.ts | 0 +
+ 1 file changed
+
 diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
 --- a/redux/sagas/attachments.ts
 +++ b/redux/sagas/attachments.ts
@@ -42,7 +32,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
  import { attachmentDataCache } from '../../services/attachmentDataCache';
  import {
      type Attachment,
-@@ -55,17 +51,9 @@
+@@ -55,18 +51,9 @@
      unindexAttachmentRequest,
  } from '../slices/core/attachments';
  import { addIdMapEntry } from '../slices/core/idmap';
@@ -56,12 +46,13 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
 -    isClientError,
 -    isConflictClientError,
 -    isLimitReachedError,
+-    reportLocalSaveFailure,
 -} from './sagaErrors';
-+import { ClientError, RETRY_PUSH_EVERY_MS, callWithRetry, isClientError, isConflictClientError } from './index';
++import { ClientError, RETRY_PUSH_EVERY_MS, callWithRetry, isClientError, isConflictClientError , reportLocalSaveFailure } from './index';
  import { waitForSpace } from './spaces';
  
  /*** helpers ***/
-@@ -131,7 +119,23 @@
+@@ -139,7 +126,23 @@
      };
  }
  
@@ -86,7 +77,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
      attachment: Attachment,
      spaceDek?: AesGcmCryptoKey
  ): SagaIterator<SerializedAttachment> {
-@@ -154,9 +158,16 @@
+@@ -162,9 +165,16 @@
          spaceDek_ = yield call(getSpaceDek, space);
      }
  
@@ -105,7 +96,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
          spaceDek_
      );
      if (!serializedAttachment) {
-@@ -217,18 +228,16 @@
+@@ -225,18 +235,16 @@
  export function* softDeleteAttachmentFromRemote({ payload: localId }: { payload: AttachmentId }): SagaIterator<any> {
      console.log('Saga triggered: softDeleteAttachmentFromRemote', localId);
      const dbApi: DbApi = yield getContext('dbApi');
@@ -126,7 +117,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
      yield put(unindexAttachmentRequest({ id: localId })); // Index
  
      // Trigger push to sync deletion to server
-@@ -260,11 +269,7 @@
+@@ -268,11 +276,7 @@
  
  /*** sync: local -> remote ***/
  
@@ -139,7 +130,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
      console.log('Saga triggered: httpPostAttachment', serializedAttachment);
      const type: ResourceType = 'attachment';
      const { id: localId, spaceId: localSpaceId } = serializedAttachment;
-@@ -274,7 +279,7 @@
+@@ -282,7 +286,7 @@
      }
  
      const remoteSpaceId: RemoteId = yield call(waitForMapping, 'space', localSpaceId);
@@ -148,9 +139,9 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
      const lumoApi: LumoApi = yield getContext('lumoApi');
      const remoteId = yield call([lumoApi, lumoApi.postAttachment], attachmentToApi, priority);
      if (!remoteId) {
-@@ -376,22 +381,8 @@
+@@ -388,22 +392,8 @@
          // Save the attachment to IndexedDB with a dirty flag
-         yield call(saveDirtyAttachment, serializedAttachment);
+         const savedLocally: boolean = yield call(saveDirtyAttachment, serializedAttachment);
  
 -        // Tag AI-generated images and artifact assets for /assets/generated listing.
 -        const isGeneratedImage = attachment.role === 'assistant' && attachment.mimeType?.startsWith('image/');
@@ -171,8 +162,8 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
 +        const entry: IdMapEntry = yield call(callWithRetry, httpPostAttachment, [serializedAttachment, priority]);
  
          // Finish
-         const updated: boolean = yield call(clearDirtyIfUnchanged, serializedAttachment);
-@@ -408,17 +399,6 @@
+         const updated: boolean = !savedLocally || (yield call(clearDirtyIfUnchanged, serializedAttachment));
+@@ -420,17 +410,6 @@
                  // 409: the asset already exists remotely, there is nothing left to sync
                  yield call(clearDirtyUnconditionally, localId);
              }
@@ -190,7 +181,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
              yield put(pushAttachmentFailure({ ...payload, error: `${e}` }));
              yield put(setAttachmentError({ id: localId, error: `${e}` }));
          } else {
-@@ -448,23 +428,6 @@
+@@ -460,23 +439,6 @@
          return;
      }
  
@@ -214,7 +205,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
      // The attachment has no data, but we save the remote id, this will be used for pulling it from remote.
      const entry: IdMapEntry = { type: 'attachment', localId, remoteId };
      yield put(addIdMapEntry({ ...entry, saveToIdb: true }));
-@@ -540,23 +503,7 @@
+@@ -552,23 +514,7 @@
          return;
      }
      const cleanRemote = cleanAttachment(deserializedRemoteAttachment);
@@ -238,7 +229,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
      if (localAttachment) {
          const cleanLocal = cleanAttachment(localAttachment);
          if (isEqual(cleanRemote, cleanLocal)) {
-@@ -584,6 +531,7 @@
+@@ -596,6 +542,7 @@
  
      // Update locally
      yield put(addAttachment(cleanRemote)); // Redux
@@ -246,7 +237,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
      yield call([dbApi, dbApi.updateAttachment], remoteAttachment, { dirty: false }); // IDB
      yield put(indexAttachmentRequest(cleanRemote)); // Index
  }
-@@ -597,40 +545,17 @@
+@@ -609,40 +556,17 @@
      yield put(setAttachmentLoading(localId));
  
      try {
@@ -288,7 +279,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
          yield put(pullAttachmentSuccess(result));
      } catch (e) {
          console.error(`pullAttachment: Error pulling attachment ${localId}:`, e);
-@@ -666,19 +591,6 @@
+@@ -678,19 +602,6 @@
  
      // Compare with object in IDB
      const idbAttachment: SerializedAttachment | undefined = yield call([dbApi, dbApi.getAttachmentById], localId);
@@ -308,7 +299,7 @@ diff --git a/redux/sagas/attachments.ts b/redux/sagas/attachments.ts
      if (idbAttachment && idbAttachment.encrypted) {
          console.log(
              `considerRequestingFullAttachment: Attachment ${localId} is already filled locally, not requesting`
-@@ -747,16 +659,14 @@
+@@ -759,16 +670,14 @@
      console.log('Saga triggered: unindexAttachment', localId);
      const userId: string | undefined = yield select((state: LumoState) => state.user?.value?.ID);
      if (!userId) return;

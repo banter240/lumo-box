@@ -1,7 +1,9 @@
-Description: Keep local remote/conversion: crypto import rewrites (@protontech/crypto -> @proton/crypto/lib) and spaceType inference removed (local Space keeps isProject flag); wire format identical.
-Author: lumo-tamer
-Origin: other
+Description: Node.js-adapted remote/conversion.ts (serializeCachedAttachment et al.)
+Origin: vendor
 ---
+ remote/conversion.ts | 0 +
+ 1 file changed
+
 diff --git a/remote/conversion.ts b/remote/conversion.ts
 --- a/remote/conversion.ts
 +++ b/remote/conversion.ts

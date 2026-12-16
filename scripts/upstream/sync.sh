@@ -5,6 +5,13 @@
 #
 # Fetches files directly from GitHub without requiring a local clone.
 #
+# NOTE on formatting: synced files keep the UPSTREAM raw style (single
+# quotes, upstream import wrapping). Our own src/ tree is prettier-
+# formatted (double quotes) — that split is deliberate. Do NOT add a
+# prettier pass here: the patches are recorded against raw upstream
+# bytes, and reformatting would create thousands of noise diff lines on
+# every sync.
+#
 # NOTE on upstream layout: Proton extracted the Lumo API client into the
 # packages/lumo-api-client/ directory. The former application files
 # (applications/lumo/src/app/lib/lumo-api-client/*, keys.ts) are gone.
@@ -492,6 +499,42 @@ echo -e "\n${BLUE}Checking upstream files...${NC}"
 declare -a CHANGED_FILES=()
 declare -a FAILED_FILES=()
 
+# Patch backing for the check phase: apply our local delta to the fresh
+# upstream download so the diff against the (patched) local file reports
+# only REAL upstream movement. Without this every patched file flags as
+# changed on every check — the local delta is the normal state. The
+# patches are recorded against the UPSTREAM_DIR layout and the download
+# tree under TEMP_DIR mirrors it exactly, so the same -d/-p apply works.
+patch_file_for() {
+    local rel="$1"
+    local stem="${rel%.ts}"
+    stem="$(echo "$stem" | sed 's|/|-|g')"
+    local candidate="${PATCHES_DIR}/${stem}.patch"
+    [ -f "$candidate" ] && echo "$candidate" && return 0
+    # Second chance: run the series and take the first patch that
+    # touches this exact file path in its diff header.
+    local series_file="${PATCHES_DIR}/series"
+    if [ -f "$series_file" ]; then
+        local p
+        while IFS= read -r p; do
+            [ -f "${PATCHES_DIR}/$p" ] || continue
+            if grep -q "^--- a/${rel}$\|^+++ b/${rel}$\|^diff --git a/${rel} b/${rel}$" \
+                "${PATCHES_DIR}/$p" 2>/dev/null; then
+                echo "${PATCHES_DIR}/$p"
+                return 0
+            fi
+        done < "$series_file"
+    fi
+    return 1
+}
+
+apply_delta_to_download() {
+    local rel="$1" temp_root="$2"
+    local pf
+    pf="$(patch_file_for "$rel")" || return 0
+    patch -d "$temp_root" -p1 --forward -s --merge < "$pf" 2>/dev/null || true
+}
+
 for file_path in "${LUMO_FILES[@]}"; do
     local_file="${UPSTREAM_DIR}/${file_path}"
     temp_file="${TEMP_DIR}/${file_path}"
@@ -506,7 +549,14 @@ for file_path in "${LUMO_FILES[@]}"; do
     rewrite_aliases "$temp_file"
 
     if [ -f "$local_file" ]; then
-        if ! diff -q "$temp_file" "$local_file" >/dev/null 2>&1; then
+        # Strip our local delta off the comparison: apply the patch to
+        # the fresh download first, THEN diff against the patched local
+        # file. Only genuine upstream movement survives.
+        patched_file="${TEMP_DIR}/patched/${file_path}"
+        mkdir -p "$(dirname "$patched_file")"
+        cp "$temp_file" "$patched_file"
+        apply_delta_to_download "$file_path" "${TEMP_DIR}/patched"
+        if ! diff -q "$patched_file" "$local_file" >/dev/null 2>&1; then
             echo -e "  ${YELLOW}~${NC} $file_path"
             CHANGED_FILES+=("$file_path")
         fi
@@ -947,6 +997,16 @@ if ! npx tsc --noEmit -p tsconfig.json; then
     echo ""
     echo "Resolve the errors by hand (merge our shim divergence with the"
     echo "upstream change), then re-run this script to refresh the pin."
+    echo ""
+    echo "Conflict resolution recipe (files carry <<<</=====/>>>> markers,"
+    echo "companions as .orig/.rej beside them):"
+    echo "  1. OUR side  = git show HEAD:packages/lumo/src/<file>  (patched old state)"
+    echo "  2. UPSTREAM  = raw.githubusercontent.com/.../main/applications/lumo/src/app/<file>"
+    echo "  3. Merge: take the upstream BODY, re-apply our delta (imports from"
+    echo "     the local barrel './index', Node-only shims, removed UI modules)"
+    echo "  4. Regenerate the affected patches AFTER the tree typechecks:"
+    echo "       bash scripts/upstream/create-patch.sh <file-under-packages/lumo/src> 'desc'"
+    echo "     create-patch now PRESERVES the existing DEP-3 header."
     echo ""
     echo "To roll back cleanly:"
     echo "  git checkout -- packages/lumo/src packages/proton/src"

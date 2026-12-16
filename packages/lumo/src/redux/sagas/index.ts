@@ -182,6 +182,7 @@ export {
   isConflictClientError,
   isLimitReachedError,
   callWithRetry,
+  reportLocalSaveFailure,
 } from "./sagaErrors";
 
 export type SagaReturnType<F extends (...args: any[]) => any> =
@@ -260,13 +261,15 @@ export function* loadReduxFromIdb(): SagaIterator {
       dbApi.getAllConversations(),
       dbApi.getAllMessages(),
       dbApi.getAllAttachmentIds(),
-    ]).then(([idMapEntries, spaces, conversations, messages, attachmentIds]) => ({
-      idMapEntries,
-      spaces,
-      conversations,
-      messages,
-      attachmentIds,
-    }));
+    ]).then(
+      ([idMapEntries, spaces, conversations, messages, attachmentIds]) => ({
+        idMapEntries,
+        spaces,
+        conversations,
+        messages,
+        attachmentIds,
+      }),
+    );
 
   const allIdbData = yield call(getAllIdbData);
   const { idMapEntries, spaces, conversations, messages } = allIdbData;

@@ -1,17 +1,9 @@
-Description: Preserve local spaces pagination on upstream spaces slice
- Local derivative of upstream dca07ffb redux/slices/core/spaces.ts.
- .
- Kept local deviations:
- - pullSpacesPageResponse action + reducer case: server-side pagination
-   of the spaces list (ListSpacesRemote pages) — local feature upstream
-   does not have; the patched redux-sagas-spaces.ts consumes it
- .
- Not ported from upstream: meta/errors slice wiring (module not
- present in this workspace), SpaceType inference (local Space type
- keeps the isProject flag).
-Author: lumo-tamer
-Origin: other
+Description: Node.js-adapted spaces slice for lumo-box runtime
+Origin: vendor
 ---
+ redux/slices/core/spaces.ts | 0 +
+ 1 file changed
+
 diff --git a/redux/slices/core/spaces.ts b/redux/slices/core/spaces.ts
 --- a/redux/slices/core/spaces.ts
 +++ b/redux/slices/core/spaces.ts

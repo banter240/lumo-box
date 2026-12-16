@@ -1,30 +1,10 @@
-Description: Fix IndexedDB transaction auto-commit issues for indexeddbshim
- indexeddbshim (used for Node.js IndexedDB support via SQLite) auto-commits
- transactions when awaiting promises that don't involve IDB operations.
- This causes "transaction inactive" errors when upstream code uses shared
- transactions across multiple async operations.
- .
- Changes against the 2026-12 upstream db.ts (regenerated after the skills/
- recovery-stores sync — the soft-delete noop hunks of the previous patch
- were adopted by upstream itself and are therefore gone):
- - deleteAllData: Use Promise.all instead of sequential .then() chains
- - addRemoteId: Use separate transactions for validation and write,
-   promise-based instead of the executor anti-pattern
- - softDeleteSpaceCascade: Batch operations with Promise.all
- .
- 2026-12-11 addition (prod crash fix, slot-3020): a push saga hitting an
- auto-committed shared tx during the 2501 space cascade killed the whole
- bridge via unhandledRejection -> process.exit. Layered mitigation:
- - StoreOperations.healTx: detect dead shared transactions via the shim's
-   __active/__handlerActive/__committed flags and transparently reopen a
-   fresh transaction (covers add/update/getById/getAll/filter/delete/...)
- - StoreOperations add/update: error-driven retry on a fresh tx when
-   TransactionInactiveError slips through the flag check (engines without
-   shim flags: browsers, fake-indexeddb)
- - executeWithRetry: treat TransactionInactiveError as retriable with a
-   short backoff instead of letting it kill the calling saga
-Origin: other
+Description: Extend upstream indexedDb/db.ts with the healTx transaction repair
+Origin: vendor
 ---
+ indexedDb/db.ts | 0 +
+ 1 file changed
+
+diff --git a/indexedDb/db.ts b/indexedDb/db.ts
 --- a/indexedDb/db.ts
 +++ b/indexedDb/db.ts
 @@ -1,357 +1,517 @@

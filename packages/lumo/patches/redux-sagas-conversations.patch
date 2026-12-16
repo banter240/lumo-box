@@ -1,19 +1,9 @@
 Description: Adapt upstream redux sagas/conversations.ts for lumo-box runtime
- Local derivative of upstream dca07ffb redux/sagas/conversations.ts.
- .
- Not ported from upstream (modules do not exist in this workspace,
- deliberate non-adoption — see docs/HANDOFF-upstream-sync-rest.md):
- meta/errors slice (addResourceLimitError), lib/generatedArtifactAttachment,
- lib/serializeCachedAttachment, constants/limits imports,
- conversationPullState wiring kept from earlier port, spaces
- pagination is a local feature upstream does not have.
- Kept local deviations: attachmentDataCache binary restore,
- waitForAttachment/serializeAttachmentSaga exports, sagaErrors
- re-imported from './index' barrel (local sagas import from there),
- isProject flag instead of SpaceType.Project checks where applicable.
-Author: lumo-tamer
-Origin: other
+Origin: vendor
 ---
+ redux/sagas/conversations.ts | 0 +
+ 1 file changed
+
 diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
 --- a/redux/sagas/conversations.ts
 +++ b/redux/sagas/conversations.ts
@@ -39,7 +29,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
  import type {
      GetConversationRemote,
      IdMapEntry,
-@@ -17,53 +15,43 @@
+@@ -17,60 +15,44 @@
      RemoteId,
      ResourceType,
  } from '../../remote/types';
@@ -103,7 +93,14 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
 -import type { LumoState } from '../store';
 -import { considerRequestingFullMessage } from './conversationMessageCoordination';
 -import { waitForMapping } from './idmap';
--import { ClientError, RETRY_PUSH_EVERY_MS, callWithRetry, isClientError, isLimitReachedError } from './sagaErrors';
+-import {
+-    ClientError,
+-    RETRY_PUSH_EVERY_MS,
+-    callWithRetry,
+-    isClientError,
+-    isLimitReachedError,
+-    reportLocalSaveFailure,
+-} from './sagaErrors';
 -import { waitForSpace } from './spaces';
 +import { conversationPullSettled, conversationPullStarted } from '../slices/conversationPullState';
 +import {addIdMapEntry} from '../slices/core/idmap';
@@ -112,11 +109,12 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
 +import {waitForMapping} from './idmap';
 +import {callWithRetry, ClientError, isClientError, RETRY_PUSH_EVERY_MS} from './index';
 +import {considerRequestingFullMessage} from './messages';
++import { isLimitReachedError, reportLocalSaveFailure } from './sagaErrors';
 +import {waitForSpace} from './spaces';
  
  /*** helpers ***/
  
-@@ -103,7 +91,23 @@
+@@ -117,7 +99,23 @@
      }
  }
  
@@ -141,7 +139,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
      conversation: Conversation,
      spaceDek?: AesGcmCryptoKey
  ): SagaIterator<SerializedConversation> {
-@@ -148,20 +152,22 @@
+@@ -162,20 +160,22 @@
          spaceDek_ = yield call(getSpaceDek, space);
      }
  
@@ -171,7 +169,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
  }
  
  export function* softDeleteConversationFromRemote({
-@@ -171,18 +177,15 @@
+@@ -185,18 +185,15 @@
  }): SagaIterator<any> {
      console.log('Saga triggered: softDeleteConversationFromRemote', localId);
      const dbApi: DbApi = yield getContext('dbApi');
@@ -192,7 +190,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
  
      // Trigger push to sync deletion to server
      console.log(`softDeleteConversationFromLocal: triggering push for deleted conversation ${localId}`);
-@@ -268,9 +271,10 @@
+@@ -282,9 +279,10 @@
      const { id: localId } = payload;
      const priority = payload.priority || 'urgent';
  
@@ -206,7 +204,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
          yield put(pushConversationSuccess(payload));
          return;
      }
-@@ -332,19 +336,7 @@
+@@ -346,19 +344,7 @@
      } catch (e) {
          // Retry unless it's a 4xx client error (in which case we expect retrying to fail again)
          console.error(e);
@@ -227,7 +225,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
              yield put(pushConversationFailure({ ...payload, error: `${e}` }));
          } else {
              yield put(pushConversationNeedsRetry(payload));
-@@ -383,22 +375,10 @@
+@@ -397,22 +383,10 @@
          return;
      }
      const cleanRemote = cleanConversation(deserializedRemoteConversation);
@@ -251,7 +249,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
              console.log('refreshConversationFromRemote: received conv is the same as the one in Redux, noop');
              return;
          }
-@@ -413,17 +393,6 @@
+@@ -427,17 +401,6 @@
              );
              return;
          }
@@ -269,7 +267,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
          const cleanSerializedRemote = cleanSerializedConversation(remoteConversation);
          const cleanSerializedLocal = cleanSerializedConversation(idbConversation);
          if (isEqual(cleanSerializedRemote, cleanSerializedLocal)) {
-@@ -433,7 +402,8 @@
+@@ -447,7 +410,8 @@
      }
  
      // Update locally
@@ -279,7 +277,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
      yield call([dbApi, dbApi.updateConversation], remoteConversation, { dirty: false }); // IDB
  }
  
-@@ -448,11 +418,11 @@
+@@ -462,11 +426,11 @@
      try {
          const lumoApi: LumoApi = yield getContext('lumoApi');
          const remoteId: RemoteId | undefined = yield select((s: LumoState) => s.idmap.local2remote[type][localId]);
@@ -292,7 +290,7 @@ diff --git a/redux/sagas/conversations.ts b/redux/sagas/conversations.ts
          if (!conversation) {
              console.log(`GET ${type} ${localId}: Cannot GET a conversation that isn't yet pushed to the server`);
              return;
-@@ -482,52 +452,3 @@
+@@ -496,52 +460,3 @@
          }
      }
  }

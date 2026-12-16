@@ -1,16 +1,7 @@
-Description: Adapt selectors for Node.js
- Removes react-redux Selector type and UI-only selectors/imports
- (personalization, username initials, schedules, chat history, generated
- images, sidepanel date groups) — the lumo-box runtime has no React UI.
- Adds Node-friendly masterKeyState selectors (selectMasterKeyState,
- selectMasterKey as Base64 | undefined narrowing helper,
- selectMasterKeysBundle as a plain function — upstream switched to
- reselect's createSelector, we keep it dependency-free).
- LumoSelector type is (state) => T instead of react-redux Selector.
- .sort() instead of .toSorted() for older Node runtimes.
-Origin: other
+Description: Node.js-adapted redux selectors (drop react-redux/UI-only parts)
+Origin: vendor
 ---
- redux/selectors.ts | 0
+ redux/selectors.ts | 0 +
  1 file changed
 
 diff --git a/redux/selectors.ts b/redux/selectors.ts

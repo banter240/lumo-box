@@ -1,13 +1,9 @@
-Description: Keep local date util without @proton/shared i18n dependencies
- Local derivative of upstream dca07ffb util/date.ts.
- .
- Not ported from upstream: formatShortDate + @proton/shared i18n
- imports (@proton/shared/lib/date/formatIntlDate, /i18n) — UI-side
- formatting that the Node bridge does not use and whose shim modules
- are not vendored in this workspace.
-Author: lumo-tamer
-Origin: other
+Description: Node.js-adapted util/date.ts (drop UI-only i18n helpers)
+Origin: vendor
 ---
+ util/date.ts | 0 +
+ 1 file changed
+
 diff --git a/util/date.ts b/util/date.ts
 --- a/util/date.ts
 +++ b/util/date.ts

@@ -1,35 +1,13 @@
-Description: Adapt upstream redux sagas index for lumo-box runtime
- Upstream file (2026-12, dca07ffb) with lumo-box-specific adaptations:
- .
- Upstream features adopted in this regeneration:
- - getAllIdbData no longer loads assets and fetches only attachment ids;
-   attachments are deserialized lazily by id to keep a single payload
-   in memory
- .
- Kept lumo-box deviations:
- - getAllIdbData uses Promise.all with one transaction per store:
-   indexeddbshim auto-commits shared transactions at the first await
-   (see docs/upstream-storage-research.md)
- - spaces pagination: pullSpacesPageResponse/processPullSpacesPage
-   watchers (local spaces.ts derivative) instead of upstream pullSpaces.ts
- - sagaErrors re-exports: local sagas import retry/error primitives
-   from this barrel instead of upstream's messageLimit wiring
- - space.isProject flag instead of SpaceType.Project
- - exports for loadReduxFromIdb/noRaceSameId/dedupSameId/etc. used by
-   src/conversations/init.ts and mock-store
- .
- Upstream-only wiring deliberately NOT ported (modules do not exist here):
- guestMigrationSaga, messageLimit sagas/slice, moveConversation,
- pullSpaces saga module, artifactAssets sync, meta/errors slice,
- expireConversations, migrateSpaceMasterKeyIfNeeded watcher,
- Sentry traceError reporting (Node runtime, skip-listed).
-Author: lumo-tamer
-Origin: other
+Description: Adapt upstream redux sagas barrel for lumo-box runtime
+Origin: vendor
 ---
+ redux/sagas/index.ts | 0 +
+ 1 file changed
+
 diff --git a/redux/sagas/index.ts b/redux/sagas/index.ts
 --- a/redux/sagas/index.ts
 +++ b/redux/sagas/index.ts
-@@ -1,364 +1,397 @@
+@@ -1,364 +1,400 @@
  // Redux sagas for handling async operations and side effects
 -import type { Saga, SagaIterator } from 'redux-saga';
 -import { all, call, cancel, getContext, put, select, spawn, take, takeEvery, takeLeading } from 'redux-saga/effects';
@@ -393,6 +371,7 @@ diff --git a/redux/sagas/index.ts b/redux/sagas/index.ts
 +  isConflictClientError,
 +  isLimitReachedError,
 +  callWithRetry,
++  reportLocalSaveFailure,
 +} from "./sagaErrors";
  
 -export { setRetryPushEveryMs } from './sagaErrors';
@@ -569,13 +548,15 @@ diff --git a/redux/sagas/index.ts b/redux/sagas/index.ts
 +      dbApi.getAllConversations(),
 +      dbApi.getAllMessages(),
 +      dbApi.getAllAttachmentIds(),
-+    ]).then(([idMapEntries, spaces, conversations, messages, attachmentIds]) => ({
-+      idMapEntries,
-+      spaces,
-+      conversations,
-+      messages,
-+      attachmentIds,
-+    }));
++    ]).then(
++      ([idMapEntries, spaces, conversations, messages, attachmentIds]) => ({
++        idMapEntries,
++        spaces,
++        conversations,
++        messages,
++        attachmentIds,
++      }),
++    );
  
 -    const spaceDekMapByConversation: Record<ConversationId, AesGcmCryptoKey> = {};
 -    for (const serializedConversation of conversations) {
@@ -764,7 +745,7 @@ diff --git a/redux/sagas/index.ts b/redux/sagas/index.ts
  }
  
  /**
-@@ -366,139 +399,153 @@
+@@ -366,139 +402,153 @@
   * Runs after attachments are loaded from IDB to ensure they're indexed for RAG.
   */
  function* reindexUploadedAttachments(): SagaIterator {
@@ -1031,7 +1012,7 @@ diff --git a/redux/sagas/index.ts b/redux/sagas/index.ts
          function*() { yield takeEvery(pushSpaceRequest, noRaceSameId(pushSpace))},
          function*() { yield takeEvery(pushSpaceSuccess, logPushSpaceSuccess)},
          function*() { yield takeEvery(pushSpaceFailure, logPushSpaceFailure)},
-@@ -508,6 +555,7 @@
+@@ -508,6 +558,7 @@
          function*() { yield takeEvery(pullSpaceSuccess, processPullSpaceResult)},
          function*() { yield takeEvery(pullSpaceFailure, logPullSpaceFailure)},
          function*() { yield takeLeading(pullSpacesRequest, pullSpaces)},
@@ -1039,7 +1020,7 @@ diff --git a/redux/sagas/index.ts b/redux/sagas/index.ts
          function*() { yield takeEvery(pullSpacesSuccess, logPullSpacesSuccess)},
          function*() { yield takeEvery(pullSpacesFailure, logPullSpacesFailure)},
          function*() { yield takeEvery(locallyDeleteSpaceFromLocalRequest, softDeleteSpaceFromLocal)},
-@@ -524,8 +572,6 @@
+@@ -524,8 +575,6 @@
          function*() { yield takeEvery(pullConversationRequest, dedupSameId(pullConversation))},
          function*() { yield takeEvery(pullConversationSuccess, processPullConversationResult)},
          function*() { yield takeEvery(pullConversationFailure, logPullConversationFailure)},
@@ -1048,7 +1029,7 @@ diff --git a/redux/sagas/index.ts b/redux/sagas/index.ts
          function*() { yield takeEvery(locallyDeleteConversationFromLocalRequest, softDeleteConversationFromLocal)},
          function*() { yield takeEvery(locallyDeleteConversationFromRemoteRequest, softDeleteConversationFromRemote)},
          function*() { yield takeEvery(locallyRefreshConversationFromRemoteRequest, refreshConversationFromRemote)},
-@@ -540,7 +586,6 @@
+@@ -540,7 +589,6 @@
          function*() { yield takeEvery(pullMessageFailure, logPullMessageFailure)},
          function*() { yield takeEvery(locallyRefreshMessageFromRemoteRequest, refreshMessageFromRemote)},
  
@@ -1056,7 +1037,7 @@ diff --git a/redux/sagas/index.ts b/redux/sagas/index.ts
          function*() { yield takeEvery(pushAttachmentRequest, noRaceSameId(pushAttachment))},
          function*() { yield takeEvery(pushAttachmentSuccess, logPushAttachmentSuccess)},
          function*() { yield takeEvery(pushAttachmentFailure, logPushAttachmentFailure)},
-@@ -556,51 +601,29 @@
+@@ -556,51 +604,29 @@
          function*() { yield takeEvery(indexAttachmentRequest, indexAttachment)},
          function*() { yield takeEvery(unindexAttachmentRequest, unindexAttachment)},
  

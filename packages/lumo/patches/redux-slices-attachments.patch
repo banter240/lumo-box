@@ -1,18 +1,9 @@
-Description: Keep local attachments slice without conversationContext cascade
- Local derivative of upstream dca07ffb redux/slices/core/attachments.ts.
- .
- Not ported from upstream (confirmed skip list, see
- docs/HANDOFF-upstream-sync-rest.md):
- - Attachment.conversationContext field and its reducer logic (cascades
-   into UI composition; the upstream selectProvisionalAttachments
-   variant is intentionally not adopted either)
- - clearProvisionalAttachments preserveIds payload (part of the same
-   conversationContext/mention cascade)
- - prepareAutoBatched action preparation (no autobatch subscribers in
-   the Node runtime)
-Author: lumo-tamer
-Origin: other
+Description: Node.js-adapted attachments slice for lumo-box runtime
+Origin: vendor
 ---
+ redux/slices/core/attachments.ts | 0 +
+ 1 file changed
+
 diff --git a/redux/slices/core/attachments.ts b/redux/slices/core/attachments.ts
 --- a/redux/slices/core/attachments.ts
 +++ b/redux/slices/core/attachments.ts

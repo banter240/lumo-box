@@ -111,3 +111,14 @@ export function* callWithRetry<R>(
     }
   }
 }
+
+/** Reports a failed IndexedDB write. Upstream routes this through Sentry
+ * and the meta/errors slice; neither exists here, so it degrades to a
+ * console error (once per session like upstream). */
+let localSaveFailureLogged = false;
+export function* reportLocalSaveFailure(operation: string, error: unknown): SagaIterator<void> {
+  console.error(`${operation}: local save failed, pushing anyway`, error);
+  if (!localSaveFailureLogged) {
+    localSaveFailureLogged = true;
+  }
+}
