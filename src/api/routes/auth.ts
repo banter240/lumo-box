@@ -75,8 +75,8 @@ export interface AuthRouterHooks {
   /** Failover opt-out: false removes the account from the failover
    * rotation and the re-probe hunt. */
   setAccountFailover?: (id: string, enabled: boolean) => Promise<void>;
-  /** Make this account the HOME account: first failover target and the
-   * balanced drain's resting point. Exactly one account holds the flag. */
+  /** Make this account the DEFAULT account: first failover target and the
+   * balanced drain's endpoint. Exactly one account holds the flag. */
   setAccountPrimary?: (id: string) => Promise<void>;
   /** Cosmetic label rename; manifest-only, never touches slots or the
    * active session. */
@@ -153,9 +153,11 @@ function quotaBar(
         ? " · recovering"
         : "";
     return `<div class="qbar${tone}">
-      <span class="qbar-label">${bucket}</span>
+      <div class="qbar-head">
+        <span class="qbar-label">${bucket}</span>
+        <span class="qbar-num">${q.remaining}${pct !== null ? ` · ${pct}%` : ""}${note}</span>
+      </div>
       <div class="qbar-track"><div class="qbar-fill" style="width:${width}%"></div></div>
-      <span class="qbar-num">${q.remaining}${pct !== null ? ` · ${pct}%` : ""}${note}</span>
     </div>`;
   }
   const eta =
@@ -169,9 +171,11 @@ function quotaBar(
       ? ` · unlocks at ${q.resumeTarget}`
       : "";
   return `<div class="qbar qbar-empty${q.lockedAt != null ? " qbar-locked" : ""}">
-    <span class="qbar-label">${bucket}</span>
+    <div class="qbar-head">
+      <span class="qbar-label">${bucket}</span>
+      <span class="qbar-num">0${eta}${lockedNote}</span>
+    </div>
     <div class="qbar-track"><div class="qbar-fill qbar-dead${q.lockedAt != null ? " qbar-fill-locked" : ""}" style="width:0%"></div></div>
-    <span class="qbar-num">0${eta}${lockedNote}</span>
   </div>`;
 }
 
@@ -204,27 +208,23 @@ function accountsSection(
           quotaBar("Lite", snap.buckets.lite) +
           quotaBar("Images", snap.buckets.images)
         : "";
-      const nickname = a.label !== a.id;
-      const uidLine = nickname
-        ? `<details class="acct-uid"><summary title="${escapeHtml(a.id)}">UID</summary><code>${escapeHtml(a.id)}</code></details>`
-        : "";
+      const uidToggle =
+        a.label !== a.id
+          ? `<details class="acct-uid"><summary title="${escapeHtml(a.id)}">uid</summary><code>${escapeHtml(a.id)}</code></details>`
+          : "";
       const floorInput = (bucket: string, value: number | undefined) =>
         `<div class="usage-floor"><label for="floor-${escapeHtml(a.id)}-${bucket}">${bucket} floor</label><input id="floor-${escapeHtml(a.id)}-${bucket}" class="usage-floor-input" data-bucket="${bucket}" inputmode="numeric" value="${value ?? 0}" min="0" step="1"></div>`;
       return `      <div class="acct-card${active ? " acct-active" : ""}" data-id="${escapeHtml(a.id)}">
         <div class="acct-top">
           <div class="acct-id">
             <span class="acct-name">${escapeHtml(a.label)}</span>
-            ${active ? '<span class="pill pill-ok">Active</span>' : ""}
+            ${uidToggle}
           </div>
-          <div class="acct-ctl">
-            ${!singleMode ? `<button type="button" class="secondary acct-up" title="Earlier in the failover round"${i > 0 ? "" : " disabled"}>▲</button><button type="button" class="secondary acct-down" title="Later in the failover round"${i < accounts.length - 1 ? "" : " disabled"}>▼</button>` : ""}
-            ${!singleMode && !active ? `<button type="button" class="secondary acct-primary${a.primary ? " acct-primary-on" : ""}" title="${a.primary ? "Home account: the first failover target and the balanced drain's resting point" : "Make this the home account: the first failover target — every failover away from home routes back here as soon as it has quota again"}">${a.primary ? "★" : "☆"}</button>` : ""}
-            ${!singleMode && !active ? `<button type="button" class="secondary acct-use">Use</button>` : ""}
-            <button type="button" class="secondary acct-rename" title="Rename account">Rename</button>
-            ${singleMode ? `<button type="button" class="secondary" id="logout" title="Log out (revokes the session)">Log out</button>` : `<button type="button" class="secondary acct-remove" title="Remove account">✕</button>`}
-          </div>
+          ${singleMode ? `<button type="button" class="secondary" id="logout" title="Log out (revokes the session)">Log out</button>` : `<button type="button" class="secondary acct-remove" title="Remove account">✕</button>`}
         </div>
         <div class="acct-meta">
+          ${active ? '<span class="pill pill-ok">Active</span>' : ""}
+          ${a.primary ? '<span class="pill pill-default" title="Default account: the first failover target — every failover away routes back here as soon as it has quota again">Default</span>' : ""}
           ${planPill(a.plan)}
           ${
             singleMode
@@ -234,7 +234,12 @@ function accountsSection(
           </label>`
           }
         </div>
-        ${uidLine}
+        <div class="acct-ctl">
+          ${!singleMode ? `<button type="button" class="secondary acct-up" title="Earlier in the failover round"${i > 0 ? "" : " disabled"}>▲</button><button type="button" class="secondary acct-down" title="Later in the failover round"${i < accounts.length - 1 ? "" : " disabled"}>▼</button>` : ""}
+          ${!singleMode && !active && !a.primary ? `<button type="button" class="secondary acct-primary" title="Make this the default account: the first failover target — every failover away routes back here as soon as it has quota again">Make default</button>` : ""}
+          ${!singleMode && !active ? `<button type="button" class="secondary acct-use">Use</button>` : ""}
+          <button type="button" class="secondary acct-rename" title="Rename account">Rename</button>
+        </div>
         ${bars ? `<div class="acct-bars">${bars}</div>` : `<p class="hint" style="margin:0.5rem 0 0">No quota observed yet — the bars appear after the first request or re-probe.</p>`}
         <div class="usage-floors">
           ${floorInput("max", a.floors?.max)}
@@ -318,23 +323,25 @@ list.addEventListener('click',function(ev){
 /** CSS shared by every quota surface (/auth cards + /usage cards) so the
  * surface so pages cannot drift apart. */
 const SHARED_QUOTA_CSS = `
-    .pill { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.18rem 0.5rem; border-radius: 999px; }
+    .pill { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.24rem 0.68rem; border-radius: 999px; }
     .pill-ok { background: var(--ok-soft); color: var(--ok); }
+    .pill-default { background: var(--ok-soft); color: var(--ok); }
     .pill-off { background: var(--purple-soft); color: var(--purple); }
     .pill-no { background: var(--line); color: var(--muted); }
     .acct-card { border: 1px solid var(--line); border-radius: 10px; padding: 0.65rem 0.75rem; margin: 0.5rem 0; background: var(--card, #1d1a26); }
     .acct-card.acct-active { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok-soft); }
-    .acct-name { font-size: 0.95rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11rem; }
+    .acct-name { font-size: 0.95rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
     .acct-bars { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.55rem; }
-    .qbar { display: grid; grid-template-columns: 3.2rem 1fr auto; align-items: center; gap: 0.5rem; }
-    .qbar-label { font: 650 0.68rem/1 system-ui, sans-serif; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
-    .qbar-track { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+    .qbar { display: grid; gap: 0.22rem; }
+    .qbar-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+    .qbar-label { font: 650 0.72rem/1 system-ui, sans-serif; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .qbar-track { height: 9px; border-radius: 999px; background: var(--line); overflow: hidden; }
     .qbar-fill { height: 100%; border-radius: 999px; background: var(--ok); transition: width .3s ease; }
     .qbar-low .qbar-fill { background: #c98b00; }
     .qbar-locked .qbar-fill { background: #c98b00; }
     .qbar-locked .qbar-num { color: #c98b00; }
     .qbar-dead { background: var(--muted); }
-    .qbar-num { font: 600 0.74rem/1 system-ui, sans-serif; color: var(--text); white-space: nowrap; }
+    .qbar-num { font: 600 0.78rem/1 system-ui, sans-serif; color: var(--text); white-space: nowrap; }
 `;
 
 /** Usage page bind: the failover checkbox posts directly; the floor
@@ -482,24 +489,49 @@ function renderAuthPage(state: {
     .acct-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; font-weight: 650; }
     .acct-count { color: var(--muted); font-size: 0.78rem; font-weight: 600; }
     /* Cards, pills and quota bars live in SHARED_QUOTA_CSS above. */
-    .acct-top { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; }
-    .acct-id { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
-    .acct-ctl { display: flex; align-items: center; gap: 0.35rem; flex: none; margin-left: auto; }
-    .acct-ctl button { padding: 0.22rem 0.55rem; font-size: 0.76rem; margin-top: 0; width: auto; }
+    .acct-top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+    .acct-id { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+    .acct-name { flex: 0 1 auto; }
+    .acct-top > .acct-remove, .acct-top > #logout { flex: none; }
+    .acct-ctl { display: flex; align-items: center; justify-content: flex-end; gap: 0.3rem; min-width: 0; flex-wrap: wrap; margin-top: 0.35rem; }
+    /* Card actions: quiet outline chips, not the global pill buttons —
+     * the roster is dense and the fat purple pills read as noise. */
+    .acct-ctl button {
+      padding: 0.26rem 0.62rem; margin-top: 0; width: auto; white-space: nowrap;
+      font-size: 0.74rem; font-weight: 600; line-height: 1;
+      border-radius: 7px; border: 1px solid var(--line);
+      background: transparent; color: var(--muted); box-shadow: none;
+    }
+    .acct-ctl button:not(:disabled):hover {
+      border-color: var(--purple); color: var(--purple);
+      background: var(--purple-soft); 
+    }
+    /* Icon-only up/down toggles keep square footprints. */
+    .acct-ctl .acct-up, .acct-ctl .acct-down { padding: 0.26rem 0.45rem; }
+    /* The X is a close affordance, not an action of equal weight:
+     * small ghost circle, red on hover. */
+    .acct-remove {
+      padding: 0 0 !important; width: 1.5rem !important; height: 1.5rem;
+      font-size: 0.85rem; border-radius: 999px;
+    }
+    .acct-remove:not(:disabled):hover {
+      border-color: var(--err); color: var(--err); background: transparent;
+    }
+    #logout { padding: 0.26rem 0.62rem !important; }
     /* Wide page: identity/session cards stay narrow and centered,
      * the roster grid fills the rest of the width. */
     .card { max-width: 30rem; margin-inline: auto; }
     .accounts { max-width: none; }
-    .acct-meta { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.5rem; }
+    .acct-meta { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.45rem; }
+    .acct-meta .usage-failover { margin-left: auto; }
     .accounts-grid { display: grid; grid-template-columns: 1fr; gap: 0.6rem; }
-    @media (min-width: 48rem) { .accounts-grid { grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); } }
+    @media (min-width: 48rem) { .accounts-grid { grid-template-columns: repeat(auto-fill, minmax(24rem, 1fr)); } }
     /* Single-account: one card, full width — a lone account squeezed into
      * a 20rem column looks lost; the card may use the whole section. */
     .accounts-single .accounts-grid { grid-template-columns: 1fr; }
     .accounts-single .acct-card { max-width: none; }
     .accounts { max-width: none; }
     .acct-card { padding: 0.75rem 0.85rem; border-radius: 10px; margin: 0; }
-    .acct-uid { margin-top: 0.45rem; font-size: 0.72rem; color: var(--muted); }
     .quota-explain { display: inline-block; margin-left: 0.35rem; }
     .quota-explain > summary {
       cursor: pointer; list-style: none; color: var(--purple);
@@ -509,17 +541,28 @@ function renderAuthPage(state: {
     .quota-explain[open] > summary::after { content: ' ▴'; font-weight: 500; }
     .quota-explain > summary::after { content: ' ▾'; font-weight: 500; }
     .quota-explain p { margin: 0.4rem 0 0; }
+    .acct-uid { position: relative; flex: none; font-size: 0.72rem; color: var(--muted); }
     .acct-uid > summary {
       cursor: pointer; list-style: none; font-weight: 600; letter-spacing: 0.03em;
     }
     .acct-uid > summary::-webkit-details-marker { display: none; }
     .acct-uid > summary::after { content: ' ▾'; font-weight: 500; }
     .acct-uid[open] > summary::after { content: ' ▴'; }
+    /* Inline in the name row: the expanded code overlays instead of
+     * stretching the flex row over name and pills. */
+    .acct-uid[open] {
+      z-index: 2;
+    }
     .acct-uid code {
-      display: block; margin-top: 0.3rem; font-size: 0.72rem;
-      word-break: break-all; color: var(--text);
-      background: rgba(109, 74, 255, 0.08); padding: 0.3rem 0.45rem;
-      border-radius: 6px; user-select: all;
+      position: absolute; top: 100%; left: 0; margin-top: 0.25rem;
+      font-size: 0.72rem; color: var(--text);
+      background: var(--card, #1d1a26); box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+      border: 1px solid var(--line); border-radius: 6px;
+      padding: 0.3rem 0.45rem; user-select: all;
+      /* Explicit width: shrink-to-fit would measure the tiny toggle
+       * (the containing block), wrapping the uid into a letter column. */
+      width: min(18rem, calc(100vw - 3rem));
+      overflow-wrap: anywhere; white-space: normal; line-height: 1.5;
     }
     .usage-floors { display: flex; gap: 0.6rem; margin-top: 0.6rem; flex-wrap: wrap; align-items: flex-end; }
     .usage-floor { display: flex; flex-direction: column; gap: 0.2rem; }
@@ -527,8 +570,6 @@ function renderAuthPage(state: {
     .usage-floor input { width: 5.5rem; padding: 0.3rem 0.45rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card, #1d1a26); color: var(--text); font: 600 0.82rem/1.2 system-ui, sans-serif; }
     .usage-failover { font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--muted); display: flex; align-items: center; gap: 0.3rem; cursor: pointer; }
     .usage-failover input { accent-color: var(--ok); }
-  .acct-primary { color: var(--muted); }
-  .acct-primary-on { color: var(--brand, #6d4aff); }
     .usage-saved { font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--ok); align-self: center; }
     ${SHARED_QUOTA_CSS}
   `;
@@ -1159,8 +1200,11 @@ export function createAuthRouter(
         const message =
           error instanceof Error
             ? error.message
-            : "Setting the home account failed";
-        logger.error({ error, accountId: id }, "Setting home account failed");
+            : "Setting the default account failed";
+        logger.error(
+          { error, accountId: id },
+          "Setting default account failed",
+        );
         res.status(400).json({ error: message });
       }
     }),

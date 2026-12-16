@@ -60,11 +60,11 @@ export function decideFailover(
       !candidates.get(id)?.depleted,
   );
   if (viable.length === 0) return null;
-  // Home account beats every strategy: whatever the box switched to
-  // after a quota wall, the next failover routes back home as soon as
-  // the home account is viable again.
-  const home = decision.accounts.find((a) => a.primary)?.id;
-  if (home && viable.includes(home)) return home;
+  // The default account beats every strategy: whatever the box
+  // switched to after a quota wall, the next failover routes back to
+  // the default as soon as it is viable again.
+  const primary = decision.accounts.find((a) => a.primary)?.id;
+  if (primary && viable.includes(primary)) return primary;
   if (decision.config.strategy === "balanced") {
     const leader = pickHighestRemaining(viable, candidates);
     if (leader) return leader;

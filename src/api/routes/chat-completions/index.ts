@@ -453,7 +453,6 @@ async function handleChatRequest(
     }
   }
 
-  // Build and send response (shared for both command and normal flow)
   try {
     if (jsonMode) {
       accumulatedText = stripJsonFences(accumulatedText);

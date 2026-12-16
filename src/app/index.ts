@@ -418,9 +418,8 @@ export class Application {
     this.protonApi = this.authManager.createApi();
     this.uid = this.authProvider.getUid();
     // Frozen per boot: a hot-swapped-away session may still stream
-    // completions on the old transport, and crediting those to the NEW
-    // active account poisons its ledger (observed usage from the wrong
-    // account).
+    // completions on the old transport; crediting those to the NEW
+    // active account corrupts its ledger with the wrong account's usage.
     const bootedAccountId = this.activeAccountId;
     this.lumoClient = new LumoClient(this.protonApi, {
       // Quota sensors: every completion reports all-bucket

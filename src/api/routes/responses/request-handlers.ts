@@ -446,10 +446,9 @@ export async function handleRequest(
         }
         return;
       }
-    } // end retry loop
+    }
   }
 
-  // Build and send response
   try {
     const output = buildOutputItems({
       text: accumulatedText,

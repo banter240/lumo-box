@@ -37,9 +37,9 @@ export interface AccountMeta {
    * failover target and the re-probe hunt skips it. The ACTIVE account
    * still serves normally. Undefined = enabled (default). */
   failover?: boolean;
-  /** Home account: the FIRST failover target whenever it is viable.
-   * A failover away from home is temporary by construction — the next
-   * quota wall routes back as soon as the home account has quota again.
+  /** Default account: the FIRST failover target whenever it is viable.
+   * A failover away from the default is temporary by construction — the
+   * next quota wall routes back as soon as it has quota again.
    * Undefined on all accounts = classic behavior. At most ONE account
    * carries this flag. */
   primary?: boolean;

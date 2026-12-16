@@ -574,9 +574,8 @@ export class APIServer {
               ? myLite
               : null;
         if (myBest === null) return;
-        // Home account beats the lead: the balanced drain stops drifting
-        // as soon as the home account offers threshold headroom again —
-        // a failover away from home is temporary by construction.
+        // Default account beats the lead: the balanced drain stops drifting
+        // as soon as the default account offers threshold headroom again.
         const home = accounts.find((a) => a.primary)?.id;
         const homeSnap = home ? tracker?.snapshot(home) : null;
         const homeRem = bestMessageRemaining({
@@ -601,11 +600,11 @@ export class APIServer {
           getMetrics()?.accountFailoversTotal.inc({
             from: currentId,
             to: home,
-            reason: "balanced-home",
+            reason: "balanced-default",
           });
           logger.info(
             { accountId: home, homeRem },
-            "Balanced switch: home account is back above the threshold",
+            "Balanced switch: default account is back above the threshold",
           );
           return;
         }
@@ -623,9 +622,8 @@ export class APIServer {
               lite: snap?.buckets.lite?.remaining ?? null,
             });
             // A visibly recovering bucket is left alone: switching onto
-            // it mid-trickle interrupts the rebuild. Never a hard stop —
-            // the passive failover path still admits it when nothing
-            // else is usable.
+            // it mid-trickle interrupts the rebuild; the passive failover
+            // path still admits it when nothing else is usable.
             const refreshing =
               snap?.buckets.max?.refreshing || snap?.buckets.lite?.refreshing;
             return { id: a.id, rem, refreshing };

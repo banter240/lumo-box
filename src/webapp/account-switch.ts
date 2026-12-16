@@ -100,8 +100,8 @@ import { EVT_ACCOUNT_SWITCHED } from "./bridge-constants.js";
       // Proton slots) are unreachable from JS, so clearAppStorage() alone
       // leaves a stale session that hijacks the next redemption. The
       // endpoint wipes cookies server-side + Clear-Site-Data, then bounces
-      // to /webapp-signin/auto. The local clear below is belt-and-braces
-      // for anything the redirect leaves behind.
+      // to /webapp-signin/auto. The local clear below sweeps anything
+      // the redirect leaves behind.
       window.location.href = "/webapp-signin/switch-reset";
     })
     .catch(() => {
