@@ -26,6 +26,9 @@ export interface ConfigCategory {
   title: string;
   blurb: string;
   parent?: string; // if set, this is a sub-category shown indented under its parent
+  /** Top-level group label: renders as a non-clickable section divider in
+   * the sidebar. Omit to keep appending to the previous group. */
+  group?: string;
 }
 
 export type FieldKindOverride = "secret" | "json";
@@ -51,6 +54,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "auth",
     title: "Sign-in",
     blurb: "How this server authenticates with Proton.",
+    group: "Setup",
   },
   {
     id: "authGeneral",
@@ -68,6 +72,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "server",
     title: "Server",
     blurb: "HTTP surface: port, API key, and request limits.",
+    group: "Setup",
   },
   {
     id: "serverGeneral",
@@ -86,6 +91,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     title: "Lumo Web App",
     blurb:
       "Experimental passthrough for the official Lumo web app (webapp.enabled).",
+    group: "Setup",
   },
   {
     id: "webappGeneral",
@@ -104,6 +110,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     title: "Connectors",
     blurb:
       "Tool backends (filesystem, bash, browser) for the web app AND the CLI. Off by default.",
+    group: "Setup",
   },
   {
     id: "connectorsFilesystem",
@@ -133,6 +140,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "skills",
     title: "Skills",
     blurb: "Server-executed skills synced from your skill sources.",
+    group: "Setup",
   },
   {
     id: "skillsGeneral",
@@ -157,6 +165,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "models",
     title: "Models",
     blurb: "Lumo tiers and reasoning defaults.",
+    group: "Daily use",
   },
   {
     id: "modelTiers",
@@ -180,6 +189,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "tools",
     title: "Tools",
     blurb: "Native Proton tools and custom (JSON) tool integration.",
+    group: "Daily use",
   },
   {
     id: "toolsGeneral",
@@ -209,6 +219,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "chats",
     title: "Conversations",
     blurb: "Thread storage and Proton syncing.",
+    group: "Daily use",
   },
   {
     id: "chatStorage",
@@ -226,6 +237,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "commands",
     title: "Commands",
     blurb: "Slash commands and optional spoken wakeword.",
+    group: "Daily use",
   },
   {
     id: "commandsGeneral",
@@ -237,6 +249,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "prompts",
     title: "Prompts",
     blurb: "Instruction text Lumo sees and injection points.",
+    group: "Daily use",
   },
   {
     id: "promptsGeneral",
@@ -249,6 +262,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "logs",
     title: "Logging",
     blurb: "Log levels, destinations, and privacy settings.",
+    group: "Maintenance",
   },
   {
     id: "logsGeneral",
@@ -260,6 +274,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "updates",
     title: "Updates",
     blurb: "GitHub release checks and Docker self-update.",
+    group: "Maintenance",
   },
   {
     id: "updatesGeneral",
@@ -274,7 +289,12 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Docker socket access and auto-apply settings.",
   },
   // Niche surfaces
-  { id: "cli", title: "CLI", blurb: "Desktop lumo_box CLI only." },
+  {
+    id: "cli",
+    title: "CLI",
+    blurb: "Desktop lumo_box CLI only.",
+    group: "Niche surfaces",
+  },
   {
     id: "cliGeneral",
     title: "General",
@@ -299,6 +319,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     title: "Expert",
     blurb:
       "Vault paths, mock mode, raw templates, internals. Leave these alone.",
+    group: "Internals",
   },
   {
     id: "expertVault",
@@ -424,6 +445,40 @@ const COPY: Record<string, FieldCopy> = {
     label: "Refresh on 401",
     hint: "Refresh immediately when Proton returns 401.",
   },
+  "auth.multiAccount.enabled": {
+    label: "Multi-account",
+    hint: "Keep several Proton accounts logged in at once and switch without re-login.",
+    more: "Each account gets its own encrypted vault under the sessions directory; a plaintext manifest tracks ids, labels and the active account. Off (default) = single legacy vault, byte-identical behavior. Incompatible with conversations.enableSync: sync state binds to one Proton account, so the server refuses to start with both on.",
+  },
+  "auth.multiAccount.maxAccounts": {
+    label: "Max accounts",
+    hint: "Hard cap on stored accounts including the active one (>= 1). Sign-in is refused beyond it.",
+    more: "Includes the active account. 0 = unlimited (internal convenience; keep >= 1 in config).",
+  },
+  "auth.multiAccount.failoverOnQuota": {
+    label: "Failover on quota",
+    hint: "Auto-activate the next stored account when upstream says quota exhausted.",
+  },
+  "auth.multiAccount.refreshInactive": {
+    label: "Refresh inactive accounts",
+    hint: "Background token refresh for all stored accounts; rotating refresh tokens die otherwise.",
+  },
+  "auth.multiAccount.reprobe.intervalMs": {
+    label: "Re-probe spacing",
+    hint: "Milliseconds between two quota probes while hunting for recovered quota (jittered ±40%). Minimum 15s.",
+  },
+  "auth.multiAccount.reprobe.idleMinutesMin": {
+    label: "Cooldown minimum",
+    hint: "Shortest cooldown (minutes) after a full re-probe rotation found no recovered quota. Randomized together with the maximum for human-like pacing.",
+  },
+  "auth.multiAccount.reprobe.idleMinutesMax": {
+    label: "Cooldown maximum",
+    hint: "Longest cooldown (minutes) after a full failed re-probe rotation.",
+  },
+  "auth.multiAccount.reprobe.idlePollMinutes": {
+    label: "Idle quota poll",
+    hint: "Periodic free quota refresh (GET ai/v1/limits) for the whole roster while nobody hunts; keeps the roster UI fresh when several boxes share accounts. 0 = off.",
+  },
   "auth.vault.path": {
     label: "Vault file",
     hint: "Encrypted token file (AES-256-GCM). Relative to BOX_HOME.",
@@ -500,7 +555,7 @@ const COPY: Record<string, FieldCopy> = {
   "conversations.enableSync": {
     label: "Sync chats to Proton",
     hint: "Off (default): the box works, Proton stores nothing. On: sessions appear in the web app.",
-    more: "Off by default. With sync on, requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Without sync, chat still works and no store machinery runs; Proton will not store the thread.",
+    more: "Off by default. With sync on, requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Incompatible with Multi-account: synced conversations are bound to ONE Proton account — the server refuses to start with both on (cross-account sync would corrupt chats and look like abuse to Proton). Without sync, chat still works and no store machinery runs; Proton will not store the thread.",
   },
   "conversations.projectName": {
     label: "Proton project name",
@@ -1218,6 +1273,37 @@ export interface FieldDependency {
 }
 
 export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
+  // Multi-account: the three knobs only make sense with the feature on —
+  // collapsed away in the (default) single-account world.
+  "auth.multiAccount.maxAccounts": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.failoverOnQuota": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.refreshInactive": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.reprobe.intervalMs": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.reprobe.idleMinutesMin": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.reprobe.idleMinutesMax": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.reprobe.idlePollMinutes": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+
   "conversations.enableSync": {
     parent: "auth.method",
     showValues: ["login"],
@@ -1697,6 +1783,7 @@ export function fieldCategory(path: string): string {
   )
     return "sync";
   if (path.startsWith("conversations.")) return "chatStorage";
+  if (path.startsWith("auth.multiAccount.")) return "authGeneral";
   if (path.startsWith("auth.autoRefresh.")) return "refresh";
   if (path.startsWith("server.pacing.")) return "pacing";
 

@@ -64,6 +64,10 @@ export class MetricsService {
   // error events carrying an unclassified code (possible schema shift).
   readonly wireAnomaliesTotal: Counter;
 
+  // Quota-failover metrics: which account ran dry (from) and which one
+  // the box switched to (to). Same prefix as every other metric ("lumo_").
+  readonly accountFailoversTotal: Counter;
+
   // Allowance metrics (from the final usage SSE chunk)
   readonly lumoRemainingLimits: Gauge;
   readonly lumoAppliedLimitCategory: Gauge;
@@ -215,6 +219,13 @@ export class MetricsService {
       name: `${prefix}wire_anomalies_total`,
       help: "Upstream SSE events that needed fallback matching or carried an unclassified error code — a rise suggests Proton renamed a wire constant",
       labelNames: ["kind"],
+      registers: [this.registry],
+    });
+
+    this.accountFailoversTotal = new Counter({
+      name: `${prefix}account_failovers_total`,
+      help: "Quota-failover account switches (from the exhausted account to the activated one)",
+      labelNames: ["from", "to"],
       registers: [this.registry],
     });
 

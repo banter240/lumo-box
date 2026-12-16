@@ -9,6 +9,7 @@ import "./url-clamp.js";
 import "./client-log.js";
 import "./signin-banner.js";
 import "./nav-rail.js";
+import "./account-switch.js";
 // Temporarily disabled with the settings page itself (see lumo-bridge.ts):
 // the tab listener navigated to a page whose remaining features are
 // desktop-only. Flip back together with settingsPageEnabled.

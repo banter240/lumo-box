@@ -13,6 +13,7 @@ import { estimatePromptTokens } from "../../../app/token-estimate.js";
 import { logger } from "../../../app/logger.js";
 import { ResponseEventEmitter } from "./events.js";
 import type { Turn } from "../../../lumo-client/index.js";
+import { backoffSleep } from "../../../lumo-client/pacer.js";
 import type { ConversationId } from "../../../conversations/index.js";
 import { generateCallId } from "../../tools/call-id.js";
 import { createStreamingToolProcessor } from "../../tools/streaming-processor.js";
@@ -38,6 +39,7 @@ import { resolveRequestTier } from "../../request-prep.js";
 import type { FunctionTool } from "../../../proton/chat-completions-body.js";
 import { runSkillCompletionLoop } from "../skill-completion.js";
 import {
+  FAILOVER_RETRY_DELAY_MS,
   FINISH_STATE_LIMIT_REACHED,
   OPENAI_ERROR_TYPE_RATE_LIMIT,
   QUOTA_EXHAUSTED_MESSAGE,
@@ -253,143 +255,181 @@ export async function handleRequest(
     accumulatedText = commandResult.response;
     emitter?.emitOutputTextDelta(itemId, 0, 0, accumulatedText);
   } else {
-    // Normal flow: call Lumo
-    let nextOutputIndex = 1;
-    const processor = createStreamingToolProcessor(
-      ctx.hasCustomTools,
-      {
-        emitTextDelta(text) {
-          accumulatedText += text;
-          emitter?.emitOutputTextDelta(itemId, 0, 0, text);
-        },
-        emitToolCall(callId, tc) {
-          emitter?.emitFunctionCallEvents(
-            callId,
-            callId,
-            tc.name,
-            JSON.stringify(tc.arguments),
-            nextOutputIndex++,
-          );
-        },
-      },
-      extractClientToolNames(request.tools),
-      extractClientToolSignatures(request.tools),
-    );
-
-    const emitReasoning = (text: string) => {
-      if (!text) return;
-      reasoningText += text;
-      if (!emitter) return;
-      if (!reasoningItemId) {
-        reasoningItemId = generateItemId();
-        reasoningOutputIndex = nextOutputIndex++;
-        emitter.emitOutputItemAdded(
-          {
-            id: reasoningItemId,
-            type: "reasoning",
-            status: "in_progress",
-            content: [],
+    // Normal flow: call Lumo. May run TWICE: after a quota-exhausted first
+    // finish, a non-streaming request with nothing emitted yet retries ONCE
+    // on the failover account (deps.accountFailover, multi-account only);
+    // streaming requests cannot retry (the SSE envelope is already out).
+    for (let attempt = 0; ; attempt++) {
+      let nextOutputIndex = 1;
+      const processor = createStreamingToolProcessor(
+        ctx.hasCustomTools,
+        {
+          emitTextDelta(text) {
+            accumulatedText += text;
+            emitter?.emitOutputTextDelta(itemId, 0, 0, text);
           },
-          reasoningOutputIndex,
-        );
-        emitter.emitReasoningPartAdded(
+          emitToolCall(callId, tc) {
+            emitter?.emitFunctionCallEvents(
+              callId,
+              callId,
+              tc.name,
+              JSON.stringify(tc.arguments),
+              nextOutputIndex++,
+            );
+          },
+        },
+        extractClientToolNames(request.tools),
+        extractClientToolSignatures(request.tools),
+      );
+
+      const emitReasoning = (text: string) => {
+        if (!text) return;
+        reasoningText += text;
+        if (!emitter) return;
+        if (!reasoningItemId) {
+          reasoningItemId = generateItemId();
+          reasoningOutputIndex = nextOutputIndex++;
+          emitter.emitOutputItemAdded(
+            {
+              id: reasoningItemId,
+              type: "reasoning",
+              status: "in_progress",
+              content: [],
+            },
+            reasoningOutputIndex,
+          );
+          emitter.emitReasoningPartAdded(
+            reasoningItemId,
+            reasoningOutputIndex,
+            0,
+          );
+        }
+        emitter.emitReasoningTextDelta(
           reasoningItemId,
           reasoningOutputIndex,
           0,
+          text,
         );
-      }
-      emitter.emitReasoningTextDelta(
-        reasoningItemId,
-        reasoningOutputIndex,
-        0,
-        text,
-      );
-    };
+      };
 
-    try {
-      const result = await runSkillCompletionLoop(
-        deps,
-        ctx,
-        conversationId,
-        turns,
-        processor,
-        {
-          instructions,
-          injectInstructionsInto,
-          modelTier: tier,
-          enableReasoning,
-          onReasoning: surfaceThinking ? emitReasoning : undefined,
-          clientTools,
-          conversationId: conversationId ?? null,
-          projectName,
-          streamText: streaming
-            ? (t: string) => emitter?.emitOutputTextDelta(itemId, 0, 0, t)
-            : undefined,
-          signal,
-        },
-      );
+      try {
+        const result = await runSkillCompletionLoop(
+          deps,
+          ctx,
+          conversationId,
+          turns,
+          processor,
+          {
+            instructions,
+            injectInstructionsInto,
+            modelTier: tier,
+            enableReasoning,
+            onReasoning: surfaceThinking ? emitReasoning : undefined,
+            clientTools,
+            conversationId: conversationId ?? null,
+            projectName,
+            streamText: streaming
+              ? (t: string) => emitter?.emitOutputTextDelta(itemId, 0, 0, t)
+              : undefined,
+            signal,
+          },
+        );
 
-      if (surfaceThinking && !streaming && result.reasoning) {
-        reasoningText = result.reasoning;
-        reasoningItemId = reasoningItemId || generateItemId();
-      }
-      toolCallsForPersist = mapToolCallsForPersistence(
-        processor.toolCallsEmitted.length > 0
-          ? processor.toolCallsEmitted
-          : (mapClientToolCalls(result.clientToolCalls) ?? []),
-      );
-      // Native-path client tool calls accumulate in the client result and
-      // bypass the processor's emitToolCall callback, so their function_call
-      // events were never sent on this stream. The legacy path already
-      // emitted live (toolCallsEmitted non-empty).
-      if (
-        emitter &&
-        processor.toolCallsEmitted.length === 0 &&
-        toolCallsForPersist
-      ) {
-        for (const tc of toolCallsForPersist) {
-          emitter.emitFunctionCallEvents(
-            tc.call_id,
-            tc.call_id,
-            tc.name,
-            tc.arguments,
-            nextOutputIndex++,
-          );
+        if (surfaceThinking && !streaming && result.reasoning) {
+          reasoningText = result.reasoning;
+          reasoningItemId = reasoningItemId || generateItemId();
         }
-      }
-      completionTokens = result.usage?.completion_tokens;
+        toolCallsForPersist = mapToolCallsForPersistence(
+          processor.toolCallsEmitted.length > 0
+            ? processor.toolCallsEmitted
+            : (mapClientToolCalls(result.clientToolCalls) ?? []),
+        );
+        // Native-path client tool calls accumulate in the client result and
+        // bypass the processor's emitToolCall callback, so their function_call
+        // events were never sent on this stream. The legacy path already
+        // emitted live (toolCallsEmitted non-empty).
+        if (
+          emitter &&
+          processor.toolCallsEmitted.length === 0 &&
+          toolCallsForPersist
+        ) {
+          for (const tc of toolCallsForPersist) {
+            emitter.emitFunctionCallEvents(
+              tc.call_id,
+              tc.call_id,
+              tc.name,
+              tc.arguments,
+              nextOutputIndex++,
+            );
+          }
+        }
+        completionTokens = result.usage?.completion_tokens;
 
-      // Quota exhausted: end as a recognizable rate-limit error instead of a
-      // clean response.completed — agents would fire the next request
-      // immediately against the exhausted bucket (webapp pauses instead).
-      if (result.finishState === FINISH_STATE_LIMIT_REACHED) {
+        // Quota exhausted: end as a recognizable rate-limit error instead of a
+        // clean response.completed — agents would fire the next request
+        // immediately against the exhausted bucket (webapp pauses instead).
+        if (result.finishState === FINISH_STATE_LIMIT_REACHED) {
+          // Quota failover (multi-account), NON-STREAMING ONLY: the streaming
+          // path has already emitted response.created and friends, so a retry
+          // would duplicate the envelope — it surfaces the 429 instead. Retry
+          // exactly once on the next stored account when nothing else was
+          // produced yet; never chain on a second quota hit.
+          if (
+            !emitter &&
+            !accumulatedText &&
+            !toolCallsForPersist &&
+            !reasoningText
+          ) {
+            const nextId = await deps.accountFailover?.();
+            if (nextId && attempt === 0) {
+              // Breather between switch and retry: the failover just
+              // re-booted the whole session on the new account (token
+              // refresh, key manager, fetch adapter); hammering the very
+              // next upstream call immediately doubles the burst Proton
+              // sees from this box.
+              await backoffSleep(FAILOVER_RETRY_DELAY_MS);
+              // Reset per-attempt state and run the whole normal flow again
+              // on the newly activated account; a second quota hit falls
+              // through to the 429 below (never chained).
+              accumulatedText = "";
+              reasoningText = "";
+              reasoningItemId = undefined;
+              reasoningOutputIndex = 1;
+              toolCallsForPersist = undefined;
+              completionTokens = undefined;
+              continue;
+            }
+          }
+          if (emitter) {
+            // Responses-API error event, then end (caller owns res.end()).
+            emitter.emitError(new Error(QUOTA_EXHAUSTED_MESSAGE));
+            res.statusCode = 429;
+            res.end();
+          } else {
+            res.status(429).json({
+              error: {
+                message: QUOTA_EXHAUSTED_MESSAGE,
+                type: OPENAI_ERROR_TYPE_RATE_LIMIT,
+                code: WIRE_ERROR_CODE_LIMIT_REACHED,
+              },
+            });
+          }
+          return;
+        }
+        // Success (or a non-quota finish): leave the retry loop.
+        break;
+      } catch (error) {
+        // The Responses emitter does not terminate the stream itself
+        // (unlike the chat-completions one); end() stays with the caller.
         if (emitter) {
-          // Responses-API error event, then end (caller owns res.end()).
-          emitter.emitError(new Error(QUOTA_EXHAUSTED_MESSAGE));
-          res.statusCode = 429;
+          respondToRouteError(res, error, { emitter });
           res.end();
         } else {
-          res.status(429).json({
-            error: {
-              message: QUOTA_EXHAUSTED_MESSAGE,
-              type: OPENAI_ERROR_TYPE_RATE_LIMIT,
-              code: WIRE_ERROR_CODE_LIMIT_REACHED,
-            },
-          });
+          respondToRouteError(res, error, { req });
         }
         return;
       }
-    } catch (error) {
-      // The Responses emitter does not terminate the stream itself
-      // (unlike the chat-completions one); end() stays with the caller.
-      if (emitter) {
-        respondToRouteError(res, error, { emitter });
-        res.end();
-      } else {
-        respondToRouteError(res, error, { req });
-      }
-      return;
-    }
+    } // end retry loop (multi-account quota failover)
   }
 
   // Build and send response (shared for both command and normal flow)

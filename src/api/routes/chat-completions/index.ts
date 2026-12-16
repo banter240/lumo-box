@@ -18,8 +18,10 @@ import {
 import { getMetrics } from "../../../app/metrics.js";
 import { ChatCompletionEventEmitter, toOpenAiFinishReason } from "./events.js";
 import type { Turn } from "../../../lumo-client/index.js";
+import { backoffSleep } from "../../../lumo-client/pacer.js";
 import type { FinishState } from "../../../lumo-client/types.js";
 import {
+  FAILOVER_RETRY_DELAY_MS,
   FINISH_STATE_LIMIT_REACHED,
   OPENAI_ERROR_TYPE_RATE_LIMIT,
   QUOTA_EXHAUSTED_MESSAGE,
@@ -309,22 +311,25 @@ async function handleChatRequest(
   let usage = toOpenAIChatUsage();
   let finishState: FinishState | undefined;
 
-  const processor = createStreamingToolProcessor(
-    ctx.hasCustomTools,
-    {
-      emitTextDelta(text) {
-        accumulatedText += text;
-        if (!jsonMode) {
-          emitter?.emitContentDelta(text);
-        }
+  const newProcessor = () =>
+    createStreamingToolProcessor(
+      ctx.hasCustomTools,
+      {
+        emitTextDelta(text) {
+          accumulatedText += text;
+          if (!jsonMode) {
+            emitter?.emitContentDelta(text);
+          }
+        },
+        emitToolCall(callId, tc) {
+          emitter?.emitToolCallDelta(callId, tc.name, tc.arguments);
+        },
       },
-      emitToolCall(callId, tc) {
-        emitter?.emitToolCallDelta(callId, tc.name, tc.arguments);
-      },
-    },
-    extractClientToolNames(request.tools),
-    extractClientToolSignatures(request.tools),
-  );
+      extractClientToolNames(request.tools),
+      extractClientToolSignatures(request.tools),
+    );
+
+  let processor = newProcessor();
 
   // Check for command before calling Lumo
   const commandResult = await tryExecuteCommand(turns, ctx.commandContext);
@@ -334,61 +339,101 @@ async function handleChatRequest(
       emitter?.emitContentDelta(accumulatedText);
     }
   } else {
-    // Normal flow: call Lumo
-    try {
-      const result = await runSkillCompletionLoop(
-        deps,
-        ctx,
-        conversationId,
-        turns,
-        processor,
-        {
-          instructions,
-          injectInstructionsInto,
-          modelTier: tier,
-          enableReasoning,
-          onReasoning:
-            surfaceThinking && emitter
-              ? (text) => emitter.emitReasoningDelta(text)
-              : undefined,
-          clientTools,
-          conversationId: conversationId ?? null,
-          projectName,
-          streamText: null,
-          signal,
-        },
-      );
+    // Normal flow: call Lumo. May run TWICE: after a quota-exhausted first
+    // finish, a request with nothing emitted yet retries ONCE on the
+    // failover account (deps.accountFailover, multi-account only). A
+    // second quota hit is surfaced like today, never chained.
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 0) {
+        // Second attempt on the failover account: reset accumulation state
+        // so nothing from the quota-dead run leaks into the retried one.
+        accumulatedText = "";
+        reasoningContent = undefined;
+        toolCalls = undefined;
+        usage = toOpenAIChatUsage();
+        finishState = undefined;
+        processor = newProcessor();
+      }
+      try {
+        const result = await runSkillCompletionLoop(
+          deps,
+          ctx,
+          conversationId,
+          turns,
+          processor,
+          {
+            instructions,
+            injectInstructionsInto,
+            modelTier: tier,
+            enableReasoning,
+            onReasoning:
+              surfaceThinking && emitter
+                ? (text) => emitter.emitReasoningDelta(text)
+                : undefined,
+            clientTools,
+            conversationId: conversationId ?? null,
+            projectName,
+            streamText: null,
+            signal,
+          },
+        );
 
-      if (surfaceThinking && !streaming && result.reasoning) {
-        reasoningContent = result.reasoning;
-      }
-      toolCalls =
-        processor.toolCallsEmitted.length > 0
-          ? processor.toolCallsEmitted
-          : mapClientToolCalls(result.clientToolCalls);
-      // Native-path client tool calls accumulate in the client result and
-      // bypass the streaming processor's emitToolCall callback, so their
-      // delta chunks were never sent. Emit them before finish; the legacy
-      // path already streamed its calls live (toolCallsEmitted non-empty).
-      if (emitter && toolCalls && processor.toolCallsEmitted.length === 0) {
-        for (const tc of toolCalls) {
-          let parsedArgs: Record<string, unknown> = {};
-          try {
-            parsedArgs = JSON.parse(tc.function.arguments) as Record<
-              string,
-              unknown
-            >;
-          } catch {
-            parsedArgs = {};
-          }
-          emitter.emitToolCallDelta(tc.id, tc.function.name, parsedArgs);
+        if (surfaceThinking && !streaming && result.reasoning) {
+          reasoningContent = result.reasoning;
         }
+        toolCalls =
+          processor.toolCallsEmitted.length > 0
+            ? processor.toolCallsEmitted
+            : mapClientToolCalls(result.clientToolCalls);
+        // Native-path client tool calls accumulate in the client result and
+        // bypass the streaming processor's emitToolCall callback, so their
+        // delta chunks were never sent. Emit them before finish; the legacy
+        // path already streamed its calls live (toolCallsEmitted non-empty).
+        if (emitter && toolCalls && processor.toolCallsEmitted.length === 0) {
+          for (const tc of toolCalls) {
+            let parsedArgs: Record<string, unknown> = {};
+            try {
+              parsedArgs = JSON.parse(tc.function.arguments) as Record<
+                string,
+                unknown
+              >;
+            } catch {
+              parsedArgs = {};
+            }
+            emitter.emitToolCallDelta(tc.id, tc.function.name, parsedArgs);
+          }
+        }
+        usage = toOpenAIChatUsage(result.usage);
+        finishState = result.finishState;
+
+        // Quota failover (multi-account): when the account ran dry and
+        // NOTHING has been written to the client yet (no deltas, no tool
+        // calls, no reasoning — otherwise a retry would duplicate output),
+        // switch to the next stored account and retry exactly once. A
+        // second quota hit is surfaced like today, never chained.
+        if (
+          finishState === FINISH_STATE_LIMIT_REACHED &&
+          !accumulatedText &&
+          processor.toolCallsEmitted.length === 0 &&
+          !reasoningContent &&
+          !commandResult
+        ) {
+          const nextId = await deps.accountFailover?.();
+          if (nextId && attempt === 0) {
+            // Breather between switch and retry: the failover just
+            // re-booted the whole session on the new account (token
+            // refresh, key manager, fetch adapter); hammering the very
+            // next upstream call immediately doubles the burst Proton
+            // sees from this box.
+            await backoffSleep(FAILOVER_RETRY_DELAY_MS);
+            continue;
+          }
+        }
+      } catch (error) {
+        respondToRouteError(res, error, { emitter });
+        return;
       }
-      usage = toOpenAIChatUsage(result.usage);
-      finishState = result.finishState;
-    } catch (error) {
-      respondToRouteError(res, error, { emitter });
-      return;
+      break;
     }
   }
 

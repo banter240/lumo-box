@@ -155,6 +155,16 @@ declare -A PKG_FILE_MAP=(
     ["types-api.ts"]="types-api.ts"
 )
 
+# Lumo plan/entitlement references, synced VERBATIM from the payments
+# packages (packages/payments/core/..., NOT from packages/lumo-api-client).
+# Quota plan sizes, monthly API credits (Ultra 50 / Visionary 5 / Business
+# 15) and entitlement names follow Proton automatically on every sync.
+# KEY = upstream path under packages/, VALUE = local path under packages/lumo/src/.
+declare -A PLAN_REF_FILE_MAP=(
+    ["payments/core/plan/lumo-limits.ts"]="plan-upstream/lumo-limits-raw.ts"
+    ["payments/core/entitlements/entitlement-names.ts"]="plan-upstream/entitlement-names.ts"
+)
+
 # Shim files: local implementations, check upstream changes between syncs.
 # Shims whose upstream counterpart moved to packages/lumo-api-client/ are
 # listed in SHIM_MOVE_MAP (old app path -> new package-relative path).

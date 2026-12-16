@@ -13,7 +13,7 @@
 
 import { Router } from "express";
 import { randomBytes } from "crypto";
-import { getWebappConfig } from "../../app/config.js";
+import { getWebappConfig, getMultiAccountConfig } from "../../app/config.js";
 import { logger } from "../../app/logger.js";
 import { reserveFork, forkTokens } from "../../auth/desktop-login.js";
 import {
@@ -146,6 +146,16 @@ if (document.visibilityState === "visible") {
  * vault from the same response the app consumes — the fork GET is
  * consuming, so sniffing is the only chance to see the payload.
  */
+export type OnHarvestedAccount = (accountId: string) => void | Promise<void>;
+
+let onHarvestedAccount: OnHarvestedAccount | undefined;
+
+export function setHarvestedAccountHook(
+  fn: OnHarvestedAccount | undefined,
+): void {
+  onHarvestedAccount = fn;
+}
+
 export function observeForkRedemption(
   selector: string,
   json: Record<string, unknown>,
@@ -155,12 +165,31 @@ export function observeForkRedemption(
   if (!entry) return;
   pending.delete(selector);
   void forkTokens(json, entry.key)
-    .then((tokens) =>
+    .then(async (tokens) => {
+      if (getMultiAccountConfig().enabled) {
+        // Multi-account: forkTokens already routed the harvest into the
+        // account's OWN slot. When the webapp redeemed a fork for a
+        // DIFFERENT account than the box's active one, the box FOLLOWS the
+        // app (the user's invariant: whatever the webapp is signed in as
+        // is the active account) — the server.ts-wired hook activates the
+        // harvested account and broadcasts, so every other tab converges
+        // too. Same account: the hook is a no-op (already active).
+        const harvestedId = tokens.userKeys?.[0]?.ID ?? tokens.uid;
+        logger.info(
+          {
+            harvestedId,
+            sync: hasProtonSyncKeys(tokens),
+          },
+          "webapp signin: fork harvested; following the app's account",
+        );
+        await onHarvestedAccount?.(harvestedId);
+        return;
+      }
       logger.info(
         { sync: hasProtonSyncKeys(tokens) },
         "webapp signin: fork harvested to vault",
-      ),
-    )
+      );
+    })
     .catch((error) =>
       logger.warn(
         { error: String(error) },

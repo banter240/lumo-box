@@ -278,6 +278,18 @@ interface BridgeOptions {
   /** Receives the live registry (rebuilt on config change) so other
    * surfaces (API skill execution) share the SAME approval gate. */
   onRegistry?: (accessor: () => ConnectorRegistry) => void;
+  /** Receives the bridge's SSE broadcast (account-switch fan-out to every
+   * connected webapp tab). Wire-level shape: {accountId}. */
+  onBroadcast?: (broadcaster: (event: string, data: unknown) => void) => void;
+  /** Multi-account roster for the nav-rail switcher ({id,label,isActive}[]
+   * or undefined when multiAccount.enabled is false). */
+  listAccounts?: () =>
+    { id: string; label: string; isActive: boolean }[] | undefined;
+  /** Activate a stored account (server boots the slot, then broadcasts). */
+  activateAccount?: (id: string) => Promise<void>;
+  /** Active multi-account id (skill-cache scope); undefined/legacy when
+   * multi-account is off, in which case skillAccount() stays "vault". */
+  skillAccountId?: () => string | undefined;
 }
 
 export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
@@ -287,6 +299,9 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
   // Share the live registry (sync() rebuilds on config change): the API
   // skill executor must pass through the SAME approval gate as the webapp.
   options.onRegistry?.(() => bridge.sync());
+  // Multi-account fan-out: auth routes and quota failover broadcast the
+  // account-switch event through the same SSE stream as everything else.
+  options.onBroadcast?.((event, data) => bridge.broadcast(event, data));
 
   // Latest connected web client; work_available must carry its connectionId
   // or the vendored bridge discards the notice (schedules.ts payload check).
@@ -308,7 +323,13 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
   // the id changes with sign-in state so plaintext never crosses sessions.
   const skillCache =
     options.skillCache ?? new SkillCache(resolveDataPath("skill-cache"));
-  const skillAccount = () => (options.isAuthenticated?.() ? "vault" : null);
+  // Skill cache scope: "vault" while authenticated (single-account servers
+  // and mock mode), the active account id when multi-account is on so
+  // plaintext bundles never cross account boundaries.
+  const skillAccount = () => {
+    if (!options.isAuthenticated?.()) return null;
+    return options.skillAccountId?.() ?? "vault";
+  };
   // Auth can flip after router construction (login via /auth while the
   // server is already running). The cache lifetime must follow: activate()
   // is a no-op while the account is unchanged and re-binds (clearing the
@@ -672,7 +693,32 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       return {};
     },
     export_pdf: () => ({ status: "cancelled" }),
-    set_active_account: () => ({}),
+    // ── Multi-account (nav-rail switcher, auth.multiAccount.enabled) ──
+    // Desktop stubs became real here: the nav-rail switcher lists the
+    // stored accounts and switches through the same activate path as
+    // the /auth page (store.activate -> applyVaultAuth -> broadcast).
+    // account-identity.ts ALSO calls set_active_account (userId) after
+    // resolving the app's own login; ids differ from user ids, so an
+    // unknown argument is ignored rather than treated as an error.
+    get_account_list: () => {
+      const accounts = options.listAccounts?.();
+      return { accounts: accounts ?? [] };
+    },
+    set_active_account: async (args) => {
+      if (!options.activateAccount) return {};
+      const id = String(args?.accountId ?? args?.account_id ?? "");
+      if (!id) return {};
+      try {
+        await options.activateAccount(id);
+      } catch (error) {
+        logger.warn(
+          { error, accountId: id },
+          "bridge: set_active_account failed",
+        );
+        throw error instanceof Error ? error : new Error(String(error));
+      }
+      return {};
+    },
     clear_active_account: () => ({}),
     register_schedule_execution_context: (args) => {
       // Wire is snake_case; the connection must be the one the client got

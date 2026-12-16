@@ -54,7 +54,7 @@ export default defineConfig({
   },
   test: {
     include: ["tests/**/*.test.ts"],
-    setupFiles: ["tests/setup.ts"],
+    setupFiles: ["tests/setup-env.ts", "tests/setup.ts"],
     testTimeout: 15000,
     coverage: {
       include: ["src/**/*.ts"],

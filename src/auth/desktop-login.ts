@@ -2,7 +2,9 @@ import { createDecipheriv, randomBytes } from "crypto";
 import { APP_VERSION_HEADER } from "@lumo/config.js";
 import { logger } from "../app/logger.js";
 import { AUTH } from "../app/const.js";
-import { writeVault, configuredVault } from "./vault/index.js";
+import { getMultiAccountConfig } from "../app/config.js";
+import { configuredVault } from "./vault/index.js";
+import { AccountStore } from "./accounts/index.js";
 import { createProtonApi } from "./api-factory.js";
 import { fetchKeys } from "./fetch-keys.js";
 import { hasProtonSyncKeys } from "./sync-capability.js";
@@ -26,6 +28,19 @@ type Pending = {
 };
 
 const pending = new Map<string, Pending>();
+
+// Slot id of the most recent forkTokens() save (multi-account only).
+// Handoff channel into checkDesktopLogin: both run in the same process,
+// strictly in save-then-consume order (status poll → ready response), and
+// consumeLastSavedAccountId resets it so a stale value never leaks into a
+// later, unrelated sign-in.
+let lastSavedAccountId: string | undefined;
+
+function consumeLastSavedAccountId(): string | undefined {
+  const id = lastSavedAccountId;
+  lastSavedAccountId = undefined;
+  return id;
+}
 
 export type DesktopLoginStart = {
   id: string;
@@ -179,10 +194,24 @@ export async function forkTokens(
     tokens.masterKeys = generated.masterKeys;
   }
 
-  const { vaultPath, keyConfig } = configuredVault();
-  await writeVault(vaultPath, tokens, keyConfig);
+  const multiAccount = getMultiAccountConfig();
+  // BOTH branches run through the AccountStore now: single-account mode is
+  // the multi-account machinery with maxAccounts=1 in spirit — the token
+  // lives in a slot with a manifest entry, the legacy vault file stays a
+  // pure migration input (read once, moved into the slot, never written).
+  // A stray legacy file from an older install is adopted below instead
+  // of orphaning the login.
+  const store = new AccountStore(
+    multiAccount.enabled ? multiAccount.maxAccounts : 1,
+  );
+  const { id } = await store.saveAccount(tokens);
+  // Remember which slot this sign-in landed in: the caller re-boots the
+  // session onAuthenticated, and WITHOUT the id the boot falls back to
+  // manifest.activeId — activating the OLD account instead of the one
+  // the user just typed credentials for (seen live on slot 3021).
+  lastSavedAccountId = id;
   logger.info(
-    { vaultPath, sync: hasProtonSyncKeys(tokens) },
+    { accountId: id, sync: hasProtonSyncKeys(tokens) },
     "Proton desktop login saved",
   );
   return tokens;
@@ -192,7 +221,7 @@ export async function checkDesktopLogin(
   id: string,
 ): Promise<
   | { ready: false; expired?: boolean }
-  | { ready: true; sync: boolean; method: "login" }
+  | { ready: true; sync: boolean; method: "login"; accountId?: string }
 > {
   dropExpired();
   const item = pending.get(id);
@@ -210,7 +239,16 @@ export async function checkDesktopLogin(
 
   const tokens = await forkTokens(json, item.key);
   pending.delete(id);
-  return { ready: true, sync: hasProtonSyncKeys(tokens), method: "login" };
+  // Consumed by takeLastSavedAccountId(): the route tells onAuthenticated
+  // WHICH slot to boot, so a fresh login activates the account that was
+  // just signed in, not whatever the manifest happens to point at.
+  const accountId = consumeLastSavedAccountId();
+  return {
+    ready: true,
+    sync: hasProtonSyncKeys(tokens),
+    method: "login",
+    accountId,
+  };
 }
 
 export function cancelDesktopLogin(id?: string): void {

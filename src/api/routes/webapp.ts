@@ -638,6 +638,35 @@ function proxyHandler(upstream: string) {
 export function createWebappRouter(upstreamOverride?: string): Router {
   const router = Router();
   const upstream = upstreamOverride ?? getWebappConfig().upstream;
+
+  // Account-switch reset endpoint (multi-account): the proxied app's
+  // session rides HttpOnly cookies that browser JS cannot see or clear.
+  // The listener in webapp/account-switch.ts navigates HERE first; this
+  // handler wipes every cookie we can reach server-side and sends
+  // Clear-Site-Data so the browser drops cache + storage + ALL cookies
+  // for this origin (same mechanism as POST /auth/logout). Then the
+  // browser lands on /webapp-signin/auto, which signs the tab in against
+  // the NEW active server account.
+  router.get("/webapp-signin/switch-reset", (_req, res) => {
+    for (const cookie of _req.headers.cookie?.split(";") ?? []) {
+      const name = cookie.split("=")[0]?.trim();
+      if (!name) continue;
+      res.append(
+        "Set-Cookie",
+        `${name}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT`,
+      );
+      res.append(
+        "Set-Cookie",
+        `${name}=; Path=/; Domain=${_req.hostname}; Expires=Thu, 01 Jan 1970 00:00:00 GMT`,
+      );
+    }
+    // Cache + cookies + storage: the app's own login state (llid, ps-*
+    // slots) must not survive to hijack the next redemption — the exact
+    // trap /auth/logout already guards against with this header.
+    res.setHeader("Clear-Site-Data", '"cache", "cookies", "storage"');
+    res.redirect(302, "/webapp-signin/auto");
+  });
+
   router.use(proxyHandler(upstream));
   return router;
 }

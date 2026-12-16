@@ -19,7 +19,14 @@ export const FINISH_STATE_LIMIT_REACHED = "limit_reached" as const;
 /** Upstream SSE error `code` for quota exhaustion (webapp
  * MaxModelAvailability). Matched in addition to the message regex, since
  * the code is the primary signal and the message wording may drift. */
-export const WIRE_ERROR_CODE_LIMIT_REACHED = "unavailable_limit_reached" as const;
+/** Proton's numeric error code for quota exhaustion on the HTTP layer
+ * (observed live: 429 + {"Code":2028,"Error":"You have reached your
+ * daily quota for premium models"}). The in-stream signal is the string
+ * code below; both spellings mean the same exhausted bucket. */
+export const WIRE_HTTP_CODE_QUOTA_EXHAUSTED = 2028 as const;
+
+export const WIRE_ERROR_CODE_LIMIT_REACHED =
+  "unavailable_limit_reached" as const;
 
 /** Outbound OpenAI-style error envelope the box emits to agents when the
  * upstream quota is exhausted: type + code + the canonical message. Kept
@@ -27,6 +34,9 @@ export const WIRE_ERROR_CODE_LIMIT_REACHED = "unavailable_limit_reached" as cons
  * reviewed together with the outbound surface agents match on. */
 export const OPENAI_ERROR_TYPE_RATE_LIMIT = "rate_limit_error" as const;
 
+export const FAILOVER_RETRY_DELAY_MS = 2_000;
+
+/** Human-facing quota exhaustion message. */
 export const QUOTA_EXHAUSTED_MESSAGE =
   "Lumo quota exhausted for this limit period (upstream unavailable_limit_reached). " +
   "Wait for the limit window to reset before retrying.";
@@ -34,12 +44,14 @@ export const QUOTA_EXHAUSTED_MESSAGE =
 /** Upstream SSE error `code` for a prompt that exceeds the model's
  * context window (upstream core/context-length.ts). Consumed by
  * request-calibration overflow handling in the client. */
-export const WIRE_ERROR_CODE_CONTEXT_LENGTH = "context_length_exceeded" as const;
+export const WIRE_ERROR_CODE_CONTEXT_LENGTH =
+  "context_length_exceeded" as const;
 
 /** Defensive fallback: also treat any error message mentioning
  * limit/quota + reached/exhausted as quota exhaustion, so a renamed
  * error code degrades to correct behavior instead of a hard throw. */
-export const LIMIT_REACHED_MESSAGE_RE = /limit.{0,20}reached|(quota|credits?).{0,20}(exhaust|used up)/i;
+export const LIMIT_REACHED_MESSAGE_RE =
+  /limit.{0,20}reached|(quota|credits?).{0,20}(exhaust|used up)/i;
 
 /** In-stream error events worth one clean retry (nothing streamed yet).
  * Message-based because Proton raises these as generic in-stream errors
@@ -48,9 +60,14 @@ export const LIMIT_REACHED_MESSAGE_RE = /limit.{0,20}reached|(quota|credits?).{0
 export const TRANSIENT_COMPLETION_ERROR_RE =
   /(timed out waiting for capacity|please try again|temporarily unavailable|overloaded|fetch failed|network|econnreset|econnrefused|etimedout|epipe|socket hang up|terminated|aborted|timed out waiting for response data)/i;
 
-/** Detects quota exhaustion from an upstream error SSE message. */
+/** Detects quota exhaustion from an upstream error SSE message or an
+ * HTTP-layer Proton error Code (both the string and the numeric 2028
+ * spelling mean the same exhausted bucket). */
 export function isLimitReachedErrorCode(code: unknown): boolean {
-  return code === WIRE_ERROR_CODE_LIMIT_REACHED;
+  return (
+    code === WIRE_ERROR_CODE_LIMIT_REACHED ||
+    code === WIRE_HTTP_CODE_QUOTA_EXHAUSTED
+  );
 }
 
 /** Quota exhausted either by error code (primary) or message shape

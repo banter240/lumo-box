@@ -39,10 +39,19 @@ interface SkillRuntimeDeps {
   /** Connector registry accessor for skill script execution. */
   registry?: () =>
     import("../connectors/registry.js").ConnectorRegistry | undefined;
+  /** Active multi-account id (skill-cache scope). Optional and undefined
+   * when multi-account is disabled: accountFor() then returns the exact
+   * legacy "vault" scope, keeping disabled-server behavior identical. */
+  activeAccountId?: () => string | undefined;
 }
 
-const accountFor = (deps: SkillRuntimeDeps): string | null =>
-  deps.isAuthenticated() ? "vault" : null;
+const accountFor = (deps: SkillRuntimeDeps): string | null => {
+  if (!deps.isAuthenticated()) return null;
+  // Multi-account: scope plaintext skill bundles per account so they
+  // never cross account boundaries. Disabled servers keep the exact
+  // legacy scope string ("vault") — byte-identical behavior.
+  return deps.activeAccountId?.() ?? "vault";
+};
 
 let currentDeps: SkillRuntimeDeps | undefined;
 

@@ -68,6 +68,12 @@ export {
   resetAutoSyncService,
 } from "./fallback/index.js";
 
+import {
+  resetAutoSyncService,
+  resetFallbackStore,
+  resetSyncService,
+} from "./fallback/index.js";
+
 // Re-export LumoApi types for consumers
 export { LumoApi } from "@lumo/remote/api.js";
 export { RoleInt, StatusInt } from "@lumo/remote/types.js";
@@ -133,7 +139,9 @@ export async function initializeConversationStore(
   // write-only local archive — nothing reads it back (the webapp renders
   // from Proton). Skip IDB, Redux and the sagas entirely.
   if (!conversationsConfig.enableSync) {
-    logger.info("Sync disabled — using fallback store, store machinery not started");
+    logger.info(
+      "Sync disabled — using fallback store, store machinery not started",
+    );
     activeStore = getFallbackStore();
     return { isPrimary: false };
   }
@@ -252,6 +260,22 @@ export function setConversationStore(
 export function resetConversationStore(): void {
   activeStore = null;
   primaryStoreResult = null;
+}
+
+/**
+ * Tear down the live store's background machinery (sagas, reconcile
+ * timer, reconcile hook). Called by Application.dropSession() when the
+ * owning session dies — an account switch or logout. Local archives
+ * (IndexedDB per userId) survive untouched.
+ */
+export function disposeConversationStore(): void {
+  // Fallback-sync machinery is process-global (AutoSyncService timer,
+  // SyncService instance, KeyManager); stop and clear it so a switched
+  // session can never fire A's pushes through B's fetch adapter.
+  resetAutoSyncService();
+  resetSyncService();
+  resetFallbackStore();
+  primaryStoreResult?.dispose();
 }
 
 // ============================================================================

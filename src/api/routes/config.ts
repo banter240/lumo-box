@@ -92,6 +92,12 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       border-radius: var(--radius); box-shadow: var(--shadow);
       max-height: calc(100vh - 2rem); overflow-y: auto; overflow-x: hidden; scrollbar-width: thin;
     }
+    .side .nav-group {
+      margin: 0.8rem 0.7rem 0.25rem; padding-top: 0.7rem; border-top: 1px solid var(--line);
+      font-size: 0.66rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted); user-select: none;
+    }
+    .side .nav-group:first-child { margin-top: 0; padding-top: 0; border-top: none; }
     .side .nav-item {
       justify-content: space-between; gap: 0.5rem;
       border-radius: 10px; background: transparent; color: var(--text);
@@ -677,11 +683,18 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
         active = subsOf(activeCat.id)[0].id;
       }
       let html = '';
+      let lastGroup = null;
       for (const cat of CATEGORIES) {
         const subs = subsOf(cat.id);
         if (cat.parent) {
           const parentVisible = !!q || navOpen.has(cat.parent) || active === cat.parent;
           if (!parentVisible) continue;
+        } else if (cat.group && cat.group !== lastGroup && !q) {
+          // Top-level group divider: a labeled, non-clickable section break
+          // so the sidebar reads in blocks (Setup / Daily use / …) instead
+          // of one long list to visually scan.
+          lastGroup = cat.group;
+          html += '<div class="nav-group"><span>' + escText(cat.group) + '</span></div>';
         }
         const own = fields.filter((f) => f.category === cat.id && visible(f)).length;
         const n = subs.length

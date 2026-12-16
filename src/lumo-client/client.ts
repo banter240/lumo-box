@@ -221,6 +221,15 @@ function isRetryableCompletionError(error: unknown): boolean {
   return TRANSIENT_COMPLETION_ERROR_RE.test(error.message);
 }
 
+/** The quota bucket a tier bills against. 'auto' means upstream routing;
+ * when it dies quota-dead with no applied category we assume max (the
+ * premium bucket — worst case the failover checks lite too). */
+function quotaBucketFor(tier: LumoModelTier, applied?: string): "lite" | "max" {
+  if (applied === "lite") return "lite";
+  if (applied === "max") return "max";
+  return tier === "lumo-lite" ? "lite" : "max";
+}
+
 function buildAnnounceBounceInstruction(): string {
   if (getConfigMode() === "server") {
     return getServerInstructionsConfig().forAnnounceBounce;
@@ -657,6 +666,16 @@ export class LumoClient {
         })) as ReadableStream<Uint8Array>;
       } catch (error) {
         const status = (error as ProtonApiError).status;
+        // Quota exhaustion surfaces as HTTP 429 too, but unlike a plain
+        // rate limit it never clears within a backoff window — retrying
+        // just burns pacing and spams the API (seen live: 3 pointless
+        // retries against a daily quota). Fail fast; the route-level
+        // quota handling (finish-state failover / 429 to client) owns
+        // the response.
+        if (status === 429) {
+          const err = error as ProtonApiError;
+          if (isLimitReached(err.Code, err.message)) throw error;
+        }
         const retryable =
           status === 429 ||
           (status !== undefined && status >= 500 && status <= 599);
@@ -942,6 +961,8 @@ export class LumoClient {
       modelTier = this.defaultOptions?.modelTier ?? "auto",
       enableReasoning = this.defaultOptions?.enableReasoning ?? false,
       onReasoning = this.defaultOptions?.onReasoning,
+      onUsage = this.defaultOptions?.onUsage,
+      onQuotaExhausted = this.defaultOptions?.onQuotaExhausted,
       coachAnnounceWithoutTool = this.defaultOptions
         ?.coachAnnounceWithoutTool ?? false,
       clientTools = this.defaultOptions?.clientTools,
@@ -1180,21 +1201,69 @@ export class LumoClient {
           })
         : null;
 
-    const main = await this.runCompletion(turnsWithInstructions, {
-      endpoint,
-      tier: modelTier,
-      enableReasoning,
-      tools,
-      clientTools: activeClientTools,
-      enableEncryption,
-      target: "message",
-      onChunk: mainOnChunk,
-      onReasoning,
-      suppressBounce: isBounce,
-      plan: pacingPlan,
-      conversationId,
-      signal,
+    const main: CompletionResult = await this.runCompletion(
+      turnsWithInstructions,
+      {
+        endpoint,
+        tier: modelTier,
+        enableReasoning,
+        tools,
+        clientTools: activeClientTools,
+        enableEncryption,
+        target: "message",
+        onChunk: mainOnChunk,
+        onReasoning,
+        suppressBounce: isBounce,
+        plan: pacingPlan,
+        conversationId,
+        signal,
+      },
+    ).catch((error) => {
+      // HTTP-level quota rejection (Code 2028 on the POST itself, never a
+      // stream): normalize into the same finish-state the in-stream quota
+      // event produces, so routes treat both quota signals identically —
+      // non-streaming requests reach the account-failover branch, streaming
+      // ones surface the 429 instead of a generic upstream error.
+      const err = error as ProtonApiError;
+      if (err?.status === 429 && isLimitReached(err.Code, err.message)) {
+        getMetrics()?.wireAnomaliesTotal.inc({
+          kind: FINISH_STATE_LIMIT_REACHED,
+        });
+        return {
+          content: "",
+          reasoning: "",
+          native: {
+            toolCall: undefined,
+            toolResult: undefined,
+            failed: false,
+            misrouted: false,
+            clientToolCalls: [],
+          },
+          finishState: FINISH_STATE_LIMIT_REACHED,
+          estimatedPromptTokens: 0,
+        } satisfies CompletionResult;
+      }
+      throw error;
     });
+
+    // Quota exhausted: skip every bounce/recovery heuristic below — a
+    // blank-reply or narration bounce would fire another completion at the
+    // already-exhausted bucket. Return the stop-signal immediately.
+    if (main.finishState === FINISH_STATE_LIMIT_REACHED) {
+      flushHeld();
+      onQuotaExhausted?.(
+        quotaBucketFor(modelTier, main.usage?.applied_limit_category),
+      );
+      return {
+        message: { content: "" },
+        finishState: FINISH_STATE_LIMIT_REACHED,
+      } satisfies ChatResult;
+    }
+
+    // Quota sensor: report the usage chunk upward (remaining_limits covers
+    // ALL buckets regardless of the serving tier — any completion is a
+    // full sensor for the tracker/UI).
+    if (main.usage) onUsage?.(main.usage);
 
     logger.debug(
       {

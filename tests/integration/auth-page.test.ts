@@ -8,6 +8,7 @@ import express from "express";
 import type { Server } from "http";
 import { createAuthRouter } from "../../src/api/routes/auth.js";
 import { SESSION_EXPIRED_NOTICE } from "../../src/auth/token-refresh.js";
+import type { AccountMeta } from "../../src/auth/accounts/index.js";
 import { RequestQueue } from "../../src/api/queue.js";
 import {
   setupAuthMiddleware,
@@ -121,5 +122,55 @@ describe("auth page", () => {
     expect(res.status).toBe(503);
     const body = await res.json();
     expect(body.error.type).toBe("auth_required");
+  });
+
+  it("renders the account list on the signed-in page when the roster hook provides accounts", async () => {
+    // NOTE: multiAccount.enabled gates BOTH the list rendering and the
+    // routes; this suite runs against the hermetic defaults dir where it
+    // is FALSE, so the list must NOT appear even when the hook lists
+    // accounts (listAccounts wired) — the disabled-server contract.
+    const app = express();
+    app.use(express.json());
+    const accounts: AccountMeta[] = [
+      {
+        id: "a1b2c3d4",
+        label: "Account a1b2c3d4",
+        userId: "a1b2c3d4",
+        method: "login",
+        createdAt: new Date().toISOString(),
+        lastRefreshAt: new Date().toISOString(),
+      },
+    ];
+    app.use(
+      createAuthRouter(
+        {
+          queue: new RequestQueue(1),
+          authManager: {
+            logout: async () => {},
+            getProvider: () => ({
+              isValid: () => true,
+              supportsFullApi: () => false,
+              method: "login",
+            }),
+          } as never,
+        },
+        {
+          listAccounts: async () => ({ accounts, activeId: "a1b2c3d4" }),
+        },
+      ),
+    );
+    const { server, baseUrl } = await listen(app);
+    try {
+      const page = await fetch(`${baseUrl}/auth`);
+      const html = await page.text();
+      // Disabled server: no account list anywhere on the page.
+      expect(html).not.toContain('class="accounts"');
+      expect(html).not.toContain("acct-add");
+      expect(html).not.toContain("+ Add account");
+      // The signed-in card renders as always.
+      expect(html).toContain('class="signed-kicker"');
+    } finally {
+      await closeServer(server);
+    }
   });
 });

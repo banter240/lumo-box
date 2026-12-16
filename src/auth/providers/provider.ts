@@ -12,305 +12,353 @@
  * - Token refresh (BrowserAuthProvider overrides for cookie-based refresh)
  */
 
-import { existsSync } from 'fs';
-import { logger } from '../../app/logger.js';
-import { getConversationsConfig } from '../../app/config.js';
-import { createProtonApi } from '../api-factory.js';
-import { refreshWithRefreshToken, canRefreshWithToken } from '../token-refresh.js';
-import { readVault, writeVault, configuredVault } from '../vault/index.js';
-import type { VaultKeyConfig } from '../vault/index.js';
-import { hasProtonSyncKeys } from '../sync-capability.js';
+import { existsSync } from "fs";
+import { logger } from "../../app/logger.js";
+import { getConversationsConfig } from "../../app/config.js";
+import { createProtonApi } from "../api-factory.js";
+import {
+  refreshWithRefreshToken,
+  canRefreshWithToken,
+} from "../token-refresh.js";
+import { readVault, writeVault, configuredVault } from "../vault/index.js";
+import type { VaultKeyConfig } from "../vault/index.js";
+import { hasProtonSyncKeys } from "../sync-capability.js";
 import type {
-    IAuthProvider,
-    AuthProviderStatus,
-    AuthMethod,
-    StoredTokens,
-    ProtonApi,
-    CachedUserKey,
-    CachedMasterKey,
-} from '../types.js';
+  IAuthProvider,
+  AuthProviderStatus,
+  AuthMethod,
+  StoredTokens,
+  ProtonApi,
+  CachedUserKey,
+  CachedMasterKey,
+} from "../types.js";
 
 export interface ProviderConfig {
-    vaultPath: string;
-    keyConfig: VaultKeyConfig;
+  vaultPath: string;
+  keyConfig: VaultKeyConfig;
+}
+
+export interface CreateProviderOptions {
+  /** Explicit vault path (multi-account: the active account's slot). */
+  vaultPath?: string;
+  /** Pre-loaded tokens; skips reading the vault file. */
+  tokens?: StoredTokens;
 }
 
 /**
  * Get provider config from authConfig.
  */
 export function getProviderConfig(): ProviderConfig {
-    return configuredVault();
+  return configuredVault();
 }
 
-
 export class AuthProvider implements IAuthProvider {
-    readonly method: AuthMethod;
-    protected tokens: StoredTokens;
-    protected config: ProviderConfig;
+  readonly method: AuthMethod;
+  protected tokens: StoredTokens;
+  protected config: ProviderConfig;
 
-    /**
-     * Create an auth provider by loading tokens from vault.
-     * Single implementation: tokens come from the vault regardless of how
-     */
-    static async create(): Promise<AuthProvider> {
-        const config = getProviderConfig();
-
-        if (!existsSync(config.vaultPath)) {
-            throw new Error(
-                `Vault not found: ${config.vaultPath}\n` +
-                'Run: lumo_box auth'
-            );
+  /**
+   * Create an auth provider by loading tokens from vault.
+   * Single implementation: tokens come from the vault regardless of how.
+   * With options, the vault path (and optionally pre-loaded tokens) are
+   * caller-supplied — multi-account boot constructs the provider from
+   * the active account's slot. Without options, behavior is identical
+   * to the legacy single vault.
+   */
+  static async create(options?: CreateProviderOptions): Promise<AuthProvider> {
+    const config = options?.vaultPath
+      ? {
+          vaultPath: options.vaultPath,
+          keyConfig: getProviderConfig().keyConfig,
         }
+      : getProviderConfig();
 
-        const tokens = await readVault(config.vaultPath, config.keyConfig);
+    let tokens = options?.tokens;
+    if (!tokens) {
+      if (!existsSync(config.vaultPath)) {
+        throw new Error(
+          `Vault not found: ${config.vaultPath}\n` + "Run: lumo_box auth",
+        );
+      }
 
-        // Validate required fields
-        if (!tokens.uid || !tokens.accessToken) {
-            throw new Error(
-                'Token file missing uid or accessToken.\n' +
-                'Run: lumo_box auth'
-            );
-        }
-
-        const provider = new AuthProvider(tokens, config);
-
-        // Refresh if expired
-        await provider.refreshIfNeeded();
-
-        // Log loaded tokens
-        logger.debug({
-            method: provider.method,
-            uid: tokens.uid.slice(0, 8) + '...',
-            extractedAt: tokens.extractedAt,
-            expiresAt: tokens.expiresAt || 'unavailable',
-            hasKeyPassword: !!tokens.keyPassword,
-            hasUserKeys: tokens.userKeys?.length ?? 0,
-            hasMasterKeys: tokens.masterKeys?.length ?? 0,
-        }, 'Auth tokens loaded');
-
-        return provider;
+      tokens = await readVault(config.vaultPath, config.keyConfig);
     }
 
-    constructor(tokens: StoredTokens, config: ProviderConfig) {
-        this.tokens = tokens;
-        this.method = tokens.method || 'login'; // Legacy vaults pre-date rclone
-        this.config = config;
+    // Validate required fields
+    if (!tokens.uid || !tokens.accessToken) {
+      throw new Error(
+        "Token file missing uid or accessToken.\n" + "Run: lumo_box auth",
+      );
     }
 
-    // === Status reporting ===
+    const provider = new AuthProvider(tokens, config);
 
-    getStatus(): AuthProviderStatus {
-        const status: AuthProviderStatus = {
-            method: this.method,
-            source: this.config.vaultPath,
-            valid: false,
-            details: {},
-            warnings: [],
-        };
+    // Refresh if expired
+    await provider.refreshIfNeeded();
 
-        // Common details
-        status.details.uid = this.tokens.uid.slice(0, 12) + '...';
-        status.details.extractedAt = this.tokens.extractedAt;
-        status.details.hasKeyPassword = !!this.tokens.keyPassword;
+    // Log loaded tokens
+    logger.debug(
+      {
+        method: provider.method,
+        uid: tokens.uid.slice(0, 8) + "...",
+        extractedAt: tokens.extractedAt,
+        expiresAt: tokens.expiresAt || "unavailable",
+        hasKeyPassword: !!tokens.keyPassword,
+        hasUserKeys: tokens.userKeys?.length ?? 0,
+        hasMasterKeys: tokens.masterKeys?.length ?? 0,
+      },
+      "Auth tokens loaded",
+    );
 
-        // Expiry status
-        if (this.tokens.expiresAt) {
-            const expiresAt = new Date(this.tokens.expiresAt);
-            const now = new Date();
-            const hoursRemaining = (expiresAt.getTime() - now.getTime()) / (1000 * 60 * 60);
+    return provider;
+  }
 
-            if (hoursRemaining <= 0) {
-                status.warnings.push('Tokens have expired');
-                status.warnings.push('Run: lumo_box auth');
-            } else if (hoursRemaining < 1) {
-                status.warnings.push(`Tokens expire in ${Math.round(hoursRemaining * 60)} minutes`);
-                status.valid = true;
-            } else {
-                status.details.expiresIn = `${hoursRemaining.toFixed(1)} hours`;
-                status.valid = true;
-            }
-        } else {
-            status.details.expiresAt = 'unknown';
-            status.valid = true;
-        }
+  /** Factory for pre-loaded tokens (multi-account active slot). */
+  static async createFromTokens(
+    tokens: StoredTokens,
+    vaultPath: string,
+  ): Promise<AuthProvider> {
+    const provider = new AuthProvider(tokens, {
+      vaultPath,
+      keyConfig: getProviderConfig().keyConfig,
+    });
+    await provider.refreshIfNeeded();
+    return provider;
+  }
 
-        // keyPassword warning - only if sync is enabled
-        const syncEnabled = getConversationsConfig().enableSync;
-        if (!this.tokens.keyPassword && syncEnabled) {
-            status.warnings.push('keyPassword missing - conversation persistence disabled');
-        }
+  constructor(tokens: StoredTokens, config: ProviderConfig) {
+    this.tokens = tokens;
+    this.method = tokens.method || "login"; // Legacy vaults pre-date rclone
+    this.config = config;
+  }
 
-        // Encryption keys info
-        const userKey = this.tokens.userKeys?.[0];
-        if (userKey) {
-            status.details.encryptionKeys = userKey.isLocalOnly ? 'local-only' : 'proton';
-            if (userKey.createdAt) {
-                status.details.keysCreatedAt = userKey.createdAt;
-            }
-        }
+  // === Status reporting ===
 
-        return status;
+  getStatus(): AuthProviderStatus {
+    const status: AuthProviderStatus = {
+      method: this.method,
+      source: this.config.vaultPath,
+      valid: false,
+      details: {},
+      warnings: [],
+    };
+
+    // Common details
+    status.details.uid = this.tokens.uid.slice(0, 12) + "...";
+    status.details.extractedAt = this.tokens.extractedAt;
+    status.details.hasKeyPassword = !!this.tokens.keyPassword;
+
+    // Expiry status
+    if (this.tokens.expiresAt) {
+      const expiresAt = new Date(this.tokens.expiresAt);
+      const now = new Date();
+      const hoursRemaining =
+        (expiresAt.getTime() - now.getTime()) / (1000 * 60 * 60);
+
+      if (hoursRemaining <= 0) {
+        status.warnings.push("Tokens have expired");
+        status.warnings.push("Run: lumo_box auth");
+      } else if (hoursRemaining < 1) {
+        status.warnings.push(
+          `Tokens expire in ${Math.round(hoursRemaining * 60)} minutes`,
+        );
+        status.valid = true;
+      } else {
+        status.details.expiresIn = `${hoursRemaining.toFixed(1)} hours`;
+        status.valid = true;
+      }
+    } else {
+      status.details.expiresAt = "unknown";
+      status.valid = true;
     }
 
-    // === Token validity ===
-
-    isValid(): boolean {
-        if (!this.tokens.uid || !this.tokens.accessToken) return false;
-        return !this.isExpired();
+    // keyPassword warning - only if sync is enabled
+    const syncEnabled = getConversationsConfig().enableSync;
+    if (!this.tokens.keyPassword && syncEnabled) {
+      status.warnings.push(
+        "keyPassword missing - conversation persistence disabled",
+      );
     }
 
-    protected isExpired(): boolean {
-        if (!this.tokens.expiresAt) return false;
-        return new Date(this.tokens.expiresAt) <= new Date();
+    // Encryption keys info
+    const userKey = this.tokens.userKeys?.[0];
+    if (userKey) {
+      status.details.encryptionKeys = userKey.isLocalOnly
+        ? "local-only"
+        : "proton";
+      if (userKey.createdAt) {
+        status.details.keysCreatedAt = userKey.createdAt;
+      }
     }
 
-    // === Token refresh ===
+    return status;
+  }
 
-    /**
-     * Refresh tokens if expired.
-     */
-    protected async refreshIfNeeded(): Promise<void> {
-        if (!this.tokens.expiresAt) return;
+  // === Token validity ===
 
-        if (new Date(this.tokens.expiresAt) <= new Date()) {
-            logger.info({ method: this.method }, 'Access token expired, refreshing...');
-            await this.refresh();
-        }
+  isValid(): boolean {
+    if (!this.tokens.uid || !this.tokens.accessToken) return false;
+    return !this.isExpired();
+  }
+
+  protected isExpired(): boolean {
+    if (!this.tokens.expiresAt) return false;
+    return new Date(this.tokens.expiresAt) <= new Date();
+  }
+
+  // === Token refresh ===
+
+  /**
+   * Refresh tokens if expired.
+   */
+  protected async refreshIfNeeded(): Promise<void> {
+    if (!this.tokens.expiresAt) return;
+
+    if (new Date(this.tokens.expiresAt) <= new Date()) {
+      logger.info(
+        { method: this.method },
+        "Access token expired, refreshing...",
+      );
+      await this.refresh();
+    }
+  }
+
+  /**
+   * Refresh tokens using /auth/refresh endpoint.
+   * BrowserAuthProvider overrides for cookie-based refresh.
+   */
+  async refresh(): Promise<void> {
+    if (!canRefreshWithToken(this.tokens)) {
+      throw new Error("No refresh token available");
     }
 
-    /**
-     * Refresh tokens using /auth/refresh endpoint.
-     * BrowserAuthProvider overrides for cookie-based refresh.
-     */
-    async refresh(): Promise<void> {
-        if (!canRefreshWithToken(this.tokens)) {
-            throw new Error('No refresh token available');
-        }
+    const refreshed = await refreshWithRefreshToken(this.tokens);
+    this.tokens = { ...this.tokens, ...refreshed };
 
-        const refreshed = await refreshWithRefreshToken(this.tokens);
-        this.tokens = { ...this.tokens, ...refreshed };
+    await this.saveTokensToVault();
 
-        await this.saveTokensToVault();
+    logger.info(
+      {
+        method: this.method,
+        hasAccessToken: !!this.tokens.accessToken,
+        hasRefreshToken: !!this.tokens.refreshToken,
+      },
+      "Token refresh successful",
+    );
+  }
 
-        logger.info({
-            method: this.method,
-            hasAccessToken: !!this.tokens.accessToken,
-            hasRefreshToken: !!this.tokens.refreshToken,
-        }, 'Token refresh successful');
+  // === Token getters ===
+
+  getUid(): string {
+    return this.tokens.uid;
+  }
+
+  getAccessToken(): string {
+    return this.tokens.accessToken;
+  }
+
+  getKeyPassword(): string | undefined {
+    return this.tokens.keyPassword;
+  }
+
+  getCachedUserKeys(): CachedUserKey[] | undefined {
+    return this.tokens.userKeys;
+  }
+
+  getCachedMasterKeys(): CachedMasterKey[] | undefined {
+    return this.tokens.masterKeys;
+  }
+
+  // === API creation ===
+
+  createApi(): ProtonApi {
+    return createProtonApi({
+      uid: this.tokens.uid,
+      accessToken: this.tokens.accessToken,
+    });
+  }
+
+  // === Vault I/O ===
+
+  protected async saveTokensToVault(): Promise<void> {
+    const { vaultPath, keyConfig } = this.config;
+    await writeVault(vaultPath, this.tokens, keyConfig);
+  }
+
+  getVaultPath(): string {
+    return this.config.vaultPath;
+  }
+
+  // === Persistence & Sync ===
+
+  /**
+   * Check if local encryption is supported.
+   * Data-driven: returns true if vault contains cached userKeys and masterKeys.
+   * Required for upstream storage to encrypt/decrypt conversations locally.
+   */
+  supportsPersistence(): boolean {
+    return !!(this.tokens.userKeys?.length && this.tokens.masterKeys?.length);
+  }
+
+  /**
+   * Check if full API access is supported. (lumo/v1/ endpoints)
+   * Browser sessions always have lumo scope. Login does too when we
+   * obtained real Proton keys (Lumo-scoped SRP succeeded).
+   */
+  supportsFullApi(): boolean {
+    return hasProtonSyncKeys(this.tokens);
+  }
+
+  /**
+   * Get stable user ID for database naming.
+   * Uses userKeys[0].ID which is stable across sessions.
+   * Returns undefined if no userKeys are cached.
+   */
+  getUserId(): string | undefined {
+    return this.tokens.userKeys?.[0]?.ID;
+  }
+
+  // === Persistence warnings ===
+
+  /**
+   * Get warning if ConversationStore is configured but will fall back to FallbackStore.
+   * Returns null if ConversationStore will work or if FallbackStore is explicitly configured.
+   */
+  getConversationStoreWarning(): string | null {
+    const config = getConversationsConfig();
+    if (config.useFallbackStore) {
+      return null; // Fallback explicitly configured
     }
 
-    // === Token getters ===
-
-    getUid(): string {
-        return this.tokens.uid;
+    if (!this.supportsPersistence()) {
+      return "ConversationStore disabled: no encryption keys. Using FallbackStore. Conversations will not be persisted.  Re-authenticate to enable.";
     }
 
-    getAccessToken(): string {
-        return this.tokens.accessToken;
+    if (!this.tokens.keyPassword) {
+      return "ConversationStore disabled: no keyPassword. Using FallbackStore. Conversations will not be persisted. Re-authenticate to enable.";
     }
 
-    getKeyPassword(): string | undefined {
-        return this.tokens.keyPassword;
+    return null;
+  }
+
+  /**
+   * Get warning if sync is configured but won't work.
+   * Returns null if sync will work or if sync is disabled.
+   */
+  getSyncWarning(): string | null {
+    const config = getConversationsConfig();
+    if (!config.enableSync) {
+      return null; // Sync not configured
     }
 
-    getCachedUserKeys(): CachedUserKey[] | undefined {
-        return this.tokens.userKeys;
+    if (!this.supportsFullApi()) {
+      return "Conversation sync disabled: this session has no Lumo API scope. Log in again at /auth or with lumo_box auth.";
     }
 
-    getCachedMasterKeys(): CachedMasterKey[] | undefined {
-        return this.tokens.masterKeys;
+    if (!this.tokens.keyPassword) {
+      return 'Conversation sync disabled: no keyPassword. Conversations will NOT sync to Proton. Re-run "lumo_box auth" to enable.';
     }
 
-    // === API creation ===
-
-    createApi(): ProtonApi {
-        return createProtonApi({
-            uid: this.tokens.uid,
-            accessToken: this.tokens.accessToken,
-        });
-    }
-
-    // === Vault I/O ===
-
-    protected async saveTokensToVault(): Promise<void> {
-        const { vaultPath, keyConfig } = this.config;
-        await writeVault(vaultPath, this.tokens, keyConfig);
-    }
-
-    getVaultPath(): string {
-        return this.config.vaultPath;
-    }
-
-    // === Persistence & Sync ===
-
-    /**
-     * Check if local encryption is supported.
-     * Data-driven: returns true if vault contains cached userKeys and masterKeys.
-     * Required for upstream storage to encrypt/decrypt conversations locally.
-     */
-    supportsPersistence(): boolean {
-        return !!(this.tokens.userKeys?.length && this.tokens.masterKeys?.length);
-    }
-
-    /**
-     * Check if full API access is supported. (lumo/v1/ endpoints)
-     * Browser sessions always have lumo scope. Login does too when we
-     * obtained real Proton keys (Lumo-scoped SRP succeeded).
-     */
-    supportsFullApi(): boolean {
-        return hasProtonSyncKeys(this.tokens);
-    }
-
-    /**
-     * Get stable user ID for database naming.
-     * Uses userKeys[0].ID which is stable across sessions.
-     * Returns undefined if no userKeys are cached.
-     */
-    getUserId(): string | undefined {
-        return this.tokens.userKeys?.[0]?.ID;
-    }
-
-    // === Persistence warnings ===
-
-    /**
-     * Get warning if ConversationStore is configured but will fall back to FallbackStore.
-     * Returns null if ConversationStore will work or if FallbackStore is explicitly configured.
-     */
-    getConversationStoreWarning(): string | null {
-        const config = getConversationsConfig();
-        if (config.useFallbackStore) {
-            return null; // Fallback explicitly configured
-        }
-
-        if (!this.supportsPersistence()) {
-            return 'ConversationStore disabled: no encryption keys. Using FallbackStore. Conversations will not be persisted.  Re-authenticate to enable.';
-        }
-
-        if (!this.tokens.keyPassword) {
-            return 'ConversationStore disabled: no keyPassword. Using FallbackStore. Conversations will not be persisted. Re-authenticate to enable.';
-        }
-
-        return null;
-    }
-
-    /**
-     * Get warning if sync is configured but won't work.
-     * Returns null if sync will work or if sync is disabled.
-     */
-    getSyncWarning(): string | null {
-        const config = getConversationsConfig();
-        if (!config.enableSync) {
-            return null; // Sync not configured
-        }
-
-        if (!this.supportsFullApi()) {
-            return 'Conversation sync disabled: this session has no Lumo API scope. Log in again at /auth or with lumo_box auth.';
-        }
-
-        if (!this.tokens.keyPassword) {
-            return 'Conversation sync disabled: no keyPassword. Conversations will NOT sync to Proton. Re-run "lumo_box auth" to enable.';
-        }
-
-        return null;
-    }
+    return null;
+  }
 }

@@ -251,6 +251,49 @@ const localActionsConfigSchema = z.object({
 
 export const authMethodSchema = z.enum(ENUMS.AUTH_METHODS);
 
+export const multiAccountConfigSchema = z.object({
+  // false = legacy single-vault behavior; every multi-account code path
+  // is guarded on this flag.
+  enabled: z.boolean().default(false),
+  // Hard cap INCLUDING the active account; sign-in is refused beyond it.
+  // 0 = unlimited (internal convenience; config copy documents >=1).
+  maxAccounts: z.number().int().min(0).default(3),
+  // Auto-activate the next stored account when upstream says quota exhausted.
+  // Off by default: a surprise account switch mid-conversation changes the
+  // user's Lumo identity — opting in is the safer default.
+  failoverOnQuota: z.boolean().default(false),
+  // Background token refresh for ALL stored accounts (rotating refresh
+  // tokens die otherwise).
+  refreshInactive: z.boolean().default(true),
+  // Probe rotation after every stored account hit its quota wall: the box
+  // walks the roster on human-like cadence (roughly a minute apart, jittered)
+  // and returns to normal once an account serves again. A full rotation
+  // without recovery locks probing for reprobe.idleMinutesMin..Max so the
+  // box never looks like a bot hammering an exhausted bucket.
+  reprobe: z
+    .object({
+      // Milliseconds between two probe attempts while actively hunting for
+      // recovered quota (the per-account spacing derives from this).
+      intervalMs: z.number().int().min(15_000).max(600_000).default(60_000),
+      // After a FULL rotation found nothing: cool down before the next hunt.
+      // The actual delay is randomized between min and max (human pacing).
+      idleMinutesMin: z.number().min(1).max(60).default(5),
+      idleMinutesMax: z.number().min(1).max(120).default(15),
+      // Periodic free quota refresh (GET ai/v1/limits) for the whole roster
+      // while nobody hunts, so the roster UI stays fresh even when several
+      // boxes share the same accounts. 0 = off. Probes are free read-only
+      // GETs, but keep the default conservative.
+      idlePollMinutes: z.number().min(0).max(720).default(0),
+    })
+    .default({
+      intervalMs: 60_000,
+      idleMinutesMin: 5,
+      idleMinutesMax: 15,
+      idlePollMinutes: 0,
+    }),
+});
+export type MultiAccountConfig = z.infer<typeof multiAccountConfigSchema>;
+
 const authConfigSchema = z.object({
   method: authMethodSchema,
   vault: z.object({
@@ -268,6 +311,18 @@ const authConfigSchema = z.object({
       .min(AUTH.REFRESH_INTERVAL_HOURS_MIN)
       .max(AUTH.REFRESH_INTERVAL_HOURS_MAX),
     onError: z.boolean(),
+  }),
+  multiAccount: multiAccountConfigSchema.default({
+    enabled: false,
+    maxAccounts: 3,
+    failoverOnQuota: false,
+    refreshInactive: true,
+    reprobe: {
+      intervalMs: 60_000,
+      idleMinutesMin: 5,
+      idleMinutesMax: 15,
+      idlePollMinutes: 0,
+    },
   }),
 });
 
@@ -543,13 +598,35 @@ const serverMergedConfigSchema = z
       message: 'defaultModelTier must be in allowedModels or "auto"',
       path: ["defaultModelTier"],
     },
+  )
+  .refine(
+    (cfg) => !(cfg.auth.multiAccount.enabled && cfg.conversations.enableSync),
+    {
+      message:
+        "conversations.enableSync must be false while auth.multiAccount.enabled is on: " +
+        "sync binds conversation state (IndexedDB named after the account, " +
+        "project spaces, remote conversation ids) to ONE Proton account. " +
+        "Running both makes the box push account A's chats into account B — " +
+        "cross-account contamination Proton can flag as abuse.",
+      path: ["auth", "multiAccount", "enabled"],
+    },
   );
 
-const cliMergedConfigSchema = z.object({
-  ...sharedMergedFields,
-  localActions: localActionsConfigSchema,
-  instructions: cliInstructionsConfigSchema,
-});
+const cliMergedConfigSchema = z
+  .object({
+    ...sharedMergedFields,
+    localActions: localActionsConfigSchema,
+    instructions: cliInstructionsConfigSchema,
+  })
+  .refine(
+    (cfg) => !(cfg.auth.multiAccount?.enabled && cfg.conversations.enableSync),
+    {
+      message:
+        "conversations.enableSync must be false while auth.multiAccount.enabled is on " +
+        "(sync state binds to one Proton account; see server config)",
+      path: ["auth", "multiAccount", "enabled"],
+    },
+  );
 
 type ServerMergedConfig = z.infer<typeof serverMergedConfigSchema>;
 type CliMergedConfig = z.infer<typeof cliMergedConfigSchema>;
@@ -842,6 +919,9 @@ export const mockConfig = ((): z.infer<typeof mockConfigSchema> => {
 // ============================================
 // Types (only export those used externally)
 // ============================================
+
+export const getMultiAccountConfig = (): MultiAccountConfig =>
+  getConfig().auth.multiAccount;
 
 export type MockConfig = z.infer<typeof mockConfigSchema>;
 export type LogConfig = z.infer<typeof logConfigSchema>;

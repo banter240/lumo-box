@@ -167,6 +167,14 @@ export interface LumoClientOptions {
   enableReasoning?: boolean;
   /** Sink for reasoning/thinking chunks (always drained, even if unused). */
   onReasoning?: (content: string) => void;
+  /** Quota sensor: fires with the upstream usage chunk of every
+   * completion. `remaining_limits` covers ALL buckets (lite/max/images)
+   * regardless of the serving tier — any completion is a full sensor. */
+  onUsage?: (usage: LumoUsage) => void;
+  /** Quota exhaustion signal: fires when a request ends quota-dead
+   * (in-stream limit_reached event or HTTP 429 Code 2028). Carries the
+   * bucket the request was billed against. */
+  onQuotaExhausted?: (bucket: "lite" | "max") => void;
   /** Bounce once when a completion looks like a truncated tool announcement. */
   coachAnnounceWithoutTool?: boolean;
   /** Internal: image tools to offer on a bounce (bounces offer none by default). */

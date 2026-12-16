@@ -37,7 +37,10 @@ import { LumoApi } from "@lumo/remote/api.js";
 import { SpaceType, type Space } from "@lumo/types.js";
 
 import { ConversationStore } from "./store.js";
-import { pullSpacesRequest, locallyDeleteSpaceFromRemoteRequest } from "@lumo/redux/slices/core/spaces.js";
+import {
+  pullSpacesRequest,
+  locallyDeleteSpaceFromRemoteRequest,
+} from "@lumo/redux/slices/core/spaces.js";
 import { registerSpaceReconcile } from "./space-reconcile.js";
 
 /** Periodic space pull: repairs spaces deleted remotely while the
@@ -60,6 +63,13 @@ export interface StoreResult {
   conversationStore: ConversationStore;
   dbApi: DbApi;
   spaceId: SpaceId;
+  /** Tear the whole machinery down: stop the reconcile timer, cancel the
+   * root saga, deregister the reconcile hook, detach from the upstream
+   * fetch path. Called on account switches — a live store bound to
+   * account A must never keep pushing while globalThis.fetch already
+   * speaks account B. Local data survives (IndexedDB is keyed by userId,
+   * so each account's archive stays its own). */
+  dispose: () => void;
 }
 
 /**
@@ -136,9 +146,14 @@ export async function initializeStore(
   // Watchers re-arm on restart via takeEvery.
   const { rootSaga } = await import("@lumo/redux/sagas/index.js");
 
+  let sagaDead = false; // set by dispose: crash-restarts stop, permanently
   const superviseRootSaga = (): void => {
+    if (sagaDead) return;
     const task = sagaMiddleware.run(rootSaga);
+    sagaTasks.add(task);
     task.toPromise().catch((error: unknown) => {
+      sagaTasks.delete(task);
+      if (sagaDead) return; // disposed: no zombie restarts
       logger.error(
         { error },
         "Root saga task ended with error — restarting in 5s",
@@ -202,7 +217,10 @@ export async function initializeStore(
       store.dispatch(pullSpacesRequest());
       return;
     }
-    logger.info({ remoteSpaceId, localId }, "2501: deleting stale space locally");
+    logger.info(
+      { remoteSpaceId, localId },
+      "2501: deleting stale space locally",
+    );
     store.dispatch(locallyDeleteSpaceFromRemoteRequest(localId));
   });
 
@@ -215,11 +233,31 @@ export async function initializeStore(
 
   logger.info({ spaceId }, "Upstream storage initialized successfully");
 
+  // 12. Dispose: everything the store keeps alive that must STOP when the
+  // owning session dies (account switch, logout). One idempotent closure,
+  // returned to the caller — never registered globally, never implicit.
+  let disposed = false;
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    sagaDead = true;
+    clearInterval(reconcileTimer);
+    registerSpaceReconcile(undefined);
+    sagaTasks.forEach((task) => task.cancel());
+    sagaTasks.clear();
+    logger.info({ spaceId }, "Conversation store disposed");
+  };
+  // Supervise every (re)started root saga so dispose reaches them all. The
+  // task type is inferred; redux-saga's Task is structurally compatible.
+  type SagaTask = { cancel: () => void; toPromise: () => Promise<unknown> };
+  const sagaTasks = new Set<SagaTask>();
+
   return {
     store,
     conversationStore,
     dbApi,
     spaceId,
+    dispose,
   };
 }
 

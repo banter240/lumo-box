@@ -54,7 +54,12 @@ describe("tool policy vocabulary migration (desktop gold standard)", () => {
     expect(() =>
       parseServerUserConfig({
         connectors: {
-          filesystem: { enabled: true, roots: ["/tmp"], read: "auto", write: "deny" },
+          filesystem: {
+            enabled: true,
+            roots: ["/tmp"],
+            read: "auto",
+            write: "deny",
+          },
           bash: { enabled: true, policy: "auto" },
           browser: { enabled: false, policy: "deny" },
         },
@@ -66,7 +71,12 @@ describe("tool policy vocabulary migration (desktop gold standard)", () => {
     expect(() =>
       parseServerUserConfig({
         connectors: {
-          filesystem: { enabled: true, roots: ["/tmp"], read: "auto_approve", write: "disable" },
+          filesystem: {
+            enabled: true,
+            roots: ["/tmp"],
+            read: "auto_approve",
+            write: "disable",
+          },
           bash: { enabled: true, policy: "ask" },
           browser: { enabled: false, policy: "auto_approve" },
         },
@@ -82,5 +92,32 @@ describe("tool policy vocabulary migration (desktop gold standard)", () => {
         },
       }),
     ).toThrow();
+  });
+});
+
+describe("multi-account / sync exclusivity (account isolation)", () => {
+  it("accepts multi-account with sync off (the supported pairing)", () => {
+    expect(() =>
+      parseServerUserConfig({
+        auth: { multiAccount: { enabled: true } },
+      }),
+    ).not.toThrow();
+  });
+
+  it("accepts sync with multi-account off (single-account sync)", () => {
+    expect(() =>
+      parseServerUserConfig({
+        conversations: { enableSync: true },
+      }),
+    ).not.toThrow();
+  });
+
+  it("rejects multi-account together with sync", () => {
+    expect(() =>
+      parseServerUserConfig({
+        auth: { multiAccount: { enabled: true } },
+        conversations: { enableSync: true },
+      }),
+    ).toThrow(/multiAccount/);
   });
 });

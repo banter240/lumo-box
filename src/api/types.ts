@@ -16,6 +16,14 @@ export interface EndpointDependencies {
   sessionNotice?: string | null;
   /** Server-executed skill runtime (sync + cache); undefined = skills off. */
   skillRuntime?: import("../skills/runtime.js").SkillRuntime;
+  /**
+   * Quota failover (auth.multiAccount): check whether another stored
+   * account can take over after a quota-exhausted finish state, and if so
+   * perform the switch (activate + re-boot + broadcast). Returns the newly
+   * active account id, or null when no failover applies (disabled, single
+   * account, unknown active id). Wired only when multiAccount is enabled.
+   */
+  accountFailover?: () => Promise<string | null>;
 }
 
 // Chat Completions API types

@@ -54,6 +54,7 @@ Further highlights (kept short — details in [docs/](docs/)):
 - **Desktop-parity skills bridge**: skill bundles synced by the web app execute through the shell connector's approval gate, using the same IPC contract as the official desktop app. Upstream provenance: [docs/upstream.md](docs/upstream.md).
 - **Skills on the API** (`skills.enabled`): the same Lumo skills, pulled from your account by a sync service and offered to API clients (OpenCode, Home Assistant, …) as server-executed `use_skill` / `read_skill_file` / `execute_skill_script` tools — native tool-call transport, executed through the bash connector's approval gate. See [docs/custom-tools.md](docs/custom-tools.md#skills-server-executed).
 - **Optional conversation sync** to https://lumo.proton.me. See [docs/conversations.md](docs/conversations.md).
+- **Multi-account support** (`auth.multiAccount.enabled`): store several Proton accounts and switch the active one from the `/auth` page, the web app's nav rail, or the API (`/v1/auth/accounts`); optional automatic failover to the next account when one runs out of quota. See [docs/authentication.md](docs/authentication.md#multi-account-optional-authmultiaccountenabled).
 - **U2L encryption on every real completion** (mock mode excepted); tokens in an AES-256-GCM vault. See [docs/security.md](docs/security.md).
 
 ## Project Status

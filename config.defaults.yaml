@@ -25,6 +25,38 @@ auth:
     # Refresh tokens on 401 errors
     onError: true
 
+  # Multi-account: keep several Proton accounts logged in at once, each
+  # with its own encrypted vault, and switch the active one without a
+  # logout/login round-trip (see docs/design-multi-account.md).
+  multiAccount:
+    # false = legacy single-vault behavior (byte-identical paths)
+    enabled: false
+    # Hard cap on stored accounts INCLUDING the active one (>= 1).
+    # Sign-in is refused beyond it. 0 = unlimited.
+    maxAccounts: 3
+    # Auto-activate the next stored account when upstream says quota exhausted.
+    # Off by default — opt in explicitly: a surprise account switch changes
+    # your Lumo identity mid-conversation.
+    failoverOnQuota: false
+    # Background token refresh for ALL stored accounts (rotating refresh
+    # tokens die otherwise)
+    refreshInactive: true
+    # Quota re-probe rotation after EVERY stored account hit its wall:
+    # the box hunts for recovered quota on human-like cadence (roughly a
+    # minute apart, jittered) and — once a full rotation found nothing —
+    # cools down for a randomized reprobe.idleMinutesMin..Max window so it
+    # never looks like a bot hammering an exhausted bucket.
+    reprobe:
+      # Spacing between two probe attempts while hunting (ms, min 15s)
+      intervalMs: 60000
+      # Cooldown after a full failed rotation (minutes, randomized min..max)
+      idleMinutesMin: 5
+      idleMinutesMax: 15
+      # Periodic free quota refresh (GET ai/v1/limits) for the whole roster
+      # while nobody hunts (0 = off). Keeps the roster UI fresh when
+      # several boxes share the same accounts.
+      idlePollMinutes: 0
+
 # Test/development configuration
 test:
   mock:

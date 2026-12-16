@@ -32,6 +32,7 @@ Tokens from the mail endpoint are Drive-scoped: chat works, `lumo.proton.me` his
 
 - **Drive-scoped forks** (mail endpoint): no Proton chat history — threads on lumo.proton.me stay untouched
 - **10-minute window**: approve on your device before the fork lapses
+
 ## Rclone
 
 Use rclone to log in and copy the tokens from its config file. No conversation sync.
@@ -75,28 +76,31 @@ client_salted_key_pass = base64encodedKeyPassword==
 ### Troubleshooting
 
 **"Remote is not a protondrive type"**
+
 - Ensure you're pasting a protondrive section, not another remote type
 
 **"Missing required fields"**
+
 - Your rclone config may need refresh: `rclone config reconnect lumo-box:`
 
 ---
 
 ## Comparison
 
-| Feature | Proton sign-in | Rclone |
-|---------|---------------|--------|
-| Conversation sync | Yes (when the fork carries Lumo scope) | No |
-| keyPassword | Yes | Yes |
-| Token refresh | Automatic | Automatic |
-| 2FA support | Any (your device) | Any (via rclone) |
-| CAPTCHA handling | Approve on your device | rclone handles |
-| Extra tools needed | None (web page) | rclone |
-| Setup complexity | Low | Low |
+| Feature            | Proton sign-in                         | Rclone           |
+| ------------------ | -------------------------------------- | ---------------- |
+| Conversation sync  | Yes (when the fork carries Lumo scope) | No               |
+| keyPassword        | Yes                                    | Yes              |
+| Token refresh      | Automatic                              | Automatic        |
+| 2FA support        | Any (your device)                      | Any (via rclone) |
+| CAPTCHA handling   | Approve on your device                 | rclone handles   |
+| Extra tools needed | None (web page)                        | rclone           |
+| Setup complexity   | Low                                    | Low              |
 
 ### Conversation Sync
 
 Conversation sync needs a session with Lumo API scope plus real Proton keys:
+
 - **Proton sign-in**: when the fork carries Lumo scope (tries `lumo.proton.me/api` first)
 - **Rclone**: no Lumo scope
 
@@ -109,14 +113,15 @@ All auth methods support automatic token refresh:
 ```yaml
 auth:
   autoRefresh:
-    enabled: true        # Enable automatic refresh (default: true)
-    intervalHours: 20    # Scheduled refresh interval (default: 20)
-    onError: true        # Refresh on 401 errors (default: true)
+    enabled: true # Enable automatic refresh (default: true)
+    intervalHours: 20 # Scheduled refresh interval (default: 20)
+    onError: true # Refresh on 401 errors (default: true)
 ```
 
 ### How It Works
 
 All methods store a `refreshToken` and use Proton's `/auth/refresh` endpoint:
+
 - On a schedule (every `intervalHours`)
 - On 401 errors (if `onError: true`)
 
@@ -134,6 +139,7 @@ Do not expect `/auth` to stay “signed in” with a dead refresh token. Log in 
 ### Troubleshooting
 
 When token refresh fails, make sure that:
+
 - You don't reuse the same tokens (from rclone) across different machines.
 - After a drop, `/auth` is the re-login. Chat clients should treat 401 `auth_required` / 503 the same way.
 
@@ -148,6 +154,7 @@ lumo_box auth status
 ```
 
 Shows:
+
 - Current auth method
 - Token validity
 - Conversation sync support status
@@ -169,3 +176,48 @@ curl -X POST http://localhost:3003/auth/logout
 curl -X POST http://localhost:3003/v1/auth/logout \
   -H "Authorization: Bearer your-api-key"
 ```
+
+---
+
+## Multi-Account (optional, `auth.multiAccount.enabled`)
+
+Several Proton accounts can be signed in at once; one is _active_ and serves every client. Off by default; with it off, everything behaves exactly as before.
+
+Sign in at `/auth` as usual, then use **+ Add account** to sign in with the next account (the sign-in card opens right below the roster; the active session keeps running). The signed-in card lists every stored account with **Use** (make it active), **Rename** (cosmetic label — ids, vaults and the session never change) and **Remove** buttons; the list respects `auth.multiAccount.maxAccounts`.
+
+Configuration (`config.yaml`):
+
+```yaml
+auth:
+  multiAccount:
+    enabled: true
+    maxAccounts: 3
+    failoverOnQuota: true # optional — off by default
+    refreshInactive: true
+```
+
+- `maxAccounts`: hard cap including the active account.
+- `failoverOnQuota`: **off by default** — opt in explicitly. When upstream answers quota-exhausted (`unavailable_limit_reached`) and another account is stored, the box activates the next one (round-robin), rebroadcasts the change and transparently retries the request once. Only requests that have not sent anything to the client yet are retried; streaming responses with output already flowing surface the usual rate-limit error instead. Counted per switch in the `lumo_account_failovers_total` metric (labels: `from`, `to`).
+- `refreshInactive`: background token refresh for all stored accounts so rotating refresh tokens survive inactivity.
+
+Machine clients get the same operations behind the server API key:
+
+```bash
+# List stored accounts and the active one
+curl http://localhost:3003/v1/auth/accounts \
+  -H "Authorization: Bearer your-api-key"
+
+# Switch (idempotent)
+curl -X POST http://localhost:3003/v1/auth/accounts/<id>/activate \
+  -H "Authorization: Bearer your-api-key"
+
+# Rename (cosmetic label, trimmed, max 60 chars)
+curl -X POST http://localhost:3003/v1/auth/accounts/<id>/rename \
+  -H "Authorization: Bearer your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"label":"Visionary Main"}'
+```
+
+Removal revokes the account's session on Proton, deletes its stored tokens, and activates the next stored account; removing the last one lands you back on the login form. With the proxied web app enabled, every switch also tells open webapp tabs to clear the old account's session and sign in against the new one (`box:account_switched`), and the nav-rail account switcher offers the same roster inside the app.
+
+**Incompatible with `conversations.enableSync`.** Sync state (local IndexedDB archives, project spaces, remote conversation ids) is bound to exactly one Proton account; running both would push one account's chats through another account's session. The server refuses to start with both enabled — pick one. Chat itself is unaffected: without sync, each account's requests simply go upstream as normal completions (no shared ids ever reach Proton).

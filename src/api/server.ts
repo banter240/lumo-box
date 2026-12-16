@@ -16,6 +16,7 @@ import {
   getServerConfig,
   getMetricsConfig,
   getWebappConfig,
+  getMultiAccountConfig,
   authConfig,
   reloadConfig,
   parseServerUserConfig,
@@ -30,6 +31,7 @@ import { isWebappRequestPath } from "./routes/webapp.js";
 import {
   createWebappSigninRouter,
   setAppSignOutHook,
+  setHarvestedAccountHook,
 } from "./routes/webapp-signin.js";
 import {
   createUiLoginRouter,
@@ -52,12 +54,24 @@ import { createUpdatesRouter } from "./routes/updates.js";
 import { createLogsRouter } from "./routes/logs.js";
 import { createWebappRouter } from "./routes/webapp.js";
 import { createLumoBridgeRouter, BRIDGE_PREFIX } from "./routes/lumo-bridge.js";
+import {
+  setAccountSwitchBroadcaster,
+  broadcastAccountSwitched,
+  decideFailover,
+  sanitizeAccountId,
+} from "../auth/accounts/index.js";
+import { readManifest } from "../auth/accounts/manifest.js";
+import { EVT_ACCOUNT_SWITCHED } from "../webapp/bridge-constants.js";
 import type { ScheduleRunner } from "../schedules/coordinator.js";
 import type { StoredSchedule } from "../schedules/types.js";
 import { setGitRestartHook, startUpdateChecker } from "../app/updates.js";
 import { EndpointDependencies } from "./types.js";
 import { RequestQueue } from "./queue.js";
-import { initMetrics, type MetricsService } from "../app/metrics.js";
+import {
+  initMetrics,
+  getMetrics,
+  type MetricsService,
+} from "../app/metrics.js";
 import { createMetricsRouter } from "./routes/metrics.js";
 import type { Application } from "../app/index.js";
 import { generateSelfSignedCert } from "./tls-cert.js";
@@ -111,6 +125,8 @@ export class APIServer {
         };
       },
       registry: () => this.bridgeRegistry?.(),
+      // Multi-account skill-cache scope (exact legacy "vault" when off).
+      activeAccountId: () => this.activeSkillAccountId(),
     });
     this.deps = this.buildDependencies();
     this.app.setOnSessionInvalid(() => {
@@ -142,6 +158,8 @@ export class APIServer {
         };
       },
       registry: () => this.bridgeRegistry?.(),
+      // Multi-account skill-cache scope (exact legacy "vault" when off).
+      activeAccountId: () => this.activeSkillAccountId(),
     });
     Object.assign(this.deps, this.buildDependencies());
     // Post-login skill sync must not wait for the next interval tick
@@ -177,6 +195,40 @@ export class APIServer {
     }
   }
 
+  /** Roster snapshot for the nav-rail switcher (get_account_list). Sync on
+   * purpose: the manifest is a tiny local file and the bridge command
+   * contract is synchronous. Undefined when multi-account is disabled. */
+  /** Skill-cache account scope: active multi-account id, or undefined so
+   * accountFor() falls back to the exact legacy "vault" scope. */
+  private activeSkillAccountId(): string | undefined {
+    try {
+      return getMultiAccountConfig().enabled
+        ? (this.app.getActiveAccountId() ?? undefined)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private listBridgeAccounts():
+    { id: string; label: string; isActive: boolean }[] | undefined {
+    try {
+      if (!getMultiAccountConfig().enabled) return undefined;
+    } catch {
+      return undefined;
+    }
+    const activeId = this.app.getActiveAccountId();
+    return (
+      readManifest(this.app.getAccountStore().manifestPath())?.accounts.map(
+        (a) => ({
+          id: a.id,
+          label: a.label,
+          isActive: a.id === activeId,
+        }),
+      ) ?? []
+    );
+  }
+
   private setupRoutes(): void {
     if (this.metrics) {
       this.expressApp.use(createMetricsRouter(this.metrics));
@@ -190,8 +242,8 @@ export class APIServer {
     this.expressApp.use(createImagesRouter(this.deps));
     this.expressApp.use(
       createAuthRouter(this.deps, {
-        onAuthenticated: async () => {
-          await this.app.applyVaultAuth();
+        onAuthenticated: async (accountId?: string) => {
+          await this.app.applyVaultAuth(accountId);
           this.refreshAuthBindings();
           logger.info("Auth vault loaded into the running server");
         },
@@ -201,6 +253,49 @@ export class APIServer {
           logger.info("Signed out; waiting for /auth");
         },
         getSessionNotice: () => this.app.getSessionNotice(),
+        // Multi-account: /auth and /v1 twins delegate store + session
+        // ownership here (AccountStore + Application live behind the app).
+        onAccountActivated: async (id) => {
+          await this.app.getAccountStore().activate(id);
+          await this.app.applyVaultAuth(id);
+          this.refreshAuthBindings();
+        },
+        onAccountRemoved: async (id) => {
+          const next = id ? await this.app.removeAccount(id) : null;
+          this.refreshAuthBindings();
+          return next;
+        },
+        listAccounts: async () => ({
+          accounts: await this.app.getAccountStore().list(),
+          // In-memory id first; when it is unset (server booted before the
+          // multi-account flip, session still legacy), the manifest is the
+          // persisted truth: whatever activeId it records IS the session
+          // that is serving requests — the legacy vault and the migrated
+          // slot hold the same tokens. That way /auth shows the Active
+          // pill right after the config flip, no restart required.
+          activeId:
+            this.app.getActiveAccountId() ??
+            (await this.app.getAccountStore().getActiveAccountId()),
+        }),
+        onAccountRenamed: async (id, label) =>
+          this.app.getAccountStore().renameAccount(id, label),
+        onAccountReordered: async (id, delta) =>
+          this.app.getAccountStore().reorderAccount(id, delta),
+        accountQuota: (id, plan) =>
+          this.app.getQuotaTracker()?.snapshot(id, plan) ?? null,
+        /** Declared plan per account (manifest) feeds the percent math. */
+        declaredPlans: async () => {
+          const accounts = await this.app.getAccountStore().list();
+          const plans: Record<
+            string,
+            "free" | "basic" | "plus" | "ultra" | "visionary" | undefined
+          > = {};
+          for (const a of accounts) plans[a.id] = a.plan;
+          return plans;
+        },
+        setAccountPlan: async (id, plan) => {
+          await this.app.getAccountStore().setAccountPlan(id, plan);
+        },
       }),
     );
     this.expressApp.use(createUpdatesRouter());
@@ -269,6 +364,22 @@ export class APIServer {
         onRegistry: (accessor) => {
           this.bridgeRegistry = accessor;
         },
+        // Multi-account: fan the account-switch event out to webapp tabs,
+        // back the nav-rail switcher, and keep the skill cache bound to
+        // the active account slot.
+        onBroadcast: (broadcaster) => {
+          setAccountSwitchBroadcaster((accountId) =>
+            broadcaster(EVT_ACCOUNT_SWITCHED, { accountId }),
+          );
+        },
+        listAccounts: () => this.listBridgeAccounts(),
+        activateAccount: async (id) => {
+          await this.app.getAccountStore().activate(id);
+          await this.app.applyVaultAuth(id);
+          this.refreshAuthBindings();
+          broadcastAccountSwitched(id);
+        },
+        skillAccountId: () => this.activeSkillAccountId(),
         // SSOT: one SkillCache for bridge AND runtime. The bridge
         // materializes bundles pushed by the web app (skill_sync_bundle);
         // the API runtime serves the catalogue and executes scripts. Two
@@ -314,6 +425,39 @@ export class APIServer {
       this.app.clearAuth();
       this.refreshAuthBindings();
     });
+
+    // Forward direction of the sign-out mirror: when the app redeems a
+    // fork for a DIFFERENT account (direct login at /webapp-signin/start),
+    // the harvested tokens already landed in that account's slot (forkTokens
+    // routes through AccountStore). The user's invariant is "whatever the
+    // webapp is signed in as IS the active account", so activate it here.
+    // No-op when it already IS active; broadcasts only on a real change so
+    // other tabs converge without a redemption loop (each tab lands on the
+    // SAME account as the server, so the next harvest cannot differ).
+    setHarvestedAccountHook(async (rawHarvestedId) => {
+      if (!this.app.isAuthenticated()) return;
+      // Slot ids are sanitized on write; compare/activate against the
+      // sanitized form so an exotic id cannot slip past the equality check.
+      const harvestedId = sanitizeAccountId(rawHarvestedId);
+      if (this.app.getActiveAccountId() === harvestedId) return;
+      try {
+        await this.app.getAccountStore().activate(harvestedId);
+        await this.app.applyVaultAuth(harvestedId);
+        this.refreshAuthBindings();
+        broadcastAccountSwitched(harvestedId);
+        logger.info(
+          { accountId: harvestedId },
+          "webapp login followed: activated the harvested account",
+        );
+      } catch (error) {
+        // Unknown account id (e.g. webapp harvest raced a removal): keep
+        // the current session; the login stays stored in its slot.
+        logger.warn(
+          { error, accountId: harvestedId },
+          "webapp login follow failed; keeping the current active account",
+        );
+      }
+    });
     this.expressApp.use((req, res, next) => {
       if (!getWebappConfig().enabled) return next();
       webappRouter(req, res, next);
@@ -339,7 +483,86 @@ export class APIServer {
       // config-driven inside start()/stop(), the cache re-activates on
       // refreshAuthBindings through refresh().
       skillRuntime: this.skillRuntime,
+      // Quota failover: only wired when multi-account is on, so disabled
+      // servers never enter the failover path at all.
+      ...(this.multiAccountEnabledSafe()
+        ? { accountFailover: () => this.attemptQuotaFailover() }
+        : {}),
     };
+  }
+
+  private multiAccountEnabledSafe(): boolean {
+    try {
+      return getMultiAccountConfig().enabled;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Quota failover: pick the next stored account (round-robin after the
+   * active one), activate it, re-boot the session, refresh all bindings
+   * and broadcast the switch to webapp tabs. Returns the new account id
+   * or null. A second consecutive failover within the same request is
+   * prevented by the callers (single retry); this method itself is
+   * idempotent-safe because decideFailover skips unknown active ids.
+   */
+  private async attemptQuotaFailover(): Promise<string | null> {
+    let config;
+    try {
+      config = getMultiAccountConfig();
+      if (!config.enabled || !config.failoverOnQuota) return null;
+    } catch {
+      return null;
+    }
+    try {
+      const store = this.app.getAccountStore();
+      const accounts = await store.list();
+      const currentId = this.app.getActiveAccountId();
+      const tracker = this.app.getQuotaTracker();
+      // Candidates from the live ledger: skip accounts whose max OR lite
+      // bucket is known-depleted — the billed bucket varies by request
+      // (tier-aware would need the bucket threaded through the route
+      // deps; skipping on EITHER death is the conservative choice).
+      const candidates = accounts.map((a) => {
+        const snap = tracker ? tracker.snapshot(a.id) : null;
+        const dead =
+          snap?.buckets.max.remaining === 0 ||
+          snap?.buckets.lite.remaining === 0;
+        return { id: a.id, depleted: Boolean(dead) };
+      });
+      const nextId = decideFailover(true, {
+        config,
+        accounts,
+        currentId,
+        candidates,
+      });
+      if (!nextId) {
+        // Nowhere to switch: every stored account is depleted (or single).
+        // Start the human-paced re-probe hunt so the box notices recovery
+        // without hammering Proton; the hunt stands down on first hit.
+        this.app
+          .getQuotaReprobeScanner()
+          ?.startHunt("all accounts depleted after failover attempt");
+        return null;
+      }
+      await store.activate(nextId);
+      await this.app.applyVaultAuth(nextId);
+      this.refreshAuthBindings();
+      broadcastAccountSwitched(nextId);
+      getMetrics()?.accountFailoversTotal.inc({
+        from: currentId ?? "unknown",
+        to: nextId,
+      });
+      logger.info(
+        { from: currentId, to: nextId },
+        "Quota failover: switched active account",
+      );
+      return nextId;
+    } catch (error) {
+      logger.warn({ error }, "Quota failover: account switch failed");
+      return null;
+    }
   }
 
   async start(): Promise<void> {

@@ -6,6 +6,7 @@ import type {
   ProtonApiError,
 } from "../../src/lumo-client/types.js";
 import { estimatePromptTokens } from "../../src/app/token-estimate.js";
+import { FINISH_STATE_LIMIT_REACHED } from "../../src/lumo-client/wire-constants.js";
 import { getServerConfig } from "../../src/app/config.js";
 
 /** Build a fake SSE ReadableStream from CompletionChunk objects, ending with [DONE]. */
@@ -613,5 +614,59 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     } finally {
       Object.assign(getServerConfig(), original);
     }
+  });
+});
+
+describe("HTTP-level quota exhaustion (Code 2028 on the POST)", () => {
+  it("fails fast: no retry against a daily quota", async () => {
+    const err = new Error(
+      "You have reached your daily quota for premium models",
+    ) as ProtonApiError;
+    err.status = 429;
+    err.Code = 2028;
+    const { client, api } = makeClient(() => {
+      throw err;
+    });
+    const res = await client.chatWithHistory([
+      { role: Role.User, content: "hi" },
+    ]);
+    // The POST is fired exactly once — a backoff/retry loop would only
+    // spam an already-exhausted daily bucket.
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(res.finishState).toBe(FINISH_STATE_LIMIT_REACHED);
+    expect(res.message.content).toBe("");
+  });
+
+  it("does not bounce on the blank quota reply", async () => {
+    const err = new Error(
+      "You have reached your daily quota for premium models",
+    ) as ProtonApiError;
+    err.status = 429;
+    err.Code = 2028;
+    const { client, api } = makeClient(() => {
+      throw err;
+    });
+    await client.chatWithHistory([{ role: Role.User, content: "hi" }]);
+    // A blank-reply bounce would fire a SECOND completion at the dead
+    // quota; the early return must prevent that.
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it("still retries plain 429 rate limits", async () => {
+    let calls = 0;
+    const { client, api } = makeClient(() => {
+      calls++;
+      if (calls === 1) {
+        const err = new Error("Slow down") as ProtonApiError;
+        err.status = 429;
+        throw err;
+      }
+      return [cc({ content: "ok" })];
+    });
+    const res = await client.chatWithHistory([
+      { role: Role.User, content: "hi" },
+    ]);
+    expect(res.message.content).toBe("ok");
+    expect(api).toHaveBeenCalledTimes(2);
   });
 });
