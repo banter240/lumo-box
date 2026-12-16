@@ -439,6 +439,13 @@ export class Application {
           "Quota exhausted on the active account",
         );
       },
+      // Live pre-retry probe on retryable 429s: GET ai/v1/limits is free,
+      // and drained buckets mean fail-fast into failover instead of
+      // pacing into a wall that clears only via the 24h trickle.
+      quotaProbe: () =>
+        this.activeAccountId
+          ? this.probeAccountQuota(this.activeAccountId)
+          : Promise.resolve(null),
     });
 
     // Install fetch adapter for upstream LumoApi

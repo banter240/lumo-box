@@ -44,6 +44,7 @@ import {
   FINISH_STATE_LIMIT_REACHED,
   isLimitReached,
   isLimitReachedErrorCode,
+  isQuotaDrained,
   TRANSIENT_COMPLETION_ERROR_RE,
   WIRE_ERROR_CODE_CONTEXT_LENGTH,
 } from "./wire-constants.js";
@@ -633,7 +634,11 @@ export class LumoClient {
   }
 
   /** POST with exponential backoff on retryable errors (429/5xx).
-   * Re-throws the last error once attempts are exhausted. */
+   * Re-throws the last error once attempts are exhausted. When the caller
+   * wired a quota probe, a retryable 429 is checked against the live
+   * bucket state first: both message buckets empty means quota exhaustion,
+   * which never clears inside a backoff window — fail fast into the
+   * failover path instead of pacing into a wall. */
   private async postWithRetry(
     endpoint: string,
     body: unknown,
@@ -674,7 +679,30 @@ export class LumoClient {
         // the response.
         if (status === 429) {
           const err = error as ProtonApiError;
-          if (isLimitReached(err.Code, err.message)) throw error;
+          if (isLimitReached(err.Code, err.message)) {
+            (err as ProtonApiError & RetryableErrorInfo).hadPartialOutput =
+              true;
+            throw error;
+          }
+          if (this.defaultOptions?.quotaProbe) {
+            try {
+              const limits = await this.defaultOptions.quotaProbe();
+              if (isQuotaDrained(limits)) {
+                logger.warn(
+                  "429 with drained buckets (live probe) — treating as quota exhaustion",
+                );
+                (err as ProtonApiError & RetryableErrorInfo).hadPartialOutput =
+                  true;
+                throw error;
+              }
+            } catch (probeError) {
+              if (probeError === error) throw error;
+              logger.debug(
+                { error: probeError },
+                "Quota probe during 429 handling failed; falling back to retry",
+              );
+            }
+          }
         }
         const retryable =
           status === 429 ||

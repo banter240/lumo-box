@@ -6,7 +6,10 @@ import type {
   ProtonApiError,
 } from "../../src/lumo-client/types.js";
 import { estimatePromptTokens } from "../../src/app/token-estimate.js";
-import { FINISH_STATE_LIMIT_REACHED } from "../../src/lumo-client/wire-constants.js";
+import {
+  FINISH_STATE_LIMIT_REACHED,
+  isQuotaDrained,
+} from "../../src/lumo-client/wire-constants.js";
 import { getServerConfig } from "../../src/app/config.js";
 
 /** Build a fake SSE ReadableStream from CompletionChunk objects, ending with [DONE]. */
@@ -32,9 +35,15 @@ const cc = (delta: object, extra: object = {}) => ({
 });
 
 /** LumoClient wired to a plaintext fake transport (no encryption). */
-function makeClient(handler: (opts: ProtonApiOptions) => object[]) {
+function makeClient(
+  handler: (opts: ProtonApiOptions) => object[],
+  defaultOptions: Record<string, unknown> = {},
+) {
   const api = vi.fn(async (opts: ProtonApiOptions) => sseStream(handler(opts)));
-  const client = new LumoClient(api as never, { enableEncryption: false });
+  const client = new LumoClient(api as never, {
+    enableEncryption: false,
+    ...defaultOptions,
+  });
   return { client, api };
 }
 
@@ -668,5 +677,95 @@ describe("HTTP-level quota exhaustion (Code 2028 on the POST)", () => {
     ]);
     expect(res.message.content).toBe("ok");
     expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("429 + drained probe fails fast instead of retrying", async () => {
+    const err = new Error("Slow down") as ProtonApiError;
+    err.status = 429;
+    const { client, api } = makeClient(
+      () => {
+        throw err;
+      },
+      { quotaProbe: async () => ({ lite: 0, max: 0, images: 5 }) },
+    );
+    await expect(
+      client.chatWithHistory([{ role: Role.User, content: "hi" }]),
+    ).rejects.toThrow(/Slow down/u);
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it("429 + stocked probe retries normally", async () => {
+    let calls = 0;
+    const { client, api } = makeClient(
+      () => {
+        calls++;
+        if (calls === 1) {
+          const err = new Error("Slow down") as ProtonApiError;
+          err.status = 429;
+          throw err;
+        }
+        return [cc({ content: "ok" })];
+      },
+      { quotaProbe: async () => ({ lite: 3, max: 10, images: 5 }) },
+    );
+    const res = await client.chatWithHistory([
+      { role: Role.User, content: "hi" },
+    ]);
+    expect(res.message.content).toBe("ok");
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("429 + failing probe falls back to retrying", async () => {
+    let calls = 0;
+    const { client, api } = makeClient(
+      () => {
+        calls++;
+        if (calls === 1) {
+          const err = new Error("Slow down") as ProtonApiError;
+          err.status = 429;
+          throw err;
+        }
+        return [cc({ content: "ok" })];
+      },
+      {
+        quotaProbe: async () => {
+          throw new Error("probe boom");
+        },
+      },
+    );
+    const res = await client.chatWithHistory([
+      { role: Role.User, content: "hi" },
+    ]);
+    expect(res.message.content).toBe("ok");
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("429 + half-known probe does not fail fast", async () => {
+    const err = new Error("Slow down") as ProtonApiError;
+    err.status = 429;
+    const { client, api } = makeClient(
+      () => {
+        throw err;
+      },
+      { quotaProbe: async () => ({ lite: 0, max: null }) },
+    );
+    await expect(
+      client.chatWithHistory([{ role: Role.User, content: "hi" }]),
+    ).rejects.toThrow(/Slow down/u);
+    // max is unknown → NOT drained → behaves like no probe: the full
+    // postWithRetry budget (attempts 0..maxAttempts) is spent.
+    expect(api).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("isQuotaDrained (probe verdict)", () => {
+  it("drained only when both message buckets are zero", () => {
+    expect(isQuotaDrained({ lite: 0, max: 0 })).toBe(true);
+    expect(isQuotaDrained({ lite: 0, max: 0, images: 0 })).toBe(true);
+    expect(isQuotaDrained({ lite: 0, max: 5 })).toBe(false);
+    expect(isQuotaDrained({ lite: 5, max: 0 })).toBe(false);
+    expect(isQuotaDrained({ lite: 0, max: null })).toBe(false);
+    expect(isQuotaDrained({})).toBe(false);
+    expect(isQuotaDrained(null)).toBe(false);
   });
 });

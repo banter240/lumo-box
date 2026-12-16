@@ -81,3 +81,17 @@ export function isLimitReached(
     LIMIT_REACHED_MESSAGE_RE.test(message ?? "")
   );
 }
+
+/** Both MESSAGE buckets drained per a live GET ai/v1/limits probe —
+ * a 429 that arrives while everything is empty is quota exhaustion, not
+ * a transient rate limit. Null/missing values count as unknown (NOT
+ * drained) so a half-failing probe never triggers fail-fast. */
+export function isQuotaDrained(
+  limits: Record<string, number | null> | null | undefined,
+): boolean {
+  if (!limits) return false;
+  const lite = limits.lite;
+  const max = limits.max;
+  if (lite !== 0 && max !== 0) return false;
+  return lite === 0 && max === 0;
+}
