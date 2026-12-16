@@ -1050,6 +1050,7 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
         lines.push('');
         lines.push(r.overwrites.length + ' setting(s) to change' + noop + (dryRun ? '. Press Apply.' : ' imported.'));
         ioShowReport(lines.join('\\n'), 'ok');
+        ioReport.dataset.overwrites = r.overwrites.length;
         if (!dryRun) {
           dirty.clear();
           resets.clear();
@@ -1063,8 +1064,15 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
     }
 
     ioValidateBtn.addEventListener('click', () => doImport(true));
-    ioApplyBtn.addEventListener('click', () => doImport(false));
+    ioApplyBtn.addEventListener('click', () => {
+      const proceed = confirm('Apply the snapshot? This merges ' + countOverwritesHint() + ' change(s) into your config and re-saves it.');
+      if (proceed) doImport(false);
+    });
     ioCloseBtn.addEventListener('click', () => ioDialog.close());
+
+    function countOverwritesHint() {
+      return ioReport.dataset.overwrites || '?';
+    }
 
     load().catch((err) => {
       statusEl.className = 'err';
