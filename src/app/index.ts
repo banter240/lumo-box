@@ -600,6 +600,29 @@ export class Application {
     });
   }
 
+  /** Live probe for ONE account (free GET ai/v1/limits on its stored
+   * tokens). Used by the probe-driven failover: before activating a
+   * candidate the server verifies its buckets are really usable —
+   * above the floor, not resume-locked. Feeds the tracker either way
+   * so the ledger stays fresh. Null when the probe fails or the vault
+   * is unreadable (caller treats it as unusable). */
+  async probeAccountQuota(
+    accountId: string,
+  ): Promise<Record<string, number | null> | null> {
+    try {
+      const store = this.multiAccountStore();
+      const tokens = await store.readVaultFor(accountId);
+      if (!tokens) return null;
+      const api = await this.sessionApiFor(tokens);
+      const limits = await fetchUsageLimits(api);
+      if (Object.keys(limits).length > 0) this.observeQuota(accountId, limits);
+      return limits;
+    } catch (error) {
+      logger.warn({ error, accountId }, "Account quota probe failed");
+      return null;
+    }
+  }
+
   /** Single-account boot seed + entitlements explorer (GET ai/v1/limits
    * and core/v5/entitlements through the booted session's tokens). Runs
    * once; failures are silent — the next boot retries. */

@@ -248,6 +248,7 @@ function accountsSection(
     <div class="accounts">
       <div class="acct-head"><span>Accounts · quota &amp; reservation</span><span class="acct-count">${accounts.length}${maxAccounts > 0 ? ` / ${maxAccounts}` : ""}</span></div>
       <p class="hint" style="margin:0.3rem 0 0.2rem">Floors keep the last N messages of a bucket free for other clients (phone app, web) — the box treats anything at or below a floor as exhausted and fails over with the same rate-limit error Proton would send.</p>
+      <p class="hint" style="margin:0.2rem 0 0.1rem">Proton resets each <strong>message 24&nbsp;h after it was used</strong> (per-message rolling window — quota trickles back), <strong>images 1&nbsp;week</strong> after use. A bucket that hit its floor stays locked (amber) until it recovers to the configured resume percent of the official total, so the trickle is not burned the moment it arrives.</p>
       <div class="accounts-grid">
 ${rows}
       </div>
@@ -396,9 +397,19 @@ const QUOTA_LIVE_BIND = `(function(){
 var pageActive=null;
 var el=document.querySelector('[data-page-active]');
 if(el){pageActive=el.getAttribute('data-page-active');}
+var reloadArmed=false;
 function apply(d){
   if(!d)return;
-  if(d.activeId!==undefined&&String(d.activeId)!==String(pageActive)){location.reload();return;}
+  if(d.activeId!==undefined&&String(d.activeId)!==String(pageActive)){
+    // Fragment swaps cannot move the active pill / card borders; a real
+    // account switch needs one full reload. Guard against reload loops:
+    // a second consecutive switch signal within one poll cycle is
+    // almost certainly a rendering bug, not the operator's hand.
+    if(reloadArmed)return;
+    reloadArmed=true;
+    location.reload();return;
+  }
+  reloadArmed=false;
   var list=d.accounts||[];
   for(var i=0;i<list.length;i++){
     var row=document.querySelector('.acct-card[data-id="'+CSS.escape(list[i].id)+'"] .acct-bars');
@@ -489,7 +500,8 @@ function renderAuthPage(state: {
   const inner = state.loggedIn
     ? `${signedInCard(state.method, !!state.accounts)}${
         state.accounts
-          ? accountsSection(
+          ? `<span hidden data-page-active="${escapeHtml(state.activeId ?? "")}"></span>` +
+            accountsSection(
               state.accounts,
               state.activeId ?? null,
               state.maxAccounts ?? 0,

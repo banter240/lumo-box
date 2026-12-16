@@ -552,21 +552,61 @@ export class APIServer {
       // skipping on EITHER is the conservative choice). Reservation
       // floors count too: remaining at/below a floor is reserved for
       // other clients.
-      const candidates = accounts.map((a) => {
-        const snap = tracker ? tracker.snapshot(a.id) : null;
-        const dead =
-          tracker?.isBucketLocked(a.id, "max") ||
-          tracker?.isBucketLocked(a.id, "lite") ||
-          isBucketDepletedForBox(snap?.buckets.max, a.floors?.max) ||
-          isBucketDepletedForBox(snap?.buckets.lite, a.floors?.lite);
-        return { id: a.id, depleted: Boolean(dead) };
-      });
-      const nextId = decideFailover(true, {
-        config,
-        accounts,
-        currentId,
-        candidates,
-      });
+      // Probe-driven selection: the ledger view may be stale (minutes-old
+      // re-probe data, quotas move on other clients). Before committing
+      // to a candidate, ping it live (free GET ai/v1/limits) and verify
+      // it is actually usable: at least one message bucket above its
+      // floor and not resume-locked. Unsuitable candidates get marked
+      // depleted and the round-robin continues with the next one.
+      let chosen: string | null = null;
+      const excluded = new Set<string>();
+      for (let round = 0; round < accounts.length; round++) {
+        const candidates = accounts.map((a) => {
+          const snap = tracker ? tracker.snapshot(a.id) : null;
+          const dead =
+            excluded.has(a.id) ||
+            tracker?.isBucketLocked(a.id, "max") ||
+            tracker?.isBucketLocked(a.id, "lite") ||
+            isBucketDepletedForBox(snap?.buckets.max, a.floors?.max) ||
+            isBucketDepletedForBox(snap?.buckets.lite, a.floors?.lite);
+          return { id: a.id, depleted: Boolean(dead) };
+        });
+        const nextId = decideFailover(true, {
+          config,
+          accounts,
+          currentId,
+          candidates,
+        });
+        if (!nextId) break;
+        const live = await this.app.probeAccountQuota(nextId);
+        const meta = accounts.find((a) => a.id === nextId);
+        const maxLeft = typeof live?.max === "number" ? live.max : null;
+        const liteLeft = typeof live?.lite === "number" ? live.lite : null;
+        const usable =
+          (maxLeft !== null &&
+            !tracker?.isBucketLocked(nextId, "max") &&
+            !isBucketDepletedForBox(
+              { remaining: maxLeft } as never,
+              meta?.floors?.max,
+            )) ||
+          (liteLeft !== null &&
+            !tracker?.isBucketLocked(nextId, "lite") &&
+            !isBucketDepletedForBox(
+              { remaining: liteLeft } as never,
+              meta?.floors?.lite,
+            ));
+        if (usable) {
+          chosen = nextId;
+          break;
+        }
+        // Live probe says dead (or unreadable): never switch into it.
+        excluded.add(nextId);
+        logger.info(
+          { accountId: nextId, maxLeft, liteLeft },
+          "Quota failover: live probe rejected the candidate",
+        );
+      }
+      const nextId = chosen;
       if (!nextId) {
         // Nowhere to switch: start the human-paced re-probe hunt so the
         // box notices recovery without hammering Proton; it stands down

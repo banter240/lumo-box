@@ -175,6 +175,13 @@ export interface LumoClientOptions {
    * (in-stream limit_reached event or HTTP 429 Code 2028). Carries the
    * bucket the request was billed against. */
   onQuotaExhausted?: (bucket: "lite" | "max") => void;
+  /** Free pre-retry probe (GET ai/v1/limits). On a retryable 429 the
+   * client consults this before burning a backoff window: when the
+   * probe says both message buckets are empty (or the probe is not
+   * wired), the 429 is treated as quota exhaustion — fail fast into
+   * the failover machinery instead of retrying into a wall. Wired by
+   * the app layer, which knows the active account's tokens. */
+  quotaProbe?: () => Promise<Record<string, number | null> | null>;
   /** Bounce once when a completion looks like a truncated tool announcement. */
   coachAnnounceWithoutTool?: boolean;
   /** Internal: image tools to offer on a bounce (bounces offer none by default). */
