@@ -1,10 +1,11 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { QuotaTracker } from "../../src/auth/accounts/quota-tracker.js";
 import {
   QuotaReprobeScanner,
+  grownCooldownMs,
   jittered,
   type ProbeAccount,
 } from "../../src/auth/accounts/quota-reprobe.js";
@@ -270,6 +271,16 @@ describe("QuotaReprobeScanner", () => {
     expect(scanner.currentPhase).toBe("cooldown");
   });
 
+  it("cooldowns grow on consecutive fruitless rotations, capped at 15 min", () => {
+    const d = (n: number) => grownCooldownMs(60_000, n);
+    expect(d(1)).toBe(60_000);
+    expect(d(2)).toBe(90_000);
+    expect(d(3)).toBe(135_000);
+    expect(d(10)).toBe(15 * 60_000); // capped
+    // monotonic non-decreasing
+    for (let n = 1; n < 10; n++) expect(d(n + 1)).toBeGreaterThanOrEqual(d(n));
+  });
+
   it("stands down when the roster empties mid-hunt", async () => {
     let roster: ProbeAccount[] = [
       { meta: { id: "a1" } as never, probe: async () => null },
@@ -501,5 +512,140 @@ describe("reservation floors (usage budget)", () => {
     expect(bucketForModelTier("lumo-max")).toBe("max");
     expect(bucketForModelTier("auto")).toBe("max");
     expect(bucketForModelTier("apertus-15")).toBe("max");
+  });
+});
+
+describe("QuotaTracker refreshing detection", () => {
+  it("marks a bucket refreshing when an observation shows remaining RISING", () => {
+    const t = makeTracker();
+    t.observe("a1", { lite: 100 });
+    expect(t.isBucketRefreshing("a1", "lite")).toBe(false);
+    t.observe("a1", { lite: 102 });
+    expect(t.isBucketRefreshing("a1", "lite")).toBe(true);
+    expect(t.snapshot("a1").buckets.lite.refreshing).toBe(true);
+  });
+
+  it("clears refreshing on a falling or equal observation", () => {
+    const t = makeTracker();
+    t.observe("a1", { lite: 100 });
+    t.observe("a1", { lite: 102 });
+    expect(t.isBucketRefreshing("a1", "lite")).toBe(true);
+    // Equal: trickle paused → not refreshing anymore
+    t.observe("a1", { lite: 102 });
+    expect(t.isBucketRefreshing("a1", "lite")).toBe(false);
+    // Rising again
+    t.observe("a1", { lite: 103 });
+    expect(t.isBucketRefreshing("a1", "lite")).toBe(true);
+    // Falling (own turn or another box drained): definitely not refreshing
+    t.observe("a1", { lite: 101 });
+    expect(t.isBucketRefreshing("a1", "lite")).toBe(false);
+  });
+
+  it("survives restarts (persisted in the ledger)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumo-quota-"));
+    dirs.push(dir);
+    const paths = {
+      manifestPath: join(dir, "accounts.json"),
+      accountsDir: dir,
+      legacyVaultPath: join(dir, "vault.enc"),
+    };
+    const t = new QuotaTracker(paths);
+    t.observe("a1", { lite: 50 });
+    t.observe("a1", { lite: 60 });
+    expect(t.isBucketRefreshing("a1", "lite")).toBe(true);
+    const t2 = new QuotaTracker(paths);
+    expect(t2.isBucketRefreshing("a1", "lite")).toBe(true);
+    // tolerant read backfills null as not refreshing
+    const t3 = new QuotaTracker(paths);
+    t3.observe("fresh", { lite: 10 });
+    expect(t3.isBucketRefreshing("fresh", "lite")).toBe(false);
+  });
+});
+
+describe("QuotaTracker — null means no limit (business plans)", () => {
+  function makeTracker() {
+    const dir = mkdtempSync(join(tmpdir(), "lumo-quota-"));
+    dirs.push(dir);
+    const paths = {
+      manifestPath: join(dir, "accounts.json"),
+      accountsDir: dir,
+      legacyVaultPath: join(dir, "vault.enc"),
+    };
+    return new QuotaTracker(paths);
+  }
+
+  it("marks a bucket unlimited on an explicit null observation", () => {
+    const t = makeTracker();
+    t.observe("biz", { max: null, lite: null });
+    const snap = t.snapshot("biz");
+    expect(snap.buckets.max.unlimited).toBe(true);
+    expect(snap.buckets.lite.unlimited).toBe(true);
+    expect(snap.buckets.max.remaining).toBeNull();
+  });
+
+  it("unlimited survives restarts via the persisted ledger", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumo-quota-"));
+    dirs.push(dir);
+    const paths = {
+      manifestPath: join(dir, "accounts.json"),
+      accountsDir: dir,
+      legacyVaultPath: join(dir, "vault.enc"),
+    };
+    new QuotaTracker(paths).observe("biz", { max: null });
+    const t2 = new QuotaTracker(paths);
+    expect(t2.snapshot("biz").buckets.max.unlimited).toBe(true);
+  });
+
+  it("a finite observation clears the unlimited flag again", () => {
+    const t = makeTracker();
+    t.observe("biz", { max: null });
+    t.observe("biz", { max: 100 });
+    const b = t.snapshot("biz").buckets.max;
+    expect(b.unlimited).toBe(false);
+    expect(b.remaining).toBe(100);
+  });
+
+  it("markDepleted never arms on an unlimited bucket", () => {
+    const t = makeTracker();
+    t.observe("biz", { max: null });
+    t.markDepleted("biz", "max", { floor: 0, resumePercent: 40 });
+    const b = t.snapshot("biz").buckets.max;
+    expect(b.unlimited).toBe(true);
+    expect(b.lockedAt).toBeNull();
+    expect(b.remaining).toBeNull();
+  });
+
+  it("old ledgers without the flag backfill as not unlimited", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumo-quota-"));
+    dirs.push(dir);
+    writeFileSync(
+      join(dir, "quota-ledger.json"),
+      JSON.stringify({
+        accounts: {
+          legacy: {
+            buckets: {
+              max: {
+                remaining: 50,
+                updatedAt: 1,
+                depletedAt: null,
+                recoveredAt: null,
+                observedCycleMs: [],
+                maxObserved: 50,
+                officialTotal: null,
+                lockedAt: null,
+                resumeTarget: null,
+                refreshingAt: null,
+              },
+            },
+          },
+        },
+      }),
+    );
+    const t = new QuotaTracker({
+      manifestPath: join(dir, "accounts.json"),
+      accountsDir: dir,
+      legacyVaultPath: join(dir, "vault.enc"),
+    });
+    expect(t.snapshot("legacy").buckets.max.unlimited).toBe(false);
   });
 });

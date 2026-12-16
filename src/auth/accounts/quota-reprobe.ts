@@ -12,7 +12,7 @@
 import { logger } from "../../app/logger.js";
 import type { AccountMeta } from "./manifest.js";
 import type { QuotaBucketName } from "./plans.js";
-import { isBucketDepletedForBox } from "./plans.js";
+import { isAccountUsableNow } from "./plans.js";
 
 export interface ProbeAccount {
   meta: AccountMeta;
@@ -48,6 +48,20 @@ export function jittered(baseMs: number): number {
   return Math.max(Math.round(baseMs * factor), Math.round(baseMs * 0.5));
 }
 
+/** Cooldown for the n-th CONSECUTIVE fruitless rotation: the randomized
+ * base window grows ×1.5 per failure, capped — an exhausted roster winds
+ * down instead of polling eagerly for hours, but never waits longer than
+ * the cap. A find resets the streak. */
+export const COOLDOWN_CAP_MS = 15 * 60_000;
+
+export function grownCooldownMs(
+  baseMs: number,
+  failedRotations: number,
+): number {
+  const grown = baseMs * Math.pow(1.5, failedRotations - 1);
+  return Math.max(baseMs, Math.min(grown, COOLDOWN_CAP_MS));
+}
+
 /** Fisher-Yates shuffle, copied (never mutates the input). */
 export function shuffle<T>(items: T[]): T[] {
   const out = [...items];
@@ -70,6 +84,14 @@ export class QuotaReprobeScanner {
   private cursor = 0;
   /** Probes fired during the current rotation (lock detection). */
   private probesThisRotation = 0;
+  /** Consecutive full rotations WITHOUT a find; each grows the cooldown
+   * (×1.5, capped) — endless fruitless hunts space out like a person who
+   * checks less often when nothing keeps arriving. */
+  private failedRotations = 0;
+  /** Account probed last, and when — a same-account back-to-back across a
+   * rotation boundary gets one interval of air. */
+  private lastProbedId: string | null = null;
+  private lastProbedAt = 0;
   private readonly config: ReprobeConfig;
 
   constructor(config: ReprobeConfig) {
@@ -184,12 +206,29 @@ export class QuotaReprobeScanner {
       this.cursor >= this.rotation.length
     ) {
       this.rotation = shuffle(accounts.map((a) => a.meta.id));
+      // The account probed last must not lead the fresh rotation — a
+      // same-account back-to-back across a rotation boundary keeps one
+      // interval of air.
+      if (
+        this.lastProbedId &&
+        this.rotation[0] === this.lastProbedId &&
+        this.rotation.length > 1
+      ) {
+        const swapAt =
+          1 + Math.floor(Math.random() * (this.rotation.length - 1));
+        [this.rotation[0], this.rotation[swapAt]] = [
+          this.rotation[swapAt],
+          this.rotation[0],
+        ];
+      }
       this.cursor = 0;
     }
     const id = this.rotation[this.cursor];
     const account = accounts.find((a) => a.meta.id === id) ?? accounts[0];
     this.cursor++;
     this.probesThisRotation++;
+    this.lastProbedId = id;
+    this.lastProbedAt = Date.now();
 
     let limits: Record<string, number | null> | null = null;
     try {
@@ -206,17 +245,10 @@ export class QuotaReprobeScanner {
     // quota at/below a floor belongs to other clients. A standing
     // resume-lock disqualifies the bucket too: the trickle back does not
     // count until it reaches the resume target.
-    const usable =
-      (!account.isLocked?.("max") &&
-        !isBucketDepletedForBox(
-          typeof maxLeft === "number" ? { remaining: maxLeft } : null,
-          floors?.max,
-        )) ||
-      (!account.isLocked?.("lite") &&
-        !isBucketDepletedForBox(
-          typeof liteLeft === "number" ? { remaining: liteLeft } : null,
-          floors?.lite,
-        ));
+    const usable = isAccountUsableNow(
+      { max: maxLeft ?? null, lite: liteLeft ?? null },
+      { isLocked: account.isLocked, floors },
+    );
     if (
       usable &&
       (typeof maxLeft === "number" || typeof liteLeft === "number")
@@ -225,22 +257,30 @@ export class QuotaReprobeScanner {
         { accountId: account.meta.id, max: maxLeft, lite: liteLeft },
         "Re-probe found recovered quota",
       );
-      // Found something: the callback decides the rest.
+      // A find ends the cooldown growth streak.
+      this.failedRotations = 0;
       this.onRecovered?.(account.meta.id);
       this.stop();
       return;
     }
 
     if (this.probesThisRotation >= accounts.length) {
-      // Full rotation, nothing recovered: cool down with a randomized window.
+      // Full rotation, nothing recovered: cool down. The window grows
+      // ×1.5 per consecutive fruitless rotation (capped) — an exhausted
+      // roster at night winds down instead of polling eagerly for hours.
       this.probesThisRotation = 0;
       this.rotation = null;
+      this.failedRotations++;
       const minMs = this.config.idleMinutesMin * 60_000;
       const maxMs = this.config.idleMinutesMax * 60_000;
-      const idleMs = minMs + Math.random() * Math.max(0, maxMs - minMs);
+      const baseMs = minMs + Math.random() * Math.max(0, maxMs - minMs);
+      const idleMs = grownCooldownMs(baseMs, this.failedRotations);
       this.phase = "cooldown";
       logger.info(
-        { idleMinutes: Math.round(idleMs / 60_000) },
+        {
+          idleMinutes: Math.round(idleMs / 60_000),
+          failedRotations: this.failedRotations,
+        },
         "Re-probe rotation complete, nothing recovered; cooling down",
       );
       this.scheduleHunt(idleMs);

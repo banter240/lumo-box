@@ -85,6 +85,8 @@ import type { PlanName } from "../auth/accounts/plans.js";
 import {
   bucketForModelTier,
   isBucketDepletedForBox,
+  bestMessageRemaining,
+  isAccountUsableNow,
   SINGLE_ACCOUNT_LEDGER_ID,
 } from "../auth/accounts/plans.js";
 
@@ -546,9 +548,8 @@ export class APIServer {
       try {
         const config = getMultiAccountConfig();
         if (!config.enabled || config.strategy !== "balanced") return;
-        // Human pacing: decide AFTER a short wait, not on the same
-        // millisecond the turn ended, and fuzz the threshold so switches
-        // never fire at an identical quota lead (±20% per check).
+        // Delay + threshold fuzz: switches never fire at an identical
+        // point after a turn nor at an identical quota lead.
         const delayMs = 30_000 + Math.random() * 90_000;
         await backoffSleep(delayMs);
         if (!this.queue.idle()) return;
@@ -575,34 +576,35 @@ export class APIServer {
             (a) =>
               a.id !== currentId &&
               a.failover !== false &&
-              !tracker?.isBucketLocked(a.id, "max") &&
-              !tracker?.isBucketLocked(a.id, "lite"),
+              !tracker?.isAnyBucketLocked(a.id),
           )
           .map((a) => {
             const snap = tracker ? tracker.snapshot(a.id) : null;
-            const rem =
-              typeof snap?.buckets.max?.remaining === "number"
-                ? snap.buckets.max.remaining
-                : typeof snap?.buckets.lite?.remaining === "number"
-                  ? snap.buckets.lite.remaining
-                  : null;
-            return { id: a.id, rem };
+            const rem = bestMessageRemaining({
+              max: snap?.buckets.max?.remaining ?? null,
+              lite: snap?.buckets.lite?.remaining ?? null,
+            });
+            // A visibly recovering bucket is left alone: switching onto
+            // it mid-trickle interrupts the rebuild. Never a hard stop —
+            // the passive failover path still admits it when nothing
+            // else is usable.
+            const refreshing =
+              snap?.buckets.max?.refreshing || snap?.buckets.lite?.refreshing;
+            return { id: a.id, rem, refreshing };
           })
           .filter(
-            (c): c is { id: string; rem: number } =>
+            (c): c is { id: string; rem: number; refreshing: boolean } =>
               c.rem !== null && c.rem - myBest >= threshold,
           )
           .sort((x, y) => y.rem - x.rem)[0];
-        if (!target) return;
+        if (!target || target.refreshing) return;
         // Live probe before committing: a stale ledger entry must not
         // bounce the session onto a drained account.
         const live = await this.app.probeAccountQuota(target.id);
-        const liveRem =
-          typeof live?.max === "number"
-            ? live.max
-            : typeof live?.lite === "number"
-              ? live.lite
-              : null;
+        const liveRem = bestMessageRemaining({
+          max: live?.max,
+          lite: live?.lite ?? null,
+        });
         if (liveRem === null || liveRem - myBest < threshold) {
           logger.info(
             { accountId: target.id, liveRem, myBest },
@@ -653,36 +655,37 @@ export class APIServer {
       const accounts = await store.list();
       const currentId = this.app.getActiveAccountId();
       const tracker = this.app.getQuotaTracker();
-      // Candidates from the live ledger: skip accounts whose max OR lite
-      // bucket is known-depleted (the billed bucket varies by request;
-      // skipping on EITHER is the conservative choice). Reservation
-      // floors count too: remaining at/below a floor is reserved for
-      // other clients.
-      // Probe-driven selection: the ledger view may be stale (minutes-old
-      // re-probe data, quotas move on other clients). Before committing
-      // to a candidate, ping it live (free GET ai/v1/limits) and verify
-      // it is actually usable: at least one message bucket above its
-      // floor and not resume-locked. Unsuitable candidates get marked
-      // depleted and the round-robin continues with the next one.
+      // Candidates from the live ledger. Skipping logic: depleted
+      // (max OR lite, whichever the request bills), reservation floors,
+      // resume locks. The ledger view may be stale (minutes-old re-probe
+      // data, quotas move on other clients), so before committing to a
+      // candidate it gets pinged live (free GET ai/v1/limits) and
+      // verified: at least one message bucket above its floor and not
+      // resume-locked. Unsuitable candidates get marked depleted and the
+      // walk continues.
       let chosen: string | null = null;
       const excluded = new Set<string>();
-      for (let round = 0; round < accounts.length; round++) {
+      // Recovering buckets (last observation showed remaining rising)
+      // are soft-skipped in the first pass so a trickle is not
+      // interrupted while an alternative exists; the second pass admits
+      // them since this box's view must never strand it without an
+      // account.
+      for (let round = 0; round < accounts.length + 1; round++) {
         const candidates = accounts.map((a) => {
           const snap = tracker ? tracker.snapshot(a.id) : null;
+          const recovering =
+            snap?.buckets.max?.refreshing || snap?.buckets.lite?.refreshing;
           const dead =
             excluded.has(a.id) ||
-            tracker?.isBucketLocked(a.id, "max") ||
-            tracker?.isBucketLocked(a.id, "lite") ||
+            tracker?.isAnyBucketLocked(a.id) ||
             isBucketDepletedForBox(snap?.buckets.max, a.floors?.max) ||
-            isBucketDepletedForBox(snap?.buckets.lite, a.floors?.lite);
-          // Balanced pick basis: whichever message bucket still has a
-          // known remaining (max preferred — the richer bucket).
-          const remaining =
-            typeof snap?.buckets.max?.remaining === "number"
-              ? snap.buckets.max.remaining
-              : typeof snap?.buckets.lite?.remaining === "number"
-                ? snap.buckets.lite.remaining
-                : null;
+            isBucketDepletedForBox(snap?.buckets.lite, a.floors?.lite) ||
+            (round === 0 && recovering);
+          // Balanced pick basis: max preferred, lite as fallback.
+          const remaining = bestMessageRemaining({
+            max: snap?.buckets.max?.remaining ?? null,
+            lite: snap?.buckets.lite?.remaining ?? null,
+          });
           return { id: a.id, depleted: Boolean(dead), remaining };
         });
         const nextId = decideFailover(true, {
@@ -694,21 +697,14 @@ export class APIServer {
         if (!nextId) break;
         const live = await this.app.probeAccountQuota(nextId);
         const meta = accounts.find((a) => a.id === nextId);
-        const maxLeft = typeof live?.max === "number" ? live.max : null;
-        const liteLeft = typeof live?.lite === "number" ? live.lite : null;
-        const usable =
-          (maxLeft !== null &&
-            !tracker?.isBucketLocked(nextId, "max") &&
-            !isBucketDepletedForBox(
-              { remaining: maxLeft } as never,
-              meta?.floors?.max,
-            )) ||
-          (liteLeft !== null &&
-            !tracker?.isBucketLocked(nextId, "lite") &&
-            !isBucketDepletedForBox(
-              { remaining: liteLeft } as never,
-              meta?.floors?.lite,
-            ));
+        const usable = isAccountUsableNow(
+          { max: live?.max, lite: live?.lite },
+          {
+            isLocked: (bucket) =>
+              Boolean(tracker?.isBucketLocked(nextId, bucket)),
+            floors: meta?.floors,
+          },
+        );
         if (usable) {
           chosen = nextId;
           break;
@@ -716,7 +712,7 @@ export class APIServer {
         // Live probe says dead (or unreadable): never switch into it.
         excluded.add(nextId);
         logger.info(
-          { accountId: nextId, maxLeft, liteLeft },
+          { accountId: nextId, max: live?.max, lite: live?.lite },
           "Quota failover: live probe rejected the candidate",
         );
       }

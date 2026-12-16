@@ -50,8 +50,8 @@ export const NAV_ITEMS = [
   { id: "config", label: "Settings", href: "/config", icon: NAV_ICON_SETTINGS },
 ] as const;
 
-/** Logs renders inside the system group at the rail's bottom (with the
- * power actions) — it is box operation, not a primary destination. */
+/** Logs renders inside the system group; it is box operation, not a
+ * primary destination. */
 export const NAV_LOGS_ITEM = {
   id: "logs",
   label: "Logs",
@@ -93,7 +93,7 @@ interface NavGroup {
 }
 
 /** Populated by the get_account_list bridge command; switching calls
- * set_active_account, which broadcasts so all tabs re-sign-in. */
+ * set_active_account, which re-signs in all tabs. */
 function switcherMarkup(actions: NavAction[]): string[] {
   return actions.includes("accountswitch")
     ? [

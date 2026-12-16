@@ -117,12 +117,23 @@ function quotaBar(
         percent?: number | null;
         lockedAt?: number | null;
         resumeTarget?: number | null;
+        refreshing?: boolean;
+        unlimited?: boolean;
         eta: { readyAt: number | null; learned: boolean | null };
       }
     | undefined,
 ): string {
   if (!q || q.updatedAt === 0) return "";
   const pct = typeof q.percent === "number" ? q.percent : null;
+  if (q.unlimited) {
+    return `<div class="qbar">
+      <div class="qbar-head">
+        <span class="qbar-label">${bucket}</span>
+        <span class="qbar-num">no limit</span>
+      </div>
+      <div class="qbar-track"><div class="qbar-fill" style="width:100%"></div></div>
+    </div>`;
+  }
   if (q.remaining !== null && q.remaining > 0) {
     const locked = q.lockedAt !== null && q.lockedAt !== undefined;
     const tone = locked
@@ -135,7 +146,9 @@ function quotaBar(
       ? typeof q.resumeTarget === "number"
         ? ` · unlocks at ${q.resumeTarget}`
         : " · locked"
-      : "";
+      : q.refreshing
+        ? " · recovering"
+        : "";
     return `<div class="qbar${tone}">
       <span class="qbar-label">${bucket}</span>
       <div class="qbar-track"><div class="qbar-fill" style="width:${width}%"></div></div>

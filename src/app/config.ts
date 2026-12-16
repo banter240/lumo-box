@@ -263,11 +263,9 @@ export const multiAccountConfigSchema = z.object({
   // user's Lumo identity — opting in is the safer default.
   failoverOnQuota: z.boolean().default(false),
   // Failover target selection. "sequential" walks the roster in manifest
-  // order (oldest behavior). "balanced" always aims for the account with
-  // the MOST remaining quota in the relevant bucket, switching when a
-  // rested or barely-used account leads the active one by
-  // balanceThreshold — the roster drains together instead of one account
-  // being sucked dry at a time.
+  // order; "balanced" aims for the account with the most remaining
+  // quota, so the roster drains together instead of one account at a
+  // time.
   strategy: z.enum(["sequential", "balanced"]).default("sequential"),
   // Minimum remaining-quota lead (messages) that lets a non-active
   // account take over under "balanced". A switch costs a session reboot,
@@ -301,16 +299,17 @@ export const multiAccountConfigSchema = z.object({
       idleMinutesMin: z.number().min(1).max(60).default(5),
       idleMinutesMax: z.number().min(1).max(120).default(15),
       // Periodic free quota refresh (GET ai/v1/limits) for the whole roster
-      // while nobody hunts, so the roster UI stays fresh even when several
-      // boxes share the same accounts. 0 = off. Probes are free read-only
-      // GETs, but keep the default conservative.
-      idlePollMinutes: z.number().min(0).max(720).default(0),
+      // while nobody hunts. Doubles as the trickle sensor: a rising
+      // remaining marks the bucket "refreshing" and failover leaves it
+      // alone while alternatives exist — without a poll, recovery is
+      // only visible when the box itself burns a turn. 0 = off.
+      idlePollMinutes: z.number().min(0).max(720).default(15),
     })
     .default({
       intervalMs: 60_000,
       idleMinutesMin: 5,
       idleMinutesMax: 15,
-      idlePollMinutes: 0,
+      idlePollMinutes: 15,
     }),
 });
 export type MultiAccountConfig = z.infer<typeof multiAccountConfigSchema>;
@@ -347,7 +346,7 @@ const authConfigSchema = z.object({
       intervalMs: 60_000,
       idleMinutesMin: 5,
       idleMinutesMax: 15,
-      idlePollMinutes: 0,
+      idlePollMinutes: 15,
     },
   }),
 });

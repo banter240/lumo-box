@@ -85,6 +85,53 @@ export function isBucketDepletedForBox(
 }
 
 /**
+ * Best remaining message count an account can bill right now: the max
+ * bucket when known, lite as fallback. Null when neither carries a
+ * finite number. Undefined (bucket absent from the response) is not
+ * "no limit" — only an explicit null means the pool has no limit for
+ * this user (e.g. business plans), and such a bucket never depletes,
+ * so the finite partner bucket decides when both are reported.
+ */
+export function bestMessageRemaining(limits: {
+  max?: number | null;
+  lite?: number | null;
+}): number | null {
+  return typeof limits.max === "number"
+    ? limits.max
+    : typeof limits.lite === "number"
+      ? limits.lite
+      : null;
+}
+
+/**
+ * Can this account serve a message right now, checked live? A bucket
+ * qualifies when it has NO limit (upstream reports null — business
+ * plans; floors and locks never apply), or its known remaining sits
+ * above the reservation floor and the account is not resume-locked on
+ * it. Either message bucket suffices.
+ */
+export function isAccountUsableNow(
+  limits: { max?: number | null; lite?: number | null },
+  opts: {
+    isLocked?: (bucket: "max" | "lite") => boolean;
+    floors?: { max?: number; lite?: number };
+  },
+): boolean {
+  for (const bucket of ["max", "lite"] as const) {
+    const left = limits[bucket];
+    if (left === null) return true; // explicitly no limit
+    if (
+      typeof left === "number" &&
+      !opts.isLocked?.(bucket) &&
+      !isBucketDepletedForBox({ remaining: left }, opts.floors?.[bucket])
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Which quota bucket a model tier bills against. 'lumo-lite' → lite,
  * everything else Proton serves from the max bucket ('auto' routes to
  * max unless lite has quota left, so max is the conservative choice —

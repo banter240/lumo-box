@@ -59,6 +59,16 @@ export interface QuotaBucketState {
   lockedAt: number | null;
   /** Remaining count that unlocks the bucket again. */
   resumeTarget: number | null;
+  /** Epoch ms of the last observation that showed remaining RISING;
+   * null when the bucket is not visibly trickling back. Refreshing
+   * buckets are deprioritized (never excluded) as failover targets so
+   * a recovering trickle is left alone to grow when alternatives
+   * exist. */
+  refreshingAt: number | null;
+  /** True when upstream reported the bucket WITHOUT a limit (null
+   * remaining — e.g. business plans). An unlimited bucket is never
+   * depleted, never locked, and needs no floors or percent math. */
+  unlimited: boolean;
 }
 
 export interface AccountQuotaState {
@@ -79,6 +89,8 @@ const EMPTY_BUCKET = (): QuotaBucketState => ({
   officialTotal: null,
   lockedAt: null,
   resumeTarget: null,
+  refreshingAt: null,
+  unlimited: false,
 });
 
 const EMPTY_ACCOUNT = (): AccountQuotaState => ({
@@ -218,6 +230,12 @@ export class QuotaTracker {
                 bucket.maxObserved =
                   typeof bucket.remaining === "number" ? bucket.remaining : 0;
               }
+              // Old ledgers predate the unlimited flag (null-remaining
+              // buckets): backfill as false — the next observation sets
+              // it correctly.
+              if (typeof bucket.unlimited !== "boolean") {
+                bucket.unlimited = false;
+              }
             }
           }
         }
@@ -265,7 +283,28 @@ export class QuotaTracker {
       const value = remainingLimits[name];
       const bucket = account.buckets[name];
       bucket.updatedAt = now;
-      if (value === null || value === undefined) continue; // null = unlimited plan
+      if (value === null || value === undefined) {
+        // null = the pool has NO limit for this user (e.g. business).
+        // Unlimited buckets carry no remaining, never deplete and never
+        // lock; a later finite observation clears the flag again.
+        bucket.unlimited = true;
+        bucket.remaining = null;
+        bucket.depletedAt = null;
+        bucket.lockedAt = null;
+        bucket.resumeTarget = null;
+        bucket.refreshingAt = null;
+        continue;
+      }
+      bucket.unlimited = false;
+      // Trickle detection BEFORE overwriting remaining: a rise is real
+      // regardless of which client caused the dip (other boxes share the
+      // account) — only strict growth marks refreshing, and any non-rise
+      // observation clears it again.
+      if (typeof bucket.remaining === "number" && value > bucket.remaining) {
+        bucket.refreshingAt = now;
+      } else if (value <= (bucket.remaining ?? value)) {
+        bucket.refreshingAt = null;
+      }
       bucket.remaining = value;
       if (value > bucket.maxObserved) bucket.maxObserved = value;
       if (value <= DEPLETED_THRESHOLD && bucket.depletedAt === null) {
@@ -341,6 +380,25 @@ export class QuotaTracker {
     return Boolean(b && b.lockedAt !== null);
   }
 
+  /** True when the LAST observation showed remaining rising — quota is
+   * trickling back into this bucket. A soft signal: candidates are
+   * deprioritized, never excluded (the observation is this box's view
+   * only; other boxes may legitimately keep draining the account). */
+  isBucketRefreshing(accountId: string, bucket: QuotaBucketName): boolean {
+    this.ensureLoaded();
+    const b = this.ledger.accounts[accountId]?.buckets[bucket];
+    return Boolean(b && b.refreshingAt !== null);
+  }
+
+  /** True when either message bucket carries a resume lock — a switch or
+   * failover onto this account would only bounce the 429 one hop. */
+  isAnyBucketLocked(accountId: string): boolean {
+    return (
+      this.isBucketLocked(accountId, "max") ||
+      this.isBucketLocked(accountId, "lite")
+    );
+  }
+
   /** Explicit depletion mark for the HTTP-429 path (no usage chunk came
    * with the rejection, so no observation fired). */
   markDepleted(
@@ -351,6 +409,9 @@ export class QuotaTracker {
     this.ensureLoaded();
     const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
     const b = account.buckets[bucket];
+    // An unlimited bucket (explicit null from upstream — no-limit plans)
+    // can never deplete; a 429 aimed at it belongs to another limit.
+    if (b.unlimited) return;
     const now = Date.now();
     b.updatedAt = now;
     if (b.depletedAt === null) {
@@ -426,6 +487,12 @@ export class QuotaTracker {
         lockedAt: number | null;
         /** Remaining count that releases the lock; null when unlocked. */
         resumeTarget: number | null;
+        /** True when the last observation showed remaining rising —
+         * quota is trickling back; failover deprioritizes this bucket. */
+        refreshing: boolean;
+        /** True when upstream reports this bucket without a limit
+         * (null remaining — business plans). */
+        unlimited: boolean;
         eta: QuotaEta;
       }
     >;
@@ -445,6 +512,8 @@ export class QuotaTracker {
             plan: null,
             lockedAt: null,
             resumeTarget: null,
+            refreshing: false,
+            unlimited: false,
             eta: { readyAt: null, learned: null },
           },
           max: {
@@ -457,6 +526,8 @@ export class QuotaTracker {
             plan: null,
             lockedAt: null,
             resumeTarget: null,
+            refreshing: false,
+            unlimited: false,
             eta: { readyAt: null, learned: null },
           },
           images: {
@@ -469,6 +540,8 @@ export class QuotaTracker {
             plan: null,
             lockedAt: null,
             resumeTarget: null,
+            refreshing: false,
+            unlimited: false,
             eta: { readyAt: null, learned: null },
           },
         },
@@ -477,7 +550,9 @@ export class QuotaTracker {
     const out = {} as ReturnType<QuotaTracker["snapshot"]>["buckets"];
     const plan = inferPlan(account.buckets.max.maxObserved);
     for (const name of QUOTA_BUCKETS) {
-      const b = account.buckets[name];
+      // Tolerant-read ledgers may carry fewer buckets than QUOTA_BUCKETS:
+      // render the missing ones as pristine empties instead of crashing.
+      const b = account.buckets[name] ?? EMPTY_BUCKET();
       // Denominator: officialTotal (exact) beats the learned high-water
       // mark (needs a pristine reset to be right).
       const denominator = b.maxObserved;
@@ -495,6 +570,8 @@ export class QuotaTracker {
         plan,
         lockedAt: b.lockedAt,
         resumeTarget: b.resumeTarget,
+        refreshing: b.refreshingAt !== null,
+        unlimited: b.unlimited,
         eta: this.eta(accountId, name),
       };
     }

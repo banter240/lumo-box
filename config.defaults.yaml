@@ -38,6 +38,13 @@ auth:
     # Off by default — opt in explicitly: a surprise account switch changes
     # your Lumo identity mid-conversation.
     failoverOnQuota: false
+    # Which account a quota failover picks. sequential = roster order;
+    # balanced = the fullest account, so the roster wears down evenly.
+    strategy: sequential
+    # Under strategy = balanced: minimum remaining-quota lead (messages)
+    # another account needs before it takes over after a turn. A switch
+    # costs a session reboot, so micro-flapping is priced out.
+    balanceThreshold: 50
     # Background token refresh for ALL stored accounts (rotating refresh
     # tokens die otherwise)
     refreshInactive: true
@@ -64,7 +71,7 @@ auth:
       # Periodic free quota refresh (GET ai/v1/limits) for the whole roster
       # while nobody hunts (0 = off). Keeps the roster UI fresh when
       # several boxes share the same accounts.
-      idlePollMinutes: 0
+      idlePollMinutes: 15
 
 # Test/development configuration
 test:

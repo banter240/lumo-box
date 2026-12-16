@@ -498,7 +498,7 @@ const COPY: Record<string, FieldCopy> = {
   },
   "auth.multiAccount.reprobe.idlePollMinutes": {
     label: "Idle quota poll",
-    hint: "Periodic free quota refresh (GET ai/v1/limits) for the whole roster while nobody hunts; keeps the roster UI fresh when several boxes share accounts. 0 = off.",
+    hint: "Periodic free quota refresh (GET ai/v1/limits) for the whole roster while nobody hunts; also senses recovering quota (rising buckets are left alone by failover while alternatives exist). 0 = off.",
   },
   "auth.vault.path": {
     label: "Vault file",
@@ -1294,7 +1294,7 @@ export interface FieldDependency {
 }
 
 export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
-  // Multi-account: the three knobs only make sense with the feature on —
+  // Multi-account: the knobs only make sense with the feature on —
   // collapsed away in the (default) single-account world.
   "auth.multiAccount.maxAccounts": {
     parent: "auth.multiAccount.enabled",
@@ -1304,7 +1304,27 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "auth.multiAccount.enabled",
     showValues: [true],
   },
+  "auth.multiAccount.strategy": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.balanceThreshold": {
+    parent: "auth.multiAccount.strategy",
+    showValues: ["balanced"],
+  },
   "auth.multiAccount.refreshInactive": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.resumeLitePercent": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.resumeMaxPercent": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
+  "auth.multiAccount.resumeImagesPercent": {
     parent: "auth.multiAccount.enabled",
     showValues: [true],
   },

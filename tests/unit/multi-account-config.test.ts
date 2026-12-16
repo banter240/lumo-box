@@ -61,7 +61,7 @@ describe("multiAccount config schema", () => {
         intervalMs: 60_000,
         idleMinutesMin: 5,
         idleMinutesMax: 15,
-        idlePollMinutes: 0,
+        idlePollMinutes: 15,
       },
     });
   });

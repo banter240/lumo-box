@@ -417,6 +417,11 @@ export class Application {
     // Create API with 401 refresh handling
     this.protonApi = this.authManager.createApi();
     this.uid = this.authProvider.getUid();
+    // Frozen per boot: a hot-swapped-away session may still stream
+    // completions on the old transport, and crediting those to the NEW
+    // active account poisons its ledger (observed usage from the wrong
+    // account).
+    const bootedAccountId = this.activeAccountId;
     this.lumoClient = new LumoClient(this.protonApi, {
       // Quota sensors: every completion reports all-bucket
       // remaining_limits; a quota-dead request marks the billed bucket
@@ -424,12 +429,12 @@ export class Application {
       onUsage: (usage) => {
         // Observe under the reserved pseudo-id when no manifest id
         // exists (single-account mode).
-        const id = this.activeAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
+        const id = bootedAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
         if (!usage.remaining_limits) return;
         this.observeQuota(id, usage.remaining_limits);
       },
       onQuotaExhausted: (bucket) => {
-        const id = this.activeAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
+        const id = bootedAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
         if (!id) return;
         // The 429 path arms the resume lock too: without a usage chunk the
         // floor/percent context comes from the same observeQuota machinery.
