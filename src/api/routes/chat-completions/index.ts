@@ -355,56 +355,72 @@ async function handleChatRequest(
         processor = newProcessor();
       }
       try {
-        const result = await runSkillCompletionLoop(
-          deps,
-          ctx,
-          conversationId,
-          turns,
-          processor,
-          {
-            instructions,
-            injectInstructionsInto,
-            modelTier: tier,
-            enableReasoning,
-            onReasoning:
-              surfaceThinking && emitter
-                ? (text) => emitter.emitReasoningDelta(text)
-                : undefined,
-            clientTools,
-            conversationId: conversationId ?? null,
-            projectName,
-            streamText: null,
-            signal,
-          },
-        );
+        // Reservation-floor pre-flight (auth quota floors): when the
+        // user reserves quota on this account for OTHER clients (phone
+        // app, web), stop BEFORE calling Proton and render the exact
+        // same unavailable_limit_reached outcome — the failover retry
+        // and the 429 rate_limit_error below treat it identically to a
+        // real exhaustion, so agents (OpenCode) keep their auto backoff
+        // and repeat behavior instead of burning reserved quota.
+        const floorHit = await deps.quotaFloorCheck?.(tier);
+        if (floorHit?.depleted) {
+          logger.info(
+            { bucket: floorHit.bucket, remaining: floorHit.remaining },
+            "Reservation floor reached — not calling upstream",
+          );
+          finishState = FINISH_STATE_LIMIT_REACHED;
+        } else {
+          const result = await runSkillCompletionLoop(
+            deps,
+            ctx,
+            conversationId,
+            turns,
+            processor,
+            {
+              instructions,
+              injectInstructionsInto,
+              modelTier: tier,
+              enableReasoning,
+              onReasoning:
+                surfaceThinking && emitter
+                  ? (text) => emitter.emitReasoningDelta(text)
+                  : undefined,
+              clientTools,
+              conversationId: conversationId ?? null,
+              projectName,
+              streamText: null,
+              signal,
+            },
+          );
 
-        if (surfaceThinking && !streaming && result.reasoning) {
-          reasoningContent = result.reasoning;
-        }
-        toolCalls =
-          processor.toolCallsEmitted.length > 0
-            ? processor.toolCallsEmitted
-            : mapClientToolCalls(result.clientToolCalls);
-        // Native-path client tool calls accumulate in the client result and
-        // bypass the streaming processor's emitToolCall callback, so their
-        // delta chunks were never sent. Emit them before finish; the legacy
-        // path already streamed its calls live (toolCallsEmitted non-empty).
-        if (emitter && toolCalls && processor.toolCallsEmitted.length === 0) {
-          for (const tc of toolCalls) {
-            let parsedArgs: Record<string, unknown> = {};
-            try {
-              parsedArgs = JSON.parse(tc.function.arguments) as Record<
-                string,
-                unknown
-              >;
-            } catch {
-              parsedArgs = {};
-            }
-            emitter.emitToolCallDelta(tc.id, tc.function.name, parsedArgs);
+          if (surfaceThinking && !streaming && result.reasoning) {
+            reasoningContent = result.reasoning;
           }
+          toolCalls =
+            processor.toolCallsEmitted.length > 0
+              ? processor.toolCallsEmitted
+              : mapClientToolCalls(result.clientToolCalls);
+          // Native-path client tool calls accumulate in the client result and
+          // bypass the streaming processor's emitToolCall callback, so their
+          // delta chunks were never sent. Emit them before finish; the legacy
+          // path already streamed its calls live (toolCallsEmitted non-empty).
+          if (emitter && toolCalls && processor.toolCallsEmitted.length === 0) {
+            for (const tc of toolCalls) {
+              let parsedArgs: Record<string, unknown> = {};
+              try {
+                parsedArgs = JSON.parse(tc.function.arguments) as Record<
+                  string,
+                  unknown
+                >;
+              } catch {
+                parsedArgs = {};
+              }
+              emitter.emitToolCallDelta(tc.id, tc.function.name, parsedArgs);
+            }
+          }
+          usage = toOpenAIChatUsage(result.usage);
+          finishState = result.finishState;
         }
-        usage = toOpenAIChatUsage(result.usage);
-        finishState = result.finishState;
 
         // Quota failover (multi-account): when the account ran dry and
         // NOTHING has been written to the client yet (no deltas, no tool

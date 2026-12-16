@@ -1,23 +1,21 @@
 /**
  * Shared chrome for the docked lumo_box sidebar, rendered on both sides of
- * the proxy. The bar lives in a shadow DOM (open root, guarded mount):
- * host page styles cannot leak in, so both hosts render it identical.
- * One mount script, one stylesheet, one item list; theme colors ride the
- * host's CSS custom properties, which do inherit through the boundary.
- *
- * The bar also owns the server actions that used to live in the page
- * headers (theme, updates, auth state, restart, shutdown, lock): markup
- * and bindings are defined once here, and each host enables them via the
- * host div's data-actions list, so the lumo_box pages and the proxied app
- * carry the same controls from this single source.
+ * the proxy. The bar lives in a shadow DOM: host page styles cannot leak
+ * in, so both hosts render it identical. Theme colors ride the host's
+ * CSS custom properties, which do inherit through the boundary. Each
+ * host enables the server actions via the host div's data-actions list.
  */
 
 const svg = (paths: string): string =>
   `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
-// Brand icons below (Discord, Fluxer) are filled silhouettes, not the stroked
-// feather set above: their shapes touch the viewBox edges by design, so they
-// must NOT clip — svg overflow is visible-safe and margins would distort
-// the recognizable marks.
+
+/** Usage icon: meter bars mark. */
+const NAV_ICON_USAGE = svg(
+  '<path d="M12 3v4M12 17v4M5 8l2 4-2 4M19 8l-2 4 2 4"/><path d="M9 12h6"/>',
+);
+
+// Brand icons (Discord, Fluxer) are filled silhouettes touching the
+// viewBox edges by design — overflow is visible-safe so they do not clip.
 
 const NAV_ICON_LUMO = svg(
   '<circle cx="12" cy="13.5" r="6.5"/><path d="M6.8 9 5 3.5 9.8 6.8"/><path d="M17.2 9 19 3.5 14.2 6.8"/>',
@@ -49,17 +47,12 @@ const NAV_ICON_DISCORD = `<svg viewBox="0 0 24 24" width="18" height="18" fill="
 const NAV_ICON_FLUXER = `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 0c6.627 0 12 5.373 12 12s-5.373 12-12 12S0 18.627 0 12 5.373 0 12 0M8.79 12.471q-1.092 0-2.078.493-.975.493-1.586 1.575-.395.712-.52 1.726c-.078.626.448 1.135 1.079 1.135.645 0 1.128-.543 1.284-1.17q.133-.531.429-.844.568-.6 1.435-.6.58 0 1.061.289.482.279 1.254.954 1.178 1.038 2.078 1.51.9.46 1.993.461 1.093 0 2.079-.493.985-.492 1.596-1.575.404-.714.522-1.734c.072-.623-.455-1.127-1.083-1.127-.65 0-1.134.549-1.307 1.176a2.1 2.1 0 0 1-.382.774q-.535.665-1.468.665-.579 0-1.05-.279-.46-.29-1.264-.964-1.19-.996-2.09-1.479a4 4 0 0 0-1.982-.493M8.79 6q-1.092 0-2.078.493-.975.492-1.586 1.575-.395.712-.52 1.726c-.078.625.448 1.135 1.079 1.135.645 0 1.128-.543 1.284-1.17q.133-.533.429-.845.568-.6 1.435-.6.58 0 1.061.29.482.278 1.254.953 1.178 1.04 2.078 1.51.9.462 1.993.462t2.079-.493q.985-.493 1.596-1.575.404-.716.522-1.734c.072-.624-.455-1.127-1.083-1.127-.65 0-1.134.549-1.307 1.175a2.1 2.1 0 0 1-.382.775q-.535.664-1.468.664-.579 0-1.05-.278-.46-.29-1.264-.965-1.19-.996-2.09-1.478A4 4 0 0 0 8.79 6"/></svg>`;
 
 export type NavAction =
-  | "theme"
-  | "updates"
-  | "authstatus"
-  | "accountswitch"
-  | "restart"
-  | "shutdown"
-  | "lock";
+  "theme" | "updates" | "accountswitch" | "restart" | "shutdown" | "lock";
 
 export const NAV_ITEMS = [
   { id: "lumo", label: "Lumo webapp", href: "/", icon: NAV_ICON_LUMO },
   { id: "auth", label: "Account", href: "/auth", icon: NAV_ICON_ACCOUNT },
+  { id: "usage", label: "Usage", href: "/usage", icon: NAV_ICON_USAGE },
   { id: "config", label: "Settings", href: "/config", icon: NAV_ICON_SETTINGS },
   { id: "logs", label: "Logs", href: "/logs", icon: NAV_ICON_LOGS },
 ] as const;
@@ -82,9 +75,8 @@ const NAV_ICON_UPDATE = svg(
   '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/><path d="M9 17V9"/><path d="M13 17v-4"/><path d="M17 17v-2"/>',
 );
 
-/** Labeled section headers in the rail. Visible only when expanded (52px
- * collapsed rail shows icons only); a header implies the group separator
- * above it, so the markup alternates sep + header + items per group. */
+/** Labeled section headers in the rail, visible only when expanded
+ * (the collapsed 52px rail shows icons only). */
 const NAV_GROUP_LABELS: Record<string, string> = {
   status: "Status",
   community: "Community",
@@ -92,12 +84,9 @@ const NAV_GROUP_LABELS: Record<string, string> = {
   power: "Power",
 };
 
-/** Server actions per host. Every host gets the SAME set — the sidebar has
- * exactly one state on all pages; only the active item is highlighted.
- * Items are grouped into labeled sections (Status / Community /
- * Preferences / Power) so the rail scans in blocks instead of one long
- * run of mixed buttons. Empty groups render nothing — the main-page links
- * above stay ungroupped. */
+/** Server actions per host. Every host gets the SAME set — only the
+ * active item is highlighted. Items are grouped into labeled sections
+ * so the rail scans in blocks; empty groups render nothing. */
 function actionsMarkup(actions: NavAction[]): string {
   const groups: { key: string; items: string[] }[] = [];
   const push = (key: string, ...items: string[]) => {
@@ -111,21 +100,15 @@ function actionsMarkup(actions: NavAction[]): string {
       `<button type="button" class="box-nav-item box-nav-chip" id="updateChip" aria-label="Updates" title="Updates">${NAV_ICON_UPDATE}<span class="box-nav-label">Updates</span></button>`,
     );
   }
+  const switcher: string[] = [];
   if (actions.includes("accountswitch")) {
-    // Multi-account switcher (auth.multiAccount.enabled): populated by the
-    // get_account_list bridge command; switching calls set_active_account,
-    // which broadcasts box:account_switched so all tabs re-sign-in.
-    status.push(
-      `<button type="button" class="box-nav-item box-nav-chip" id="accountChip" hidden aria-label="Switch account" title="Switch account">${NAV_ICON_ACCOUNT}<span class="box-nav-label">Account</span></button>`,
+    // Populated by the get_account_list bridge command; switching calls
+    // set_active_account, which broadcasts so all tabs re-sign-in.
+    switcher.push(
+      `<button type="button" class="box-nav-item box-nav-chip" id="accountChip" hidden aria-label="Switch account" title="Switch account">${NAV_ICON_ACCOUNT}<span class="box-nav-label">Switch account</span></button>`,
     );
   }
-  if (actions.includes("authstatus")) {
-    // Binding updates the SPAN (textContent would wipe the icon).
-    status.push(
-      `<button type="button" class="box-nav-item box-nav-chip" id="authChip" hidden aria-label="Account" title="Account">${NAV_ICON_ACCOUNT}<span class="box-nav-label">…</span></button>`,
-    );
-  }
-  push("status", ...status);
+  push("status", ...status, ...switcher);
   push(
     "community",
     `<a class="box-nav-item" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">${NAV_ICON_GITHUB}<span class="box-nav-label">GitHub</span></a>`,
@@ -157,8 +140,8 @@ function actionsMarkup(actions: NavAction[]): string {
   }
   push("power", ...power);
 
-  // Alternate separator + label + items per group. The label (and the
-  // separator gap it creates) only reads when the rail is expanded.
+  // Separator + label + items per group; the label only reads when
+  // expanded.
   return groups
     .map(
       (g) =>
@@ -172,7 +155,10 @@ function buildMarkup(actions: NavAction[]): string {
   <button type="button" id="box-nav-toggle" aria-label="Toggle navigation"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="box-nav-label">Box</span></button>
   ${NAV_ITEMS.map(
     (item) =>
-      `<a class="box-nav-item" data-id="${item.id}" href="${item.href}">${item.icon}<span class="box-nav-label">${item.label}</span></a>`,
+      `<a class="box-nav-item" data-id="${item.id}" href="${item.href}">${item.icon}<span class="box-nav-label">${item.label}</span>${
+        // The Account item doubles as the session-status indicator.
+        item.id === "auth" ? '<span class="box-nav-dot" hidden></span>' : ""
+      }</a>`,
   ).join("\n  ")}
   ${actionsMarkup(actions)}
 </nav>`;
@@ -214,8 +200,26 @@ nav { display: contents; }
 #box-acct-menu button:hover { background: var(--purple-soft, rgba(139,124,255,.18)); color: var(--purple, #8b7cff); }
 #box-acct-menu .box-acct-active { color: var(--purple, #8b7cff); font-weight: 650; }
 svg { width: 18px; height: 18px; flex: none; }
+/* Session-status dot on the Account item: a BADGE pinned to the item's
+   top-right corner — visible in BOTH rail states (collapsed 52px shows
+   only icons, so an in-flow dot would be pushed out or squashed by the
+   hidden label's flex row). Green ok / red bad, same poll as before. */
+.box-nav-dot { position: absolute; top: 6px; right: 6px; width: 8px; height: 8px;
+  border-radius: 50%; flex: none; background: var(--muted, #a39eb8);
+  border: 1.5px solid var(--card, #1d1a26); box-sizing: content-box; }
+.box-nav-item[data-id="auth"] { position: relative; }
+.box-nav-dot.ok { background: #2ecc71; box-shadow: 0 0 6px rgba(46,204,113,.5); }
+.box-nav-dot.bad { background: #ff6b6b; box-shadow: 0 0 6px rgba(255,107,107,.5); }
+/* Collapsed rail (52px): a merely-transparent label still claims flex
+   width and pushes the icon half-off the rail, so kill it entirely. */
+:host(:not(.expanded)) .box-nav-label { display: none; }
+:host(:not(.expanded)) .box-nav-item,
+:host(:not(.expanded)) #box-nav-toggle { gap: 0; padding-left: 0; padding-right: 0; justify-content: center; }
 .box-nav-label { opacity: 0; transition: opacity .12s; font: inherit; }
 :host(.expanded) .box-nav-label { opacity: 1; }
+/* Expanded restores the padded, left-aligned row (labels visible). */
+:host(.expanded) .box-nav-item,
+:host(.expanded) #box-nav-toggle { gap: 12px; padding-left: 12px; padding-right: 12px; justify-content: flex-start; }
 #box-nav-toggle svg { transition: transform .16s ease; }
 :host(.expanded) #box-nav-toggle svg { transform: rotate(180deg); }
 .box-nav-sep { height: 1px; margin: 6px 4px; background: var(--line, #3b364a); flex: none; }
@@ -226,9 +230,8 @@ button.box-nav-item { width: 100%; }
 `;
 
 /** Bindings for the action buttons, run inside the shadow root. Theme is
- * global (documentElement), so its store/apply stays host-document-wide;
- * the chips and power actions talk to the same endpoints the old page
- * header buttons used, so no server code changed for them. */
+ * global (documentElement); the chips and power actions talk to the same
+ * endpoints the page header buttons always used. */
 const ACTION_BINDINGS = `(function(sr,h){
 function $(id){return sr.getElementById(id);}
 var toast=function(msg,ok){var c=document.getElementById('toast-container');if(!c){ok?console.log(msg):console.warn(msg);return;}var el=document.createElement('div');el.className='toast '+(ok?'ok':'err');el.textContent=msg;el.title='Click to copy, then close';var gone=false;function bye(){if(gone)return;gone=true;el.style.opacity='0';el.style.transform='translateX(100%)';setTimeout(function(){el.remove();},300);}el.addEventListener('click',function(){try{navigator.clipboard.writeText(msg);}catch(e){}bye();});c.appendChild(el);if(ok)setTimeout(bye,4500);};window.__ltToast=window.__ltToast||toast;
@@ -243,22 +246,22 @@ function paintApp(){var o=readApp();var cur=o.mode===1?'dark':(o.mode===2?'light
 (function(){var btn=$('uiLockBtn');if(!btn)return;btn.addEventListener('click',function(){var f=document.createElement('form');f.method='post';f.action='/ui-logout';document.body.appendChild(f);f.submit();});})();
 (function(){var btn=$('uiRestartBtn');if(!btn)return;btn.addEventListener('click',function(){if(btn.disabled)return;if(!confirm('Restart the server now?'))return;btn.disabled=true;btn.style.opacity='0.5';fetch('/v1/restart',{method:'POST'}).catch(function(){}).then(function(){var tries=0;(function poll(){tries++;if(tries>60){alert('Server did not come back. Docker should restart it; if you started it by hand, start it again, then press F5.');return;}setTimeout(function(){fetch('/health',{cache:'no-store'}).then(function(r){if(r.ok){location.reload();}else{poll();}}).catch(function(){poll();});},500);})();});});})();
 (function(){var btn=$('uiShutdownBtn');if(!btn)return;btn.addEventListener('click',function(){if(btn.disabled)return;if(!confirm('Shut the server down NOW?\\nIt will NOT come back on its own: no process respawns, scheduled runs stop, and the web app goes offline until you start lumo_box again by hand (or Docker recreates the container).'))return;btn.disabled=true;btn.style.opacity='0.5';toast('Shutting down…',true);fetch('/v1/shutdown',{method:'POST'}).catch(function(){}).then(function(){var tries=0;(function poll(){tries++;if(tries>8){document.title='(offline) '+document.title;alert('Server is down. Start lumo_box again to use it, then reload this page.');return;}setTimeout(function(){fetch('/health',{cache:'no-store'}).then(function(){poll();}).catch(function(){poll();});},750);})();});});})();
-(function(){var chip=$('authChip');if(!chip)return;chip.hidden=false;chip.addEventListener('click',function(){location.href='/auth';});var label=chip.querySelector('.box-nav-label');function setText(t){chip.title=t;if(label){label.textContent=t;}else{chip.textContent=t;}}var was=null;function poll(){fetch('/health',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){var valid=!!(d&&d.auth&&d.auth.valid);setText(valid?'Signed in':'Not signed in');chip.classList.toggle('ready',valid);chip.classList.toggle('err',!valid);if(was===true&&!valid)toast('Signed out — waiting for authentication',false);was=valid;}).catch(function(){setText('No server');chip.classList.add('err');chip.classList.remove('ready');});}poll();setInterval(poll,5000);})();
+(function(){var item=sr.querySelector('.box-nav-item[data-id="auth"]');var dot=item?item.querySelector('.box-nav-dot'):null;if(!item||!dot)return;dot.hidden=false;var was=null;function poll(){fetch('/health',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){var valid=!!(d&&d.auth&&d.auth.valid);dot.classList.toggle('ok',valid);dot.classList.toggle('bad',!valid);item.title=valid?'Signed in':'Not signed in';if(was===true&&!valid)toast('Signed out — waiting for authentication',false);was=valid;}).catch(function(){dot.classList.remove('ok');dot.classList.add('bad');item.title='No server';});}poll();setInterval(poll,5000);})();
 (function(){var chip=$('accountChip');if(!chip)return;var inv=null;try{inv=window.__TAURI_INTERNALS__&&window.__TAURI_INTERNALS__.invoke;}catch(e){}if(!inv){return;}var label=chip.querySelector('.box-nav-label');var menu=null;function hideMenu(){if(menu){menu.remove();menu=null;}}function setText(t){chip.title=t;if(label){label.textContent=t;}}function paint(accounts){if(!accounts||!accounts.length){chip.hidden=true;hideMenu();return;}chip.hidden=false;var active=null;for(var i=0;i<accounts.length;i++){if(accounts[i].isActive){active=accounts[i];break;}}setText(active?(active.label||'Account'):'Account');}function load(){inv('get_account_list').then(function(d){var accounts=(d&&d.accounts)||[];if(!accounts.length){chip.hidden=true;return;}chip.hidden=false;paint(accounts);}).catch(function(){chip.hidden=true;});}function placeMenu(rect){menu.style.left=Math.max(8,rect.left)+'px';menu.style.bottom=(window.innerHeight-rect.top+8)+'px';}function showMenu(){inv('get_account_list').then(function(d){var accounts=(d&&d.accounts)||[];if(accounts.length<2){if(window.__ltToast&&accounts.length<2){window.__ltToast('Add another account at /auth to switch',false);}return;}hideMenu();menu=document.createElement('div');menu.id='box-acct-menu';for(var i=0;i<accounts.length;i++){(function(acct){var b=document.createElement('button');b.type='button';if(acct.isActive){b.className='box-acct-active';}var nm=document.createElement('span');nm.textContent=acct.label||acct.id;b.appendChild(nm);if(acct.isActive){var mk=document.createElement('span');mk.textContent='✓';b.appendChild(mk);}else{b.addEventListener('click',function(){if(menu){menu.remove();menu=null;}setText('Switching…');inv('set_active_account',{accountId:acct.id}).then(function(){window.location.href='/webapp-signin/auto';}).catch(function(err){setText(acct.label||'Account');window.__ltToast&&window.__ltToast('Switch failed: '+(err&&err.message?err.message:String(err)),false);});});}menu.appendChild(b);})(accounts[i]);}document.body.appendChild(menu);placeMenu(chip.getBoundingClientRect());});}chip.addEventListener('click',function(){if(menu){hideMenu();return;}showMenu();});document.addEventListener('click',function(ev){if(menu&&!menu.contains(ev.target)&&ev.target!==chip&&!chip.contains(ev.target)){hideMenu();}});window.addEventListener('resize',hideMenu);load();})();
 (function(){var chip=$('updateChip');if(!chip)return;var label=chip.querySelector('.box-nav-label');function setText(t){if(label){label.textContent=t;}else{chip.textContent=t;}}var info=null;var busy=false;function paint(){chip.disabled=busy;chip.classList.toggle('ready',!!(info&&info.available));if(busy){setText('Checking…');return;}if(info&&info.available){var verb=info.action==='update'?'Update to ':'Switch to ';setText(verb+(info.latest||''));chip.title=info.canApply?(info.applyHint||'Apply the update'):(info.applyHint||'Cannot apply from this page');return;}if(info&&info.error){setText('Updates');chip.title=info.error+' — click to check again';return;}setText('Up to date');chip.title=(info&&info.current?'Running '+info.current+'. ':'')+'Click to check again';}function check(force){if(busy)return;busy=true;paint();var url=force?'/v1/update?refresh=1':'/v1/update';fetch(url,{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){info=d;busy=false;paint();if(force&&info&&!info.available&&!info.error)toast('Up to date ('+(info.current||'?')+')',true);if(force&&info&&info.error)toast(info.error,false);}).catch(function(err){busy=false;info={error:err.message||'Update check failed'};paint();if(force)toast(info.error,false);});}function apply(){var latest=(info&&info.latest)||'the new image';if(!confirm('Update to '+latest+' and restart this server now? Chat pauses until it is back.'))return;applyPost();}function forceRebuild(){var cur=(info&&info.current)||'the current version';if(!confirm('Force re-pull '+cur+' and recreate this container now? Skips the version check.'))return;applyPost('?force=1');}function applyPost(q){busy=true;setText('Updating…');chip.disabled=true;fetch('/v1/update'+(q||''),{method:'POST'}).then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.message||d.error||'Update failed');return d;});}).then(function(){var tries=0;(function poll(){tries++;if(tries>360){location.reload();return;}setTimeout(function(){fetch('/health',{cache:'no-store'}).then(function(r){if(r.ok){location.reload();}else{poll();}}).catch(function(){poll();});},500);})();}).catch(function(err){toast(err.message||'Update failed',false);busy=false;paint();});}chip.addEventListener('click',function(ev){if(busy)return;if(ev.shiftKey){if(info&&!info.available&&!info.error){forceRebuild();}else{check(true);}return;}if(info&&info.available&&info.canApply)apply();else if(info&&info.available)toast(info.applyHint||'Cannot apply from this page',false);else check(true);});check(false);})();
 })(sr,h);`;
 
 /** Runs on both hosts verbatim: builds the shadow root, highlights the
- * active item from the host div's data-active, mounts the action buttons
- * listed in data-actions, and owns the toggle. */
+ * active item from data-active, mounts the actions listed in
+ * data-actions, and owns the toggle. */
 function buildMountJs(markup: string): string {
-  return `(function(){var h=document.getElementById('box-nav-host');if(!h||h.__boxNav)return;h.__boxNav=1;var sr=h.attachShadow({mode:'open'});sr.innerHTML=${JSON.stringify(`<style>${NAV_SHADOW_CSS}</style>${markup}`).replace(/</g, "\\u003c")};var btn=sr.getElementById('box-nav-toggle');var active=h.getAttribute('data-active');if(active){var el=sr.querySelector('.box-nav-item[data-id="'+active+'"]');if(el)el.classList.add('active');}(function(){if(h.getAttribute('data-active')!=='lumo')return;function sniff(){var dark=document.getElementById('lumo-dark-theme');var light=document.getElementById('lumo-light-theme');var t=dark?'dark':(light?'light':(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));h.setAttribute('data-navtheme',t);}sniff();new MutationObserver(sniff).observe(document.body,{attributes:true,attributeFilter:['id'],childList:true,subtree:false});})();(function(){if(h.getAttribute('data-webapp')!=='off')return;var link=sr.querySelector('.box-nav-item[data-id="lumo"]');if(!link)return;link.title='The web app is disabled — click to open the settings page and enable it';link.addEventListener('click',function(ev){ev.preventDefault();var toast=window.__ltToast;if(toast)toast('Webapp is disabled — enable it on the settings page',false);location.href='/config';});})();var expanded=false;try{expanded=localStorage.getItem('box-nav-expanded')==='1';}catch(e){}function paint(){h.classList.toggle('expanded',expanded);document.body.classList.toggle('box-nav-expanded',expanded);}paint();btn.addEventListener('click',function(){expanded=!expanded;paint();try{localStorage.setItem('box-nav-expanded',expanded?'1':'0');}catch(e){}});(function(){var actions=(h.getAttribute('data-actions')||'').split(' ').filter(Boolean);var nodes=sr.querySelectorAll('[id]');for(var i=0;i<nodes.length;i++){var id=nodes[i].id;if(nodes[i].tagName!=='BUTTON')continue;if(id==='box-nav-toggle')continue;if(id==='updateChip'&&actions.indexOf('updates')===-1){nodes[i].remove();continue;}if(id==='authChip'&&actions.indexOf('authstatus')===-1){nodes[i].remove();continue;}if(id==='accountChip'&&actions.indexOf('accountswitch')===-1){nodes[i].remove();continue;}if(id==='themeToggle'&&actions.indexOf('theme')===-1){nodes[i].remove();continue;}if(id==='uiRestartBtn'&&actions.indexOf('restart')===-1){nodes[i].remove();continue;}if(id==='uiShutdownBtn'&&actions.indexOf('shutdown')===-1){nodes[i].remove();continue;}if(id==='uiLockBtn'&&actions.indexOf('lock')===-1){nodes[i].remove();continue;}}${ACTION_BINDINGS}})();})();`;
+  return `(function(){var h=document.getElementById('box-nav-host');if(!h||h.__boxNav)return;h.__boxNav=1;var sr=h.attachShadow({mode:'open'});sr.innerHTML=${JSON.stringify(`<style>${NAV_SHADOW_CSS}</style>${markup}`).replace(/</g, "\\u003c")};var btn=sr.getElementById('box-nav-toggle');var active=h.getAttribute('data-active');if(active){var el=sr.querySelector('.box-nav-item[data-id="'+active+'"]');if(el)el.classList.add('active');}(function(){if(h.getAttribute('data-active')!=='lumo')return;function sniff(){var dark=document.getElementById('lumo-dark-theme');var light=document.getElementById('lumo-light-theme');var t=dark?'dark':(light?'light':(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));h.setAttribute('data-navtheme',t);}sniff();new MutationObserver(sniff).observe(document.body,{attributes:true,attributeFilter:['id'],childList:true,subtree:false});})();(function(){if(h.getAttribute('data-webapp')!=='off')return;var link=sr.querySelector('.box-nav-item[data-id="lumo"]');if(!link)return;link.title='The web app is disabled — click to open the settings page and enable it';link.addEventListener('click',function(ev){ev.preventDefault();var toast=window.__ltToast;if(toast)toast('Webapp is disabled — enable it on the settings page',false);location.href='/config';});})();var expanded=false;try{expanded=localStorage.getItem('box-nav-expanded')==='1';}catch(e){}function paint(){h.classList.toggle('expanded',expanded);document.body.classList.toggle('box-nav-expanded',expanded);}paint();btn.addEventListener('click',function(){expanded=!expanded;paint();try{localStorage.setItem('box-nav-expanded',expanded?'1':'0');}catch(e){}});(function(){var actions=(h.getAttribute('data-actions')||'').split(' ').filter(Boolean);var nodes=sr.querySelectorAll('[id]');for(var i=0;i<nodes.length;i++){var id=nodes[i].id;if(nodes[i].tagName!=='BUTTON')continue;if(id==='box-nav-toggle')continue;if(id==='updateChip'&&actions.indexOf('updates')===-1){nodes[i].remove();continue;}if(id==='accountChip'&&actions.indexOf('accountswitch')===-1){nodes[i].remove();continue;}if(id==='themeToggle'&&actions.indexOf('theme')===-1){nodes[i].remove();continue;}if(id==='uiRestartBtn'&&actions.indexOf('restart')===-1){nodes[i].remove();continue;}if(id==='uiShutdownBtn'&&actions.indexOf('shutdown')===-1){nodes[i].remove();continue;}if(id==='uiLockBtn'&&actions.indexOf('lock')===-1){nodes[i].remove();continue;}}${ACTION_BINDINGS}})();})();`;
 }
 
 const FULL_ACTIONS: NavAction[] = [
   "theme",
   "updates",
-  "authstatus",
+  "accountswitch",
   "restart",
   "shutdown",
   "lock",
@@ -278,11 +281,9 @@ export function renderNavHost(
   return `<div id="box-nav-host" data-actions="${actions.join(" ")}"${active ? ` data-active="${active}"` : ""} data-webapp="${webappOn === false ? "off" : "on"}"></div>`;
 }
 
-/** The proxied web app: same bar as the lumo_box pages minus `lock` (always
- * a local session), plus the account switcher (multi-account webapp path).
- * The theme toggle writes the app's E2E-encrypted
- * SERVER user settings via the bridge command (set_web_theme) — same
- * authority as the app's own Appearance UI, survives every reload. */
+/** The proxied web app: same bar minus `lock` (always a local session),
+ * plus the account switcher. The theme toggle writes the app's
+ * E2E-encrypted server user settings via set_web_theme. */
 export function renderWebappNavHost(): string {
   const actions = [
     ...FULL_ACTIONS.filter((a) => a !== "lock"),

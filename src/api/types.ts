@@ -17,18 +17,29 @@ export interface EndpointDependencies {
   /** Server-executed skill runtime (sync + cache); undefined = skills off. */
   skillRuntime?: import("../skills/runtime.js").SkillRuntime;
   /**
-   * Quota failover (auth.multiAccount): check whether another stored
-   * account can take over after a quota-exhausted finish state, and if so
-   * perform the switch (activate + re-boot + broadcast). Returns the newly
-   * active account id, or null when no failover applies (disabled, single
-   * account, unknown active id). Wired only when multiAccount is enabled.
+   * Quota failover (auth.multiAccount): switch to another stored account
+   * after a quota-exhausted finish state (activate + re-boot + broadcast).
+   * Returns the newly active account id, or null when no failover applies.
    */
   accountFailover?: () => Promise<string | null>;
+  /**
+   * Pre-flight reservation-floor gate: checks the ACTIVE account's ledger
+   * against its per-bucket floors BEFORE the upstream call. Returns
+   * "depleted" when the billed bucket is at/below the floor — the caller
+   * then takes the same path as a real upstream unavailable_limit_reached
+   * (failover retry, then 429), so agents apply their standard backoff
+   * instead of hitting Proton and burning reserved quota.
+   */
+  quotaFloorCheck?: (tier: string) => Promise<{
+    depleted: boolean;
+    bucket: string;
+    remaining: number | null;
+  } | null>;
 }
 
 // Chat Completions API types
 
-// Tool result message (role: 'tool') - sent by client after executing a tool
+// Tool result message (role: 'tool'), sent by the client after executing a tool
 export interface ToolResultMessage {
   role: "tool";
   tool_call_id: string;
@@ -48,11 +59,9 @@ export interface StandardChatMessage {
   content: string | unknown;
 }
 
-// Union type for all possible chat messages in requests
 export type OpenAIChatMessage =
   StandardChatMessage | AssistantMessageWithToolCalls | ToolResultMessage;
 
-// OpenAI tool definition
 export interface OpenAITool {
   type: "function";
   function: {
@@ -62,7 +71,6 @@ export interface OpenAITool {
   };
 }
 
-// Tool call in response
 export interface OpenAIToolCall {
   id: string;
   type: "function";
@@ -105,7 +113,7 @@ export interface OpenAIChatRequest {
   };
 }
 
-// Extended chat message with optional tool calls (for responses)
+// Extended chat message with optional tool calls
 export interface ChatMessageWithTools {
   role: "assistant";
   content: string | null;
@@ -131,7 +139,7 @@ export interface OpenAIChatResponse {
   };
 }
 
-// Streaming tool call delta (used in OpenAI streaming format)
+// Streaming tool call delta
 export interface StreamingToolCallDelta {
   index: number;
   id?: string;

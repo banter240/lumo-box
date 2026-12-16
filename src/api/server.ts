@@ -80,6 +80,12 @@ import {
   resetSkillRuntime as stopSkillRuntime,
 } from "../skills/runtime.js";
 import { VERSION } from "../app/version.js";
+import type { PlanName } from "../auth/accounts/plans.js";
+import {
+  bucketForModelTier,
+  isBucketDepletedForBox,
+  SINGLE_ACCOUNT_LEDGER_ID,
+} from "../auth/accounts/plans.js";
 
 function isWeakApiKey(key: string): boolean {
   return key === "your-secret-api-key-here" || key.length < 24;
@@ -125,7 +131,6 @@ export class APIServer {
         };
       },
       registry: () => this.bridgeRegistry?.(),
-      // Multi-account skill-cache scope (exact legacy "vault" when off).
       activeAccountId: () => this.activeSkillAccountId(),
     });
     this.deps = this.buildDependencies();
@@ -158,22 +163,19 @@ export class APIServer {
         };
       },
       registry: () => this.bridgeRegistry?.(),
-      // Multi-account skill-cache scope (exact legacy "vault" when off).
       activeAccountId: () => this.activeSkillAccountId(),
     });
     Object.assign(this.deps, this.buildDependencies());
     // Post-login skill sync must not wait for the next interval tick
-    // (cold-start race observed on live slots: the catalogue stayed empty
-    // for up to syncIntervalSec after login, so early requests saw no
-    // skills). Fire-and-forget: syncOnce dedupes concurrent runs and the
-    // interval loop reconciles anything missed.
+    // (cold-start race: the catalogue stays empty until the next tick
+    // after login). Fire-and-forget; syncOnce dedupes concurrent runs.
     void this.skillRuntime.sync.syncOnce().catch(() => {});
   }
 
   private setupMiddleware(): void {
-    // Proxied webapp requests must keep their raw body stream; both parsers
-    // are skipped for those paths (checked live, so toggling config.yaml
-    // applies on hot-reload).
+    // Proxied webapp requests must keep their raw body stream; both
+    // parsers are skipped for those paths (checked live so config
+    // hot-reload applies).
     const skipForWebapp =
       (parser: express.RequestHandler): express.RequestHandler =>
       (req, res, next) => {
@@ -181,7 +183,7 @@ export class APIServer {
         parser(req, res, next);
       };
     this.expressApp.use(setupBoxHeadersMiddleware());
-    // Header-only rejection before the parsers buffer anything (audit F10).
+    // Header-only rejection before the parsers buffer anything.
     this.expressApp.use(setupPreAuthBodyGate(this.serverConfig.apiKey));
     this.expressApp.use(
       skipForWebapp(express.json({ limit: this.serverConfig.bodyLimit })),
@@ -198,8 +200,6 @@ export class APIServer {
   /** Roster snapshot for the nav-rail switcher (get_account_list). Sync on
    * purpose: the manifest is a tiny local file and the bridge command
    * contract is synchronous. Undefined when multi-account is disabled. */
-  /** Skill-cache account scope: active multi-account id, or undefined so
-   * accountFor() falls back to the exact legacy "vault" scope. */
   private activeSkillAccountId(): string | undefined {
     try {
       return getMultiAccountConfig().enabled
@@ -253,8 +253,6 @@ export class APIServer {
           logger.info("Signed out; waiting for /auth");
         },
         getSessionNotice: () => this.app.getSessionNotice(),
-        // Multi-account: /auth and /v1 twins delegate store + session
-        // ownership here (AccountStore + Application live behind the app).
         onAccountActivated: async (id) => {
           await this.app.getAccountStore().activate(id);
           await this.app.applyVaultAuth(id);
@@ -267,12 +265,10 @@ export class APIServer {
         },
         listAccounts: async () => ({
           accounts: await this.app.getAccountStore().list(),
-          // In-memory id first; when it is unset (server booted before the
-          // multi-account flip, session still legacy), the manifest is the
-          // persisted truth: whatever activeId it records IS the session
-          // that is serving requests — the legacy vault and the migrated
-          // slot hold the same tokens. That way /auth shows the Active
-          // pill right after the config flip, no restart required.
+          // In-memory id first; when unset, the manifest's activeId is the
+          // persisted truth (the legacy vault and a migrated slot hold
+          // the same tokens), so /auth shows the Active pill right after
+          // the config flip without a restart.
           activeId:
             this.app.getActiveAccountId() ??
             (await this.app.getAccountStore().getActiveAccountId()),
@@ -281,20 +277,12 @@ export class APIServer {
           this.app.getAccountStore().renameAccount(id, label),
         onAccountReordered: async (id, delta) =>
           this.app.getAccountStore().reorderAccount(id, delta),
-        accountQuota: (id, plan) =>
-          this.app.getQuotaTracker()?.snapshot(id, plan) ?? null,
-        /** Declared plan per account (manifest) feeds the percent math. */
-        declaredPlans: async () => {
-          const accounts = await this.app.getAccountStore().list();
-          const plans: Record<
-            string,
-            "free" | "basic" | "plus" | "ultra" | "visionary" | undefined
-          > = {};
-          for (const a of accounts) plans[a.id] = a.plan;
-          return plans;
+        accountQuota: (id) => this.app.getQuotaTracker()?.snapshot(id) ?? null,
+        setAccountFloors: async (id, floors) => {
+          await this.app.getAccountStore().setAccountFloors(id, floors);
         },
-        setAccountPlan: async (id, plan) => {
-          await this.app.getAccountStore().setAccountPlan(id, plan);
+        setAccountFailover: async (id, enabled) => {
+          await this.app.getAccountStore().setAccountFailover(id, enabled);
         },
       }),
     );
@@ -364,9 +352,8 @@ export class APIServer {
         onRegistry: (accessor) => {
           this.bridgeRegistry = accessor;
         },
-        // Multi-account: fan the account-switch event out to webapp tabs,
-        // back the nav-rail switcher, and keep the skill cache bound to
-        // the active account slot.
+        // Fan the account-switch event out to webapp tabs (nav-rail
+        // switcher) and keep the skill cache bound to the active slot.
         onBroadcast: (broadcaster) => {
           setAccountSwitchBroadcaster((accountId) =>
             broadcaster(EVT_ACCOUNT_SWITCHED, { accountId }),
@@ -380,12 +367,9 @@ export class APIServer {
           broadcastAccountSwitched(id);
         },
         skillAccountId: () => this.activeSkillAccountId(),
-        // SSOT: one SkillCache for bridge AND runtime. The bridge
-        // materializes bundles pushed by the web app (skill_sync_bundle);
-        // the API runtime serves the catalogue and executes scripts. Two
-        // instances on the same root kept diverging: the web app synced
-        // into "its" cache while the runtime inventory stayed empty and
-        // execution missed the bundles (physisch da, logisch unsichtbar).
+        // One SkillCache for bridge AND runtime: two instances on the same
+        // root diverged (the web app synced into "its" cache while the
+        // runtime inventory stayed empty and execution missed bundles).
         skillCache: this.skillRuntime.cache,
         ...(scheduleRunner
           ? {
@@ -397,8 +381,8 @@ export class APIServer {
     );
 
     // Always mounted: the router self-guards on the live webapp.enabled
-    // value (hot-reload activation must make /auto reachable without a
-    // server restart; a disabled webapp just redirects to /start harmlessly).
+    // value so hot-reload activation makes /auto reachable without a
+    // server restart.
     this.expressApp.use(
       "/webapp-signin",
       createWebappSigninRouter(() => {
@@ -428,12 +412,10 @@ export class APIServer {
 
     // Forward direction of the sign-out mirror: when the app redeems a
     // fork for a DIFFERENT account (direct login at /webapp-signin/start),
-    // the harvested tokens already landed in that account's slot (forkTokens
-    // routes through AccountStore). The user's invariant is "whatever the
-    // webapp is signed in as IS the active account", so activate it here.
-    // No-op when it already IS active; broadcasts only on a real change so
-    // other tabs converge without a redemption loop (each tab lands on the
-    // SAME account as the server, so the next harvest cannot differ).
+    // the harvested tokens already landed in that account's slot. The
+    // user's invariant is "whatever the webapp is signed in as IS the
+    // active account", so activate it here. Broadcasts only on a real
+    // change so other tabs converge without a redemption loop.
     setHarvestedAccountHook(async (rawHarvestedId) => {
       if (!this.app.isAuthenticated()) return;
       // Slot ids are sanitized on write; compare/activate against the
@@ -450,8 +432,8 @@ export class APIServer {
           "webapp login followed: activated the harvested account",
         );
       } catch (error) {
-        // Unknown account id (e.g. webapp harvest raced a removal): keep
-        // the current session; the login stays stored in its slot.
+        // Unknown account id (webapp harvest raced a removal): keep the
+        // current session; the login stays stored in its slot.
         logger.warn(
           { error, accountId: harvestedId },
           "webapp login follow failed; keeping the current active account",
@@ -479,15 +461,18 @@ export class APIServer {
       authManager: this.app.getAuthManager(),
       vaultPath,
       sessionNotice: this.app.getSessionNotice(),
-      // Server-executed skill runtime: built once; sync start/stop is
-      // config-driven inside start()/stop(), the cache re-activates on
-      // refreshAuthBindings through refresh().
+      // Skill runtime built once; sync start/stop is config-driven inside
+      // start()/stop().
       skillRuntime: this.skillRuntime,
-      // Quota failover: only wired when multi-account is on, so disabled
-      // servers never enter the failover path at all.
+      // Quota failover: only wired when multi-account is on.
       ...(this.multiAccountEnabledSafe()
         ? { accountFailover: () => this.attemptQuotaFailover() }
         : {}),
+      // Reservation-floor pre-flight (works in BOTH modes: a lone account
+      // with a floor renders the same 429 Proton would send, so agents
+      // back off instead of burning the reserved quota). Degrades to null
+      // (pass-through) when no floors are set.
+      quotaFloorCheck: (tier) => this.checkQuotaFloor(tier),
     };
   }
 
@@ -496,6 +481,41 @@ export class APIServer {
       return getMultiAccountConfig().enabled;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Pre-flight reservation-floor gate for the ACTIVE account: checks
+   * the bucket this tier bills against (lumo-lite → lite, else max)
+   * against the account's floor. Returns depleted=true when remaining
+   * is at/below the floor so the caller renders the same rate_limit_error
+   * a real exhaustion produces (failover retry included). Null when the
+   * ledger is empty, the bucket unseen, or no floor is set.
+   */
+  private async checkQuotaFloor(tier: string): Promise<{
+    depleted: boolean;
+    bucket: string;
+    remaining: number | null;
+  } | null> {
+    try {
+      const tracker = this.app.getQuotaTracker();
+      if (!tracker) return null;
+      const store = this.app.getAccountStore();
+      const accounts = await store.list();
+      const currentId =
+        this.app.getActiveAccountId() ?? (await store.getActiveAccountId());
+      const active = accounts.find((a) => a.id === currentId);
+      const floors = active?.floors;
+      if (!floors) return null;
+      const bucket = bucketForModelTier(tier);
+      const floor = floors[bucket];
+      if (typeof floor !== "number" || floor <= 0) return null;
+      const snap = tracker.snapshot(currentId ?? SINGLE_ACCOUNT_LEDGER_ID);
+      const b = snap?.buckets[bucket];
+      if (!b || b.remaining === null) return null;
+      return { depleted: b.remaining <= floor, bucket, remaining: b.remaining };
+    } catch {
+      return null;
     }
   }
 
@@ -521,14 +541,15 @@ export class APIServer {
       const currentId = this.app.getActiveAccountId();
       const tracker = this.app.getQuotaTracker();
       // Candidates from the live ledger: skip accounts whose max OR lite
-      // bucket is known-depleted — the billed bucket varies by request
-      // (tier-aware would need the bucket threaded through the route
-      // deps; skipping on EITHER death is the conservative choice).
+      // bucket is known-depleted (the billed bucket varies by request;
+      // skipping on EITHER is the conservative choice). Reservation
+      // floors count too: remaining at/below a floor is reserved for
+      // other clients.
       const candidates = accounts.map((a) => {
         const snap = tracker ? tracker.snapshot(a.id) : null;
         const dead =
-          snap?.buckets.max.remaining === 0 ||
-          snap?.buckets.lite.remaining === 0;
+          isBucketDepletedForBox(snap?.buckets.max, a.floors?.max) ||
+          isBucketDepletedForBox(snap?.buckets.lite, a.floors?.lite);
         return { id: a.id, depleted: Boolean(dead) };
       });
       const nextId = decideFailover(true, {
@@ -538,9 +559,9 @@ export class APIServer {
         candidates,
       });
       if (!nextId) {
-        // Nowhere to switch: every stored account is depleted (or single).
-        // Start the human-paced re-probe hunt so the box notices recovery
-        // without hammering Proton; the hunt stands down on first hit.
+        // Nowhere to switch: start the human-paced re-probe hunt so the
+        // box notices recovery without hammering Proton; it stands down
+        // on first hit.
         this.app
           .getQuotaReprobeScanner()
           ?.startHunt("all accounts depleted after failover attempt");
@@ -648,12 +669,9 @@ export class APIServer {
         startUpdateChecker();
         watchConfigForReload(() => {
           // Skills toggling must not need a restart: start() is idempotent
-          // (timer guard) and reads skills.enabled/syncIntervalSec fresh, so
-          // re-arming here turns the sync on when it was off at boot (the
-          // trap: box starts skills-disabled, the user flips the flag via
-          // the config editor afterwards — the runtime never re-checked).
-          // stop() first also re-reads the interval after a change; cache
-          // lifetimes follow the account via activate (no-op if unchanged).
+          // and reads skills.enabled/syncIntervalSec fresh, so re-arming
+          // here turns the sync on when it was off at boot. stop() first
+          // also re-reads the interval after a change.
           this.skillRuntime.stop();
           this.skillRuntime.start();
         });
@@ -666,14 +684,13 @@ export class APIServer {
 /**
  * Resolve TLS options for server.tls: off -> undefined (plain http);
  * on/auto with certFile/keyFile -> read those; on/auto with empty paths ->
- * generate/load a self-signed cert pair next to the config (SANs =
- * loopbacks + the configured host) so the web app gets a secure context
- * on every device. WebCrypto (the app's browser-side encryption) only
- * exists in secure contexts — see src/api/tls-cert.ts.
+ * generate/load a self-signed cert pair next to the config so the web app
+ * gets a secure context on every device (WebCrypto only exists in
+ * secure contexts — see src/api/tls-cert.ts).
  *
  * auto (default) enables TLS only when the listen host is reachable from
  * other machines: a LAN/Docker box serves https, a loopback-only box
- * stays plain http so local CLI/API tooling keeps talking http://localhost.
+ * stays plain http so local tooling keeps http://localhost.
  */
 async function resolveTlsOptions(
   config: ReturnType<typeof getServerConfig>,

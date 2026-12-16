@@ -1,6 +1,5 @@
 /**
  * Shared HTML shell for /auth, /config, and /logs.
- * Colors follow Proton's public site: purple CTA, light canvas, tight cards.
  * Theme mode (light/dark/system) is stored in localStorage
  * (`lumo-box-mode`); system follows the OS preference.
  */
@@ -167,9 +166,9 @@ button.update-chip:disabled, button.auth-chip:disabled { opacity: 0.55; cursor: 
 }
 `;
 
-// Layout shift for the lumo_box pages: padding here, margins in the app
-// bundle (nav-rail.ts) — the bar itself is a shadow DOM owned by
-// nav-shell.ts, only the host div is page-visible.
+// The nav bar lives in a shadow DOM (nav-shell.ts); only the host div is
+// page-visible, so the pages supply the padding here and the app bundle
+// supplies the margins.
 const NAV_HOST_CSS = `
 body { padding-left: 52px; }
 body.box-nav-expanded { padding-left: 200px; }
@@ -181,14 +180,13 @@ export function htmlPage(options: {
   body: string;
   wide?: boolean;
   extraCss?: string;
-  page: "auth" | "config" | "logs";
+  page: "auth" | "config" | "logs" | "usage";
   version?: string;
-  /** Served to this machine: the UI-lock button is meaningless (loopback
-   *  is trusted without a key), so it is not rendered at all. */
+  /** Served to this machine: the UI-lock button is not rendered (loopback
+   *  is trusted without a key). */
   localUi?: boolean;
   /** Live webapp.enabled; when false, the nav's webapp item routes to
-   * /config with a hint toast instead of the (dead) webapp. Defaults to
-   * the current config value so callers need not pass it explicitly. */
+   * /config with a hint toast. Defaults to the current config value. */
   webappOn?: boolean;
 }): string {
   const width = options.wide ? "74rem" : "26rem";
@@ -214,7 +212,11 @@ export function htmlPage(options: {
   <style>:root { --page-width: ${width}; }${protonUiCss}${verCss}${NAV_HOST_CSS}${options.extraCss ?? ""}</style>
 </head>
 <body>
-  ${renderNavHost(options.page, options.localUi, options.webappOn ?? getWebappConfig().enabled)}
+  ${renderNavHost(
+    options.page === "usage" ? "usage" : options.page,
+    options.localUi,
+    options.webappOn ?? getWebappConfig().enabled,
+  )}
   <div class="shell">
     <div class="brand">
       <a class="brand-home" href="/auth">

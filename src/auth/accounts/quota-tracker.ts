@@ -1,17 +1,10 @@
 /**
- * Quota tracking per account, fed by the `remaining_limits` the upstream
- * usage chunk reports for ALL buckets (lite/max/images) on every
- * completion — regardless of which tier served the request. That makes
- * any completion a full quota sensor.
- *
- * Two jobs:
- *  - Persist the last-seen buckets per account with timestamps, so the
- *    roster UI can show live quota and an ETA once a bucket is drained.
- *  - Learn the recovery window empirically: record when a bucket hit 0
- *    and when it came back. Until a full cycle has been OBSERVED, the
- *    ETA assumes Proton's 24h daily window (marked as an assumption,
- *    not a learned fact — the real window anchor, e.g. reset at
- *    depletion vs. at first message, is unknown upstream).
+ * Quota tracking per account. Any completion is a full quota sensor: the
+ * usage chunk reports remaining for ALL buckets regardless of which tier
+ * served. Jobs: persist last-seen buckets (roster UI + ETA) and learn
+ * recovery windows empirically. Until a depletion->recovery cycle has
+ * been observed, the ETA assumes Proton's daily/weekly window (marked
+ * learned:false — the reset anchor is not disclosed upstream).
  */
 
 import {
@@ -24,8 +17,17 @@ import {
 import { dirname, join } from "path";
 import { logger } from "../../app/logger.js";
 import type { AccountStorePaths } from "./store.js";
+import {
+  BUNDLE_SIGNATURE_ENTITLEMENTS,
+  ENTITLEMENT_FOR_BUCKET,
+  PLAN_BUCKET_TOTALS,
+  PLAN_NAMES,
+  QUOTA_BUCKETS,
+  type PlanName,
+  type QuotaBucketName,
+} from "./plans.js";
 
-export type QuotaBucketName = "lite" | "max" | "images";
+export type { PlanName, QuotaBucketName } from "./plans.js";
 
 export interface QuotaBucketState {
   /** Last observed remaining count. */
@@ -39,17 +41,13 @@ export interface QuotaBucketState {
   /** Learned recovery durations (ms) from observed depletion→recovery
    * cycles. Median drives the ETA once at least one cycle exists. */
   observedCycleMs: number[];
-  /** Highest remaining value EVER observed for this bucket — a daily reset
-   * tops the bucket back up to the PLAN TOTAL, so the high-water mark IS
-   * the plan size (learned automatically; upstream sends no totals in the
-   * limits snapshot). Percent displays derive from it. */
+  /** Highest remaining value ever observed; a reset tops the bucket back
+   * up to the plan total, so the high-water mark approximates the plan
+   * size. Percent displays derive from it. */
   maxObserved: number;
-  /** OFFICIAL per-plan total from Proton's entitlement system
-   * (core/v5/entitlements → `lumo-{lite,max}-model-daily-messages`,
-   * `lumo-weekly-images`). Beats every estimate the moment it is known —
-   * including the FIRST observation (the "first 1000" problem: usage in
-   * other sessions/apps means the high-water mark alone can never prove
-   * the plan size). */
+  /** Official per-plan total from core/v5/entitlements. Beats every
+   * estimate: usage in other sessions means the high-water mark alone
+   * can never prove the plan size. */
   officialTotal: number | null;
 }
 
@@ -90,16 +88,11 @@ export interface QuotaEta {
 
 /** How many observed cycles to keep per bucket (recency wins). */
 const MAX_CYCLES = 5;
-/** Assumed daily window in ms when no cycle has been observed yet. */
 /**
- * Assumed reset window per bucket, used until a real depletion→recovery
- * cycle teaches the tracker better. The window is baked into Proton's
- * ENTITLEMENT NAMES upstream (packages/payments/core/entitlements/
- * entitlement-names.ts): `lumo-lite-model-daily-messages` /
- * `lumo-max-model-daily-messages` reset daily, `lumo-weekly-images`
- * weekly. Neither the limits payload (GET ai/v1/limits sends only
- * remaining counts) nor any upstream UI discloses the anchor time, so
- * these stay marked "assumed" (learned:false) in the ETA.
+ * Assumed reset window per bucket until a real depletion→recovery cycle
+ * is observed. The window is encoded in the entitlement NAMES upstream
+ * (daily-messages vs weekly-images); no payload discloses the anchor
+ * time, so these stay marked learned:false in the ETA.
  */
 const HOUR_MS = 60 * 60 * 1000;
 const ASSUMED_CYCLE_MS: Record<QuotaBucketName, number> = {
@@ -111,78 +104,33 @@ const ASSUMED_CYCLE_MS: Record<QuotaBucketName, number> = {
 const DEPLETED_THRESHOLD = 0;
 
 /**
- * Known Proton Lumo plan sizes (relative "units", one unit = one Basic
- * bucket). Expressed as MULTIPLIERS so a Proton-side rescale of Basic
- * (say 100 → 150) automatically re-sizes Plus/Ultra: Plus is 2x Basic,
- * Ultra is 5x Plus (= 10x Basic). Basic itself stays a constant base
- * that rarely changes; when Proton renames/reprices tiers, only the
- * multipliers or the base need touching here.
- *
- * Percent math itself is denominator-agnostic (learned high-water
- * mark); this table only powers the friendly plan LABEL (and the
- * fallback denominator before the first reset is observed).
+ * Chat-bucket totals per plan, derived from PLAN_BUCKET_TOTALS.
  */
-export const PLAN_BASE_BASIC_UNITS = 100;
-/** Relative multipliers BETWEEN tiers; Basic is the 1x base. */
-const PLAN_TIER_FACTORS = {
-  // free: limited trial bucket; not a stable number
-  basic: 1,
-  plus: 2, // 2x Basic
-} as const;
-/** Ultra is 5x Plus — derived from the Plus factor, never re-stated. */
-const ULTRA_FACTOR = 5 * PLAN_TIER_FACTORS.plus;
-/** Visionary is the Ultra tier's usage limits with the smaller API credit
- * ($5 vs $50 — upstream LUMO_MONTHLY_API_CREDIT, synced via
- * packages/lumo/src/plan-upstream/lumo-limits.ts). Same chat/image
- * buckets as Ultra. */
-export const PLAN_MULTIPLIERS: Record<string, number> = {
-  ...PLAN_TIER_FACTORS,
-  ultra: ULTRA_FACTOR,
-  visionary: ULTRA_FACTOR,
-};
-
-/** Absolute bucket size per plan, derived from base x multiplier. */
 export const PLAN_SIZES_UNITS: Record<string, number> = Object.fromEntries(
-  Object.entries(PLAN_MULTIPLIERS).map(([plan, mult]) => [
+  Object.entries(PLAN_BUCKET_TOTALS).map(([plan, buckets]) => [
     plan,
-    PLAN_BASE_BASIC_UNITS * mult,
+    buckets.max,
   ]),
 );
 
-/** Best-effort plan name from the two chat-bucket maxima the ledger has
- * learned (lite and max refill to the plan total on reset). Chat usage
- * order: lite first, THEN max — so maxObserved(max) is the cleaner
- * signal. Returns null when nothing matches yet. */
-export function inferPlan(
-  maxObservedMax: number,
-): "free" | "basic" | "plus" | "ultra" | "visionary" | null {
-  // Observed maxima only reach the plan total after a reset topped the
-  // bucket up, so the observed value may sit BELOW the real plan size.
-  // Take the LARGEST plan whose size fits; anything smaller would be a
-  // downgrade claim the data cannot support.
+/** Best-effort plan name from the learned high-water mark (chat usage
+ * spends lite before max, so maxObserved(max) is the cleaner signal).
+ * Null when nothing matches yet. */
+export function inferPlan(maxObservedMax: number): PlanName | null {
+  // Observed maxima may sit BELOW the real plan size; take the LARGEST
+  // plan whose size fits — anything smaller would be a downgrade claim
+  // the data cannot support.
   const fitting = Object.entries(PLAN_SIZES_UNITS)
     .filter(([, units]) => maxObservedMax >= units)
     .sort((a, b) => b[1] - a[1]);
-  return (
-    (fitting[0]?.[0] as "free" | "basic" | "plus" | "ultra" | "visionary") ??
-    null
-  );
+  return (fitting[0]?.[0] as PlanName) ?? null;
 }
 
 /**
- * Detect the plan from the OFFICIAL entitlement quantities the explorer
- * fetched (core/v5/entitlements). Distinct daily-message totals map 1:1
- * to tiers, and the bundle context separates Ultra from Visionary: the
- * Visionary bundle carries the full Proton suite (VPN/Pass/Drive/…)
- * next to the Lumo seats, a standalone Lumo Ultra plan does not.
- *
- * Verified against the live plan catalog (payments/v6/plans/entitlements,
- * slot-3040 dump 2026-12-15):
- *   lumobasic2026  lite/max 100,  images 100
- *   lumo2024 plus  lite/max 200,  images 150
- *   lumoultra2026  lite/max 1000, images 200  (standalone)
- *   visionary      lite/max 1000, images 200  (bundle + other products)
- *   lumobiz2025    lite/max 100,  images 100  (lumo-api present)
+ * Detect the plan from the official entitlement quantities
+ * (core/v5/entitlements). Distinct daily-message totals map 1:1 to
+ * tiers; the bundle signature (non-Lumo products) separates Visionary
+ * from standalone Ultra. Thresholds derive from PLAN_BUCKET_TOTALS.
  */
 export function detectPlanFromEntitlements(input: {
   /** lumo-lite-model-daily-messages quantity, when held. */
@@ -195,16 +143,33 @@ export function detectPlanFromEntitlements(input: {
    * (VPN/Pass/Drive switches such as flags-vpn, max-vpn) — the bundle
    * signature that separates Visionary from standalone Ultra. */
   hasOtherProducts: boolean;
-}): "free" | "basic" | "plus" | "ultra" | "visionary" | null {
+}): PlanName | null {
   const { lite, max, images, hasOtherProducts } = input;
   if (typeof lite !== "number" || typeof max !== "number") return null;
-  if (max >= 1000 && typeof images === "number" && images >= 200) {
-    // Ultra-sized: standalone Ultra vs the Visionary bundle.
+
+  // Largest plan whose chat total fits the held quantity. `>=` because a
+  // held quantity IS the plan total (upstream grants exact amounts).
+  const ultraTotal = PLAN_BUCKET_TOTALS.ultra.max;
+  const fitting = (
+    Object.keys(PLAN_BUCKET_TOTALS) as Exclude<PlanName, "free">[]
+  )
+    .filter((plan) => max >= PLAN_BUCKET_TOTALS[plan].max)
+    .sort((a, b) => PLAN_BUCKET_TOTALS[b].max - PLAN_BUCKET_TOTALS[a].max);
+  const chatTier = fitting[0] ?? null;
+  if (!chatTier) return "free";
+
+  // Ultra-sized tiers split by bundle context; exact totals only — an
+  // unknown quantity above Ultra stays unrecognized rather than
+  // silently claiming ultra.
+  if (chatTier === "ultra" || chatTier === "visionary") {
+    if (max !== ultraTotal) return null;
     return hasOtherProducts ? "visionary" : "ultra";
   }
-  if (max >= 200) return "plus";
-  if (max >= 100) return "basic";
-  return "free";
+  // Plus/basic: the images total (which differs per plan) confirms the
+  // tier; a mismatch means an unknown plan shape.
+  const expectedImages = PLAN_BUCKET_TOTALS[chatTier].images;
+  if (typeof images === "number" && images !== expectedImages) return null;
+  return chatTier;
 }
 
 export class QuotaTracker {
@@ -230,9 +195,8 @@ export class QuotaTracker {
               if (!Array.isArray(bucket.observedCycleMs)) {
                 bucket.observedCycleMs = [];
               }
-              // Ledgers from before maxObserved: backfill from remaining
-              // so percent math has a denominator until the next
-              // observation tops it up.
+              // Old ledgers predate maxObserved: backfill from remaining
+              // so percent math has a denominator.
               if (typeof bucket.maxObserved !== "number") {
                 bucket.maxObserved =
                   typeof bucket.remaining === "number" ? bucket.remaining : 0;
@@ -271,7 +235,7 @@ export class QuotaTracker {
     this.ensureLoaded();
     const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
     const now = Date.now();
-    for (const name of ["lite", "max", "images"] as QuotaBucketName[]) {
+    for (const name of QUOTA_BUCKETS) {
       if (!(name in remainingLimits)) continue;
       const value = remainingLimits[name];
       const bucket = account.buckets[name];
@@ -283,10 +247,9 @@ export class QuotaTracker {
         bucket.depletedAt = now;
       }
       if (value > DEPLETED_THRESHOLD && bucket.depletedAt !== null) {
-        // Recovery observed: close the cycle and learn.
         const cycle = now - bucket.depletedAt;
         if (cycle > 60_000) {
-          // Ignore degenerate instant recoveries
+          // ignore degenerate instant recoveries
           bucket.observedCycleMs.push(cycle);
           if (bucket.observedCycleMs.length > MAX_CYCLES) {
             bucket.observedCycleMs.shift();
@@ -313,13 +276,8 @@ export class QuotaTracker {
     this.persist();
   }
 
-  /** Feed OFFICIAL per-plan totals from Proton's entitlement system
-   * (core/v5/entitlements). Keys map the upstream entitlement names to
-   * our buckets: lumo-lite-model-daily-messages → lite,
-   * lumo-max-model-daily-messages → max, lumo-weekly-images → images.
-   * These beat every estimate instantly — the "first 1000" problem
-   * (usage in the phone app or elsewhere means our high-water mark can
-   * never see the pristine plan total). Unknown names ignored. */
+  /** Feed official per-plan totals (core/v5/entitlements); these beat
+   * every estimate instantly. Unknown names ignored. */
   observeOfficialTotals(
     accountId: string,
     totals: Partial<Record<QuotaBucketName, number>>,
@@ -327,7 +285,7 @@ export class QuotaTracker {
     this.ensureLoaded();
     const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
     let changed = false;
-    for (const name of ["lite", "max", "images"] as QuotaBucketName[]) {
+    for (const name of QUOTA_BUCKETS) {
       const value = totals[name];
       if (typeof value !== "number" || !(value > 0)) continue;
       const bucket = account.buckets[name];
@@ -335,8 +293,8 @@ export class QuotaTracker {
         bucket.officialTotal = value;
         changed = true;
       }
-      // The official total is also the best-known high-water floor: a
-      // reset tops the bucket up to exactly this number.
+      // A reset tops the bucket up to exactly the official total, so it
+      // is also the best-known high-water floor.
       if (value > bucket.maxObserved) {
         bucket.maxObserved = value;
         changed = true;
@@ -361,13 +319,7 @@ export class QuotaTracker {
     return { readyAt: b.depletedAt + ASSUMED_CYCLE_MS[bucket], learned: false };
   }
 
-  snapshot(
-    accountId: string,
-    /** User-declared plan from the manifest; the declared size floors the
-     * percent denominator until the learned high-water mark overtakes it
-     * (the plan total and the post-reset maximum coincide anyway). */
-    declaredPlan?: "free" | "basic" | "plus" | "ultra" | "visionary",
-  ): {
+  snapshot(accountId: string): {
     buckets: Record<
       QuotaBucketName,
       {
@@ -379,19 +331,18 @@ export class QuotaTracker {
         officialTotal: number | null;
         /** remaining/denominator*100 rounded; null when unknowable. */
         percent: number | null;
-        /** Denominator actually used (official total, declared plan size
-         * or learned high-water mark — whichever is greatest). */
+        /** Denominator actually used (official total or learned
+         * high-water mark — whichever is greater). */
         denominator: number | null;
-        /** Plan label when confidently known: declared beats inferred. */
-        plan: "free" | "basic" | "plus" | "ultra" | "visionary" | null;
+        /** Plan label inferred from the learned high-water mark; null
+         * while nothing fits (mid-window). */
+        plan: PlanName | null;
         eta: QuotaEta;
       }
     >;
   } {
     this.ensureLoaded();
     const account = this.ledger.accounts[accountId];
-    // Denominator floor: declared plan size, else nothing (learning phase).
-    const declaredSize = declaredPlan ? PLAN_SIZES_UNITS[declaredPlan] : 0;
     if (!account) {
       return {
         buckets: {
@@ -401,8 +352,8 @@ export class QuotaTracker {
             maxObserved: 0,
             officialTotal: null,
             percent: null,
-            denominator: declaredSize || null,
-            plan: declaredPlan ?? null,
+            denominator: null,
+            plan: null,
             eta: { readyAt: null, learned: null },
           },
           max: {
@@ -411,8 +362,8 @@ export class QuotaTracker {
             maxObserved: 0,
             officialTotal: null,
             percent: null,
-            denominator: declaredSize || null,
-            plan: declaredPlan ?? null,
+            denominator: null,
+            plan: null,
             eta: { readyAt: null, learned: null },
           },
           images: {
@@ -422,33 +373,19 @@ export class QuotaTracker {
             officialTotal: null,
             percent: null,
             denominator: null,
-            plan: declaredPlan ?? null,
+            plan: null,
             eta: { readyAt: null, learned: null },
           },
         },
       };
     }
     const out = {} as ReturnType<QuotaTracker["snapshot"]>["buckets"];
-    const plan =
-      declaredPlan ?? inferPlan(account.buckets.max.maxObserved) ?? null;
-    for (const name of ["lite", "max", "images"] as QuotaBucketName[]) {
+    const plan = inferPlan(account.buckets.max.maxObserved);
+    for (const name of QUOTA_BUCKETS) {
       const b = account.buckets[name];
-      // Denominator priority:
-      //   1. officialTotal — Proton's entitlement quantity for this bucket
-      //      (exact, immune to the "first 1000" problem)
-      //   2. declaredPlan size — ONLY for the chat buckets (lite/max); the
-      //      plan tables scale chat usage, NOT the weekly image allowance
-      //   3. learned high-water mark — needs a pristine reset to be right
-      const declaredFloor =
-        name === "images"
-          ? 0
-          : declaredPlan
-            ? PLAN_SIZES_UNITS[declaredPlan]
-            : 0;
-      const denominator = Math.max(b.maxObserved, declaredFloor);
-      // Official total wins ties and always caps nothing: it IS the truth,
-      // so prefer it outright when present (avoids percent >100 drift when
-      // maxObserved outlives a plan downgrade).
+      // Denominator: officialTotal (exact) beats the learned high-water
+      // mark (needs a pristine reset to be right).
+      const denominator = b.maxObserved;
       const finalDenominator = b.officialTotal ?? denominator;
       out[name] = {
         remaining: b.remaining,

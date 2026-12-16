@@ -35,32 +35,23 @@ import {
 } from "../../auth/accounts/index.js";
 import { revokeSession } from "../../auth/logout.js";
 import { createProtonApi } from "../../auth/api-factory.js";
-
+import type { PlanName, QuotaBucketName } from "../../auth/accounts/plans.js";
+import { QUOTA_BUCKETS } from "../../auth/accounts/plans.js";
 export interface AuthRouterHooks {
   onAuthenticated?: (accountId?: string) => Promise<void>;
   onLoggedOut?: () => void | Promise<void>;
   getSessionNotice?: () => string | null;
-  /** Boot the given account slot into the running server (multi-account
-   * activate). Wired to app.applyVaultAuth + refreshAuthBindings. */
+  /** Boot the given account slot into the running server. */
   onAccountActivated?: (id: string) => Promise<void>;
-  /** Boot the next account (or clear auth) after the active slot was
-   * removed; mirrors what onAccountActivated does, minus broadcast. */
+  /** Boot the next account (or clear auth) after the active slot was removed. */
   onAccountRemoved?: (id: string | null) => Promise<string | null | undefined>;
   /** Account roster + active id for the /auth account list. */
   listAccounts?: () => Promise<{
     accounts: AccountMeta[];
     activeId: string | null;
   }>;
-  /** Live quota per account (multi-account; wired to the QuotaTracker).
-   * Optional so tests and single-account servers can omit it. */
-  accountQuota?: (
-    id: string,
-    /** Declared plan of that account; flows into the percent denominator
-     * so the renderer never has to fall back to the learned high-water
-     * mark (which sits below the plan total whenever usage happens in
-     * other sessions/apps). */
-    plan?: "free" | "basic" | "plus" | "ultra" | "visionary",
-  ) => {
+  /** Live quota per account; optional so tests/single-account servers can omit it. */
+  accountQuota?: (id: string) => {
     buckets: Record<
       string,
       {
@@ -74,72 +65,38 @@ export interface AuthRouterHooks {
       }
     >;
   } | null;
-  /** Declared plan per account id from the manifest (drives the percent
-   * denominator before the ledger learned a plan size). */
-  declaredPlans?: () => Promise<
-    Record<
-      string,
-      "free" | "basic" | "plus" | "ultra" | "visionary" | undefined
-    >
-  >;
-  /** Persist the user-selected plan on an account. */
-  setAccountPlan?: (
+  /** Persist per-bucket reservation floors: quota at/below the floor
+   * counts as depleted for the box, reserving the remainder for other
+   * clients. */
+  setAccountFloors?: (
     id: string,
-    plan: "free" | "basic" | "plus" | "ultra" | "visionary",
+    floors: Partial<Record<QuotaBucketName, number>>,
   ) => Promise<void>;
-  /** Plan-aware quota snapshot: same shape as accountQuota but the
-   * implementation feeds the account's DECLARED plan into the percent
-   * denominator. Preferred for rendering; accountQuota stays for the
-   * JSON endpoints (no plan resolution there). */
-  accountQuotaFor?: (
-    id: string,
-  ) => Promise<ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>>>;
-  /** Cosmetic label rename (multi-account). Manifest-only, never touches
-   * slots or the active session. Wired to AccountStore.renameAccount. */
+  /** Failover opt-out: false removes the account from the failover
+   * rotation and the re-probe hunt. */
+  setAccountFailover?: (id: string, enabled: boolean) => Promise<void>;
+  /** Cosmetic label rename; manifest-only, never touches slots or the
+   * active session. */
   onAccountRenamed?: (id: string, label: string) => Promise<string>;
-  /** Roster reorder (multi-account). Manifest order only — it decides the
-   * round-robin failover sequence. delta -1 = up, +1 = down. */
+  /** Roster reorder; the manifest order decides the failover sequence.
+   * delta -1 = up, +1 = down. */
   onAccountReordered?: (id: string, delta: -1 | 1) => Promise<void>;
 }
 
-/** Signed-in card. Sync deliberately has no status here: it is a pure
- * config toggle (/config → Sync chats to Proton), off by default, and
- * incompatible with multi-account — the /auth page mirrors no config
- * state. What belongs here is what /auth owns: the session itself.
- * Log out hides while a multi-account roster is rendered: Remove per
- * account does the same job and picks the successor properly; the lone
- * remaining account still gets the classic button via this card.
- *
- * Single-account mode passes the manifest account id: quota bars and a
- * plan dropdown work exactly like the multi-account roster rows. */
-function signedInCard(
-  method?: string,
-  hasRoster = false,
-  quota: ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>> = null,
-  plan: string | undefined = undefined,
-  accountId?: string,
-): string {
+/** Signed-in card. Owns the session itself only — no config state.
+ * Log out hides while a multi-account roster is rendered (Remove per
+ * account does that job); the lone remaining account still gets the
+ * classic button via this card. */
+function signedInCard(method?: string, hasRoster = false): string {
   const how = method === "rclone" ? "rclone" : "Proton sign-in";
-  const bars = quota
-    ? quotaBar("Max", quota.buckets.max) +
-      quotaBar("Lite", quota.buckets.lite) +
-      quotaBar("Images", quota.buckets.images)
-    : "";
-  const planRow = accountId
-    ? `<div class="stat-top" style="margin-top:0.5rem"><span>Plan</span>${planSelect(accountId, plan)}</div>`
-    : plan
-      ? `<div class="stat-top" style="margin-top:0.5rem"><span>Plan</span><span class="pill pill-off">${plan[0].toUpperCase()}${plan.slice(1)}</span></div>`
-      : "";
   return `<div class="card">
     <p class="signed-kicker">Signed in</p>
     <h2 class="signed-title">${how}</h2>
     <div class="stats">
       <div class="stat">
         <div class="stat-top"><span>Lumo API</span><span class="pill pill-ok">Ready</span></div>
-        <p class="stat-note">Clients can call this server (Home Assistant, OpenCode, …).</p>
-        ${planRow}
+        <p class="stat-note">Clients can call this server (Home Assistant, OpenCode, …). Quota lives on the <a href="/usage">Usage</a> page.</p>
       </div>
-      ${bars ? `<div class="acct-bars">${bars}</div>` : ""}
     </div>
     <a class="btn" href="/config" style="width:100%">Settings</a>
     ${hasRoster ? "" : `<button type="button" class="secondary" id="logout" style="width:100%;margin-top:0.5rem">Log out</button>`}
@@ -156,25 +113,12 @@ function escapeHtml(value: string): string {
   );
 }
 
-/** Multi-account roster on the signed-in card (auth.multiAccount.enabled).
- * Rows: label + active pill + Use/Rename/Remove; "+ Add account" navigates
- * to /auth?add=1 where the sign-in card below starts the same Proton login
- * flow as the logged-out page (a fresh sign-in lands in a new slot). */
+/** Multi-account roster on the signed-in card. Rows: label + active pill +
+ * Use/Rename/Remove; "+ Add account" navigates to /auth?add=1, where the
+ * sign-in card starts the same Proton login flow (a fresh sign-in lands
+ * in a new slot). */
 /** One quota chip per bucket: "Max 869" or "Max 0 · ready ~HH:MM" when
- * depleted. Buckets the tracker has never seen render nothing (fresh
- * account, no completion yet) rather than a wrong zero. ETA clock is
- * computed server-side so the markup stays dumb. */
-const PLANS = ["free", "basic", "plus", "ultra", "visionary"] as const;
-
-/** Ledger pseudo-id that single-account mode (multiAccount off) observes
- * under; must match SINGLE_ACCOUNT_QUOTA_ID in src/app/index.ts. Real
- * account ids all start with "x-", so this can never collide. */
-const SINGLE_ACCOUNT_QUOTA_VIEW_ID = "active-single";
-
-/** One quota BAR: "Max ▓▓▓▓░░░ 335 · 34%". Green fill while >20%, amber
- * ≤20%, flat track at 0 with the ETA. Percent shows only when a
- * denominator exists (official total, declared plan or learned mark).
- * Buckets never seen render nothing — no lying zeros. */
+ * depleted. Unseen buckets render nothing rather than a wrong zero. */
 function quotaBar(
   bucket: string,
   q:
@@ -208,18 +152,12 @@ function quotaBar(
   </div>`;
 }
 
-/** Plan dropdown for one row. Fires on change; "—" clears the declaration
- * and falls back to learned/inferred plan. */
-function planSelect(id: string, plan: string | undefined): string {
-  const opts = [`<option value=""${!plan ? " selected" : ""}>Plan —</option>`]
-    .concat(
-      PLANS.map(
-        (p) =>
-          `<option value="${p}"${plan === p ? " selected" : ""}>${p[0].toUpperCase()}${p.slice(1)}</option>`,
-      ),
-    )
-    .join("");
-  return `<select class="acct-plan" data-id="${escapeHtml(id)}" title="Your Proton plan — sets the % denominator before the box learned it">${opts}</select>`;
+/** Read-only plan pill — the entitlements explorer auto-detects the
+ * plan from Proton's own quantities; there is no manual override. */
+function planPill(plan: string | undefined): string {
+  return plan
+    ? `<span class="pill pill-off" title="Auto-detected from your Proton entitlements">${plan[0].toUpperCase()}${plan.slice(1)}</span>`
+    : `<span class="pill pill-no" title="Detected at the next boot (entitlements explorer)">Plan —</span>`;
 }
 
 function accountsSection(
@@ -227,19 +165,10 @@ function accountsSection(
   activeId: string | null,
   maxAccounts: number,
   showAddForm = false,
-  quota: (
-    id: string,
-  ) => ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>> = () => null,
 ): string {
   const rows = accounts
     .map((a, i) => {
       const active = a.id === activeId;
-      const q = quota(a.id);
-      const bars = q
-        ? quotaBar("Max", q.buckets.max) +
-          quotaBar("Lite", q.buckets.lite) +
-          quotaBar("Images", q.buckets.images)
-        : "";
       return `      <div class="acct-card${active ? " acct-active" : ""}" data-id="${escapeHtml(a.id)}">
         <div class="acct-top">
           <div class="acct-id">
@@ -254,9 +183,8 @@ function accountsSection(
             <button type="button" class="secondary acct-remove" title="Remove account">✕</button>
           </div>
         </div>
-        ${bars ? `<div class="acct-bars">${bars}</div>` : ""}
         <div class="acct-meta">
-          ${planSelect(a.id, a.plan)}
+          ${planPill(a.plan)}
         </div>
       </div>`;
     })
@@ -273,14 +201,214 @@ ${showAddForm ? `<p class="hint" style="margin:0.5rem 0 0">Sign in below with th
     </div>`;
 }
 
-/** Inline JS for the account list: Use/Remove clicks and Add account.
- * Like LOGOUT_BIND, the page simply reloads after every action. */
-const ACCOUNTS_BIND = `(function(){var list=document.querySelector('.accounts');if(!list)return;list.addEventListener('change',function(ev){var sel=ev.target;if(!sel||!sel.classList||!sel.classList.contains('acct-plan'))return;fetch('/auth/accounts/'+encodeURIComponent(sel.getAttribute('data-id'))+'/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:sel.value})}).catch(function(){}).then(function(r){return r&&r.ok?location.reload():r.json();}).then(function(d){if(d&&d.error){alert(d.error);}});});list.addEventListener('click',function(ev){var btn=ev.target.closest('button');if(!btn)return;if(btn.classList.contains('acct-add')){location.href='/auth?add=1';return;}var row=btn.closest('.acct-card');if(!row)return;var id=row.getAttribute('data-id');if(!id)return;if(btn.classList.contains('acct-up')||btn.classList.contains('acct-down')){btn.disabled=true;fetch('/auth/accounts/'+encodeURIComponent(id)+'/reorder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({delta:btn.classList.contains('acct-up')?-1:1})}).catch(function(){}).then(function(){location.reload();});return;}if(btn.classList.contains('acct-use')){btn.disabled=true;fetch('/auth/accounts/'+encodeURIComponent(id)+'/activate',{method:'POST'}).catch(function(){}).then(function(){location.reload();});return;}if(btn.classList.contains('acct-rename')){var label=row.querySelector('.acct-name');var current=label?label.textContent:id;var name=prompt('Name for this account:',current);if(name===null)return;name=name.trim().slice(0,60);if(!name||name===current)return;btn.disabled=true;fetch('/auth/accounts/'+encodeURIComponent(id)+'/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:name})}).catch(function(){}).then(function(r){return r&&r.ok?location.reload():r.json();}).then(function(d){if(d&&d.error){alert(d.error);btn.disabled=false;}});return;}if(btn.classList.contains('acct-remove')){var label2=row.querySelector('.acct-name');var name2=label2?label2.textContent:id;if(!confirm('Remove '+name2+' from lumo-box? Its Proton session is revoked and its stored tokens are deleted.'))return;btn.disabled=true;fetch('/auth/accounts/'+encodeURIComponent(id)+'/remove',{method:'POST'}).catch(function(){}).then(function(){location.reload();});}});})();`;
+/** Shared inline-JS helpers for account actions, interpolated into every
+ * account bind: one fetch builder, one error policy (alert on failure,
+ * reload on success). */
+const ACCT_JS_HELPERS = `
+function __acctPost(id, action, body, onError){
+  var opt = body
+    ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}
+    : {method:'POST'};
+  return fetch('/auth/accounts/' + encodeURIComponent(id) + '/' + action, opt)
+    .catch(function(){ return null; })
+    .then(function(r){ return r && r.ok ? null : r.json(); })
+    .then(function(d){
+      if (d && d.error) { alert(d.error); if (onError) onError(); return; }
+      location.reload();
+    });
+}`;
 
-/** Plan dropdown on the single-account signed-in card: same POST as the
- * roster rows, delegated at document level (the card has no .accounts
- * container). Route accepts it in BOTH modes. */
-const PLAN_BIND = `(function(){document.addEventListener('change',function(ev){var sel=ev.target;if(!sel||!sel.classList||!sel.classList.contains('acct-plan'))return;fetch('/auth/accounts/'+encodeURIComponent(sel.getAttribute('data-id'))+'/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:sel.value})}).catch(function(){}).then(function(r){return r&&r.ok?location.reload():r.json();}).then(function(d){if(d&&d.error){alert(d.error);}});});})();`;
+/** Inline JS for the account list: Use/Rename/Remove clicks and reorder.
+ * The page reloads after every successful action. */
+const ACCOUNTS_BIND = `(function(){${ACCT_JS_HELPERS}
+var list=document.querySelector('.accounts');if(!list)return;
+list.addEventListener('click',function(ev){
+  var btn=ev.target.closest('button');if(!btn)return;
+  if(btn.classList.contains('acct-add')){location.href='/auth?add=1';return;}
+  var row=btn.closest('.acct-card');if(!row)return;
+  var id=row.getAttribute('data-id');if(!id)return;
+  btn.disabled=true;
+  if(btn.classList.contains('acct-up')||btn.classList.contains('acct-down')){
+    __acctPost(id,'reorder',{delta:btn.classList.contains('acct-up')?-1:1});return;
+  }
+  if(btn.classList.contains('acct-use')){__acctPost(id,'activate');return;}
+  if(btn.classList.contains('acct-rename')){
+    var label=row.querySelector('.acct-name');
+    var current=label?label.textContent:id;
+    var name=prompt('Name for this account:',current);
+    if(name===null||!name.trim()||name.trim()===current){btn.disabled=false;return;}
+    __acctPost(id,'rename',{label:name.trim().slice(0,60)},function(){btn.disabled=false;});return;
+  }
+  if(btn.classList.contains('acct-remove')){
+    var label2=row.querySelector('.acct-name');
+    var name2=label2?label2.textContent:id;
+    if(!confirm('Remove '+name2+' from lumo-box? Its Proton session is revoked and its stored tokens are deleted.')){btn.disabled=false;return;}
+    __acctPost(id,'remove');return;
+  }
+  btn.disabled=false;
+});
+})();`;
+
+/** CSS shared by every quota surface (/auth cards + /usage cards) so the
+ * pages cannot drift apart. Must sit ABOVE the USAGE_CSS const that
+ * interpolates it (TS init order). */
+const SHARED_QUOTA_CSS = `
+    .pill { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.18rem 0.5rem; border-radius: 999px; }
+    .pill-ok { background: var(--ok-soft); color: var(--ok); }
+    .pill-off { background: var(--purple-soft); color: var(--purple); }
+    .pill-no { background: var(--line); color: var(--muted); }
+    .acct-card { border: 1px solid var(--line); border-radius: 10px; padding: 0.65rem 0.75rem; margin: 0.5rem 0; background: var(--card, #1d1a26); }
+    .acct-card.acct-active { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok-soft); }
+    .acct-name { font-size: 0.95rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11rem; }
+    .acct-bars { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.55rem; }
+    .qbar { display: grid; grid-template-columns: 3.2rem 1fr auto; align-items: center; gap: 0.5rem; }
+    .qbar-label { font: 650 0.68rem/1 system-ui, sans-serif; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .qbar-track { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+    .qbar-fill { height: 100%; border-radius: 999px; background: var(--ok); transition: width .3s ease; }
+    .qbar-low .qbar-fill { background: #c98b00; }
+    .qbar-dead { background: var(--muted); }
+    .qbar-num { font: 600 0.74rem/1 system-ui, sans-serif; color: var(--text); white-space: nowrap; }
+`;
+
+// ── Usage page (quota + reservation floors) ──────────────────────────
+
+const USAGE_CSS = `${SHARED_QUOTA_CSS}
+    .usage-card { border: 1px solid var(--line); border-radius: 10px; padding: 0.75rem 0.85rem; margin: 0.6rem 0; background: var(--card, #1d1a26); }
+    .usage-card.acct-active { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok-soft); }
+    .usage-top { display: flex; align-items: center; gap: 0.5rem; }
+    .usage-top .acct-name { font-weight: 650; font-size: 0.95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11rem; }
+    .usage-top .pill { margin-left: auto; }
+    .usage-failover { margin-left: auto; font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--muted); display: flex; align-items: center; gap: 0.3rem; cursor: pointer; }
+    .usage-failover input { accent-color: var(--ok); }
+    .usage-floors { display: flex; gap: 0.6rem; margin-top: 0.6rem; flex-wrap: wrap; align-items: flex-end; }
+    .usage-floor { display: flex; flex-direction: column; gap: 0.2rem; }
+    .usage-floor label { font: 600 0.68rem/1 system-ui, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .usage-floor input { width: 5.5rem; padding: 0.3rem 0.45rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card, #1d1a26); color: var(--text); font: 600 0.82rem/1.2 system-ui, sans-serif; }
+    .usage-saved { font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--ok); align-self: center; }
+`;
+
+/** One usage card: live quota bars + three floor number inputs + Save.
+ * The floor value rides data-current so the bind can skip unchanged
+ * saves; data-id addresses the POST route. */
+function usageCard(
+  a: AccountMeta,
+  snap: ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>>,
+  activeId: string | null,
+): string {
+  const active = a.id === activeId;
+  const bars = snap
+    ? quotaBar("Max", snap.buckets.max) +
+      quotaBar("Lite", snap.buckets.lite) +
+      quotaBar("Images", snap.buckets.images)
+    : "";
+  const floorInput = (bucket: string, value: number | undefined) =>
+    `<div class="usage-floor"><label for="floor-${escapeHtml(a.id)}-${bucket}">${bucket} floor</label><input id="floor-${escapeHtml(a.id)}-${bucket}" class="usage-floor-input" data-bucket="${bucket}" inputmode="numeric" value="${value ?? 0}" min="0" step="1"></div>`;
+  return `<div class="usage-card${active ? " acct-active" : ""}" data-id="${escapeHtml(a.id)}">
+    <div class="usage-top">
+      <span class="acct-name">${escapeHtml(a.label)}</span>
+      ${active ? `<span class="pill pill-ok">Active</span>` : ""}
+      ${a.plan ? planPill(a.plan) : ""}
+      <label class="usage-failover" title="Uncheck to keep this account out of the box's failover rotation and recovery hunt — its quota stays yours alone (phone app, web)">
+        <input type="checkbox" class="usage-failover-input" ${a.failover === false ? "" : "checked"}> Failover
+      </label>
+    </div>
+    ${bars ? `<div class="acct-bars">${bars}</div>` : `<p class="hint" style="margin:0.5rem 0 0">No quota observed yet — the bars appear after the first request or re-probe.</p>`}
+    <div class="usage-floors">
+      ${floorInput("max", a.floors?.max)}
+      ${floorInput("lite", a.floors?.lite)}
+      ${floorInput("images", a.floors?.images)}
+      <span class="usage-saved" hidden>Saved</span>
+    </div>
+  </div>`;
+}
+
+/** Usage page bind: the failover checkbox posts directly; the floor
+ * inputs debounce per card (spinner arrows fire rapid changes) and
+ * flash a "Saved" confirmation instead of reloading. */
+const USAGE_BIND = `(function(){
+function flash(card){
+  var s = card.querySelector('.usage-saved');
+  if (!s) return;
+  s.hidden = false;
+  clearTimeout(s.__t);
+  s.__t = setTimeout(function(){ s.hidden = true; }, 1200);
+}
+function collectFloors(card){
+  var floors = {};
+  var inputs = card.querySelectorAll('.usage-floor-input');
+  for (var i = 0; i < inputs.length; i++) {
+    var inp = inputs[i];
+    var raw = String(inp.value == null ? '' : inp.value).trim();
+    if (raw === '') { floors[inp.getAttribute('data-bucket')] = 0; continue; }
+    if (!/^\\d+$/.test(raw)) return null;
+    floors[inp.getAttribute('data-bucket')] = parseInt(raw, 10);
+  }
+  return floors;
+}
+function saveFloors(card){
+  var floors = collectFloors(card);
+  if (floors === null) return;
+  fetch('/auth/accounts/' + encodeURIComponent(card.getAttribute('data-id')) + '/floors', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ floors: floors })
+  }).then(function(r) { return r.ok ? null : r.json(); })
+    .then(function(d) {
+      if (d && d.error) { alert(d.error); return; }
+      flash(card);
+    }).catch(function() { alert('Saving failed'); });
+}
+document.addEventListener('change', function(ev) {
+  var t = ev.target;
+  if (!t || !t.classList) return;
+  if (t.classList.contains('usage-failover-input')) {
+    t.disabled = true;
+    fetch('/auth/accounts/' + encodeURIComponent(t.closest('.usage-card').getAttribute('data-id')) + '/failover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: t.checked })
+    }).then(function(r) { return r.ok ? null : r.json(); })
+      .then(function(d) {
+        if (d && d.error) { alert(d.error); t.checked = !t.checked; t.disabled = false; return; }
+        t.disabled = false;
+      }).catch(function() { t.checked = !t.checked; t.disabled = false; alert('Saving failed'); });
+    return;
+  }
+  if (t.classList.contains('usage-floor-input')) {
+    var card = t.closest('.usage-card');
+    if (!card) return;
+    clearTimeout(card.__floorTimer);
+    card.__floorTimer = setTimeout(function(){ saveFloors(card); }, 600);
+  }
+});
+})();`;
+
+/** Live-refresh of the quota bars, shared by /auth and /usage: polls
+ * /auth/quota-live every 10s and swaps only the .acct-bars children
+ * (no reload — floor inputs keep focus, buttons keep state). An
+ * activeId CHANGE is the one thing a fragment swap cannot express
+ * (active pill, card borders move) → one full reload. Server-rendered
+ * data-page-active embeds the id at page load for the diff. */
+const QUOTA_LIVE_BIND = `(function(){
+var pageActive=null;
+var el=document.querySelector('[data-page-active]');
+if(el){pageActive=el.getAttribute('data-page-active');}
+function apply(d){
+  if(!d)return;
+  if(d.activeId!==undefined&&String(d.activeId)!==String(pageActive)){location.reload();return;}
+  var list=d.accounts||[];
+  for(var i=0;i<list.length;i++){
+    var row=document.querySelector('.acct-card[data-id="'+CSS.escape(list[i].id)+'"] .acct-bars, .usage-card[data-id="'+CSS.escape(list[i].id)+'"] .acct-bars');
+    if(row){row.innerHTML=list[i].bars;}
+  }
+}
+function tick(){
+  fetch('/auth/quota-live').then(function(r){return r.ok?r.json():null;}).then(apply).catch(function(){});
+}
+setInterval(tick,10000);
+tick();
+})();
+`;
 
 function renderAuthPage(state: {
   loggedIn: boolean;
@@ -292,20 +420,6 @@ function renderAuthPage(state: {
   maxAccounts?: number;
   /** Render the sign-in card under the roster (/auth?add=1). */
   showAddForm?: boolean;
-  /** Live quota per account (multi-account); renders chips + ETA. */
-  quota?: (
-    id: string,
-    plan?: "free" | "basic" | "plus" | "ultra" | "visionary",
-  ) => ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>>;
-  /** Declared plans per account id; the renderer passes each account's
-   * plan into quota(id, plan) so percent math uses the plan total, not
-   * the learned high-water mark. */
-  declaredPlans?: Record<
-    string,
-    "free" | "basic" | "plus" | "ultra" | "visionary" | undefined
-  >;
-  /** Declared plan of the signed-in account (single-account card). */
-  plan?: "free" | "basic" | "plus" | "ultra" | "visionary";
 }): string {
   const extraCss = `
     .fail { margin: 1.15rem 0 0; border-top: 1px solid var(--line); padding-top: 0.95rem; }
@@ -332,66 +446,31 @@ function renderAuthPage(state: {
     .stat { padding: 0.75rem 0; border-top: 1px solid var(--line); }
     .stat-top { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; font-size: 0.88rem; font-weight: 600; }
     .stat-note { margin: 0.28rem 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
-    .pill { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.18rem 0.5rem; border-radius: 999px; }
-    .pill-ok { background: var(--ok-soft); color: var(--ok); }
-    .pill-off { background: var(--purple-soft); color: var(--purple); }
-    .pill-no { background: var(--line); color: var(--muted); }
     .accounts { margin: 0.95rem 0 1.05rem; border-top: 1px solid var(--line); padding-top: 0.85rem; }
     .acct-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; font-weight: 650; }
     .acct-count { color: var(--muted); font-size: 0.78rem; font-weight: 600; }
-    /* Account CARDS: name owns its own line, controls top-right, bars full-width. */
-    .acct-card { border: 1px solid var(--line); border-radius: 10px; padding: 0.65rem 0.75rem; margin: 0.5rem 0; background: var(--card, #1d1a26); }
-    .acct-card.acct-active { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok-soft); }
+    /* Cards, pills and quota bars live in SHARED_QUOTA_CSS above. */
     .acct-top { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; }
     .acct-id { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
-    .acct-name { font-size: 0.95rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11rem; }
     .acct-ctl { display: flex; align-items: center; gap: 0.35rem; flex: none; margin-left: auto; }
     .acct-ctl button { padding: 0.22rem 0.55rem; font-size: 0.76rem; margin-top: 0; width: auto; }
-    .acct-bars { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.55rem; }
     .acct-meta { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.5rem; }
-    .acct-plan { font: 600 0.74rem/1.2 system-ui, sans-serif; padding: 0.15rem 0.35rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card, #1d1a26); color: var(--muted); }
-    /* Quota BARS: label | track | numbers, one row per bucket. */
-    .qbar { display: grid; grid-template-columns: 3.2rem 1fr auto; align-items: center; gap: 0.5rem; }
-    .qbar-label { font: 650 0.68rem/1 system-ui, sans-serif; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
-    .qbar-track { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
-    .qbar-fill { height: 100%; border-radius: 999px; background: var(--ok); transition: width .3s ease; }
-    .qbar-low .qbar-fill { background: #c98b00; }
-    .qbar-dead { background: var(--muted); }
-    .qbar-num { font: 600 0.74rem/1 system-ui, sans-serif; color: var(--text); white-space: nowrap; }
+    ${SHARED_QUOTA_CSS}
   `;
   const inner = state.loggedIn
-    ? `${signedInCard(
-        state.method,
-        !!state.accounts,
-        // Single-account mode (no roster): the signed-in card IS the quota
-        // surface; multi-account rosters carry their bars per card.
-        state.accounts
-          ? null
-          : (state.quota?.(
-              state.activeId ?? SINGLE_ACCOUNT_QUOTA_VIEW_ID,
-              state.plan,
-            ) ?? null),
-        state.accounts ? undefined : state.plan,
-        // Manifest id of the booted account (single mode): enables the
-        // plan dropdown on the card. Absent for pure-legacy installs.
-        state.accounts ? undefined : (state.activeId ?? undefined),
-      )}${
+    ? `${signedInCard(state.method, !!state.accounts)}${
         state.accounts
           ? accountsSection(
               state.accounts,
               state.activeId ?? null,
               state.maxAccounts ?? 0,
               state.showAddForm,
-              // Plan-aware: the row's declared plan flows into the percent
-              // denominator (fixes the 62%-on-Ultra bug).
-              (id) => state.quota?.(id, state.declaredPlans?.[id]) ?? null,
             ) + `<script>${ACCOUNTS_BIND}</script>`
           : ""
       }` +
       (state.showAddForm
         ? signInCard(state.sessionNotice) + `<script>${SIGNIN_BIND}</script>`
-        : "") +
-      (state.accounts ? "" : `<script>${PLAN_BIND}</script>`)
+        : "")
     : signInCard(state.sessionNotice) + `<script>${SIGNIN_BIND}</script>`;
   return htmlPage({
     title: "Sign in · lumo-box",
@@ -546,25 +625,10 @@ async function currentActiveId(hooks: AuthRouterHooks): Promise<string | null> {
   return (await hooks.listAccounts()).activeId;
 }
 
-/** Single-account mode: the manifest may still hold the adopted slot's
- * plan declaration; surface it on the signed-in card. Falls back to
- * undefined when there is no manifest entry (fresh install). */
-async function peekSingleAccountPlan(
-  hooks: AuthRouterHooks,
-): Promise<"free" | "basic" | "plus" | "ultra" | "visionary" | undefined> {
-  try {
-    const plans = hooks.declaredPlans ? await hooks.declaredPlans() : {};
-    const ids = Object.keys(plans);
-    return ids.length ? plans[ids[0]] : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Activate + boot + broadcast. Idempotent: activating the already-active
  * account still runs the boot path but skips the broadcast (nothing changed
- * for webapp tabs). Shared by /auth and /v1 twins.
+ * for webapp tabs).
  */
 async function activateAccount(
   id: string,
@@ -609,8 +673,8 @@ interface RemoveOutcome {
 
 /**
  * Remove: delegated to the onAccountRemoved hook (revoke remote session,
- * delete slot + manifest entry, boot next account or clear auth) because
- * vault ownership (AccountStore, Application session) lives in server.ts.
+ * delete slot + manifest entry, boot next account or clear auth) —
+ * vault ownership lives in server.ts.
  */
 async function removeAccount(
   id: string,
@@ -716,30 +780,6 @@ export function createAuthRouter(
                 accounts: accountsBlock.accounts,
                 activeId: accountsBlock.activeId,
                 maxAccounts: multiAccount.maxAccounts,
-              }
-            : {}),
-          ...(hooks.accountQuota && multiAccount.enabled
-            ? {
-                // Plan-aware snapshot: the declared plan flows into the
-                // percent denominator (the 62%-bug: without it the render
-                // fell back to the learned high-water mark).
-                quota: (
-                  id: string,
-                  plan?: "free" | "basic" | "plus" | "ultra" | "visionary",
-                ) => hooks.accountQuota!(id, plan),
-                declaredPlans: await hooks.declaredPlans?.().catch(() => ({})),
-              }
-            : {}),
-          ...(hooks.accountQuota && !multiAccount.enabled
-            ? {
-                // Single-account mode (multiAccount off): the tracker
-                // observes the booted account under its manifest id
-                // (seedSingleAccountQuota + onUsage); show it on the
-                // signed-in card WITH the plan dropdown so the percent
-                // denominator is settable — parity with roster rows.
-                quota: hooks.accountQuota,
-                plan: await peekSingleAccountPlan(hooks),
-                activeId: accountsBlock?.activeId ?? null,
               }
             : {}),
           ...(addRequested &&
@@ -858,18 +898,25 @@ export function createAuthRouter(
   });
 
   // ── Multi-account management (auth.multiAccount.enabled) ────────────
-  // These routes sit under /auth/ (open-UI path, no API key) like every
-  // other /auth action; /v1 twins below carry the API-key gate instead.
+  // These routes sit under /auth/ (open-UI path, no API key); /v1 twins
+  // below carry the API-key gate instead.
 
-  router.post(
-    "/auth/accounts/:id/activate",
-    async (req: Request, res: Response) => {
+  /** Uniform 404 for roster-management routes in single-account mode. */
+  const gatedOnMultiAccount =
+    (handler: (req: Request, res: Response) => Promise<void>) =>
+    async (req: Request, res: Response): Promise<void> => {
       if (!multiAccountEnabled()) {
         res
           .status(404)
           .json({ error: "Multi-account is disabled on this server" });
         return;
       }
+      await handler(req, res);
+    };
+
+  router.post(
+    "/auth/accounts/:id/activate",
+    gatedOnMultiAccount(async (req, res) => {
       const id = String(req.params.id ?? "");
       const outcome = await activateAccount(id, hooks, "POST /auth");
       if (outcome.ok) {
@@ -877,18 +924,12 @@ export function createAuthRouter(
       } else {
         res.status(outcome.status).json({ error: outcome.error });
       }
-    },
+    }),
   );
 
   router.post(
     "/auth/accounts/:id/rename",
-    async (req: Request, res: Response) => {
-      if (!multiAccountEnabled()) {
-        res
-          .status(404)
-          .json({ error: "Multi-account is disabled on this server" });
-        return;
-      }
+    gatedOnMultiAccount(async (req, res) => {
       const id = String(req.params.id ?? "");
       const label = typeof req.body?.label === "string" ? req.body.label : "";
       if (!hooks.onAccountRenamed) {
@@ -906,18 +947,12 @@ export function createAuthRouter(
         logger.error({ error, accountId: id }, "Account rename failed");
         res.status(400).json({ error: message });
       }
-    },
+    }),
   );
 
   router.post(
     "/auth/accounts/:id/reorder",
-    async (req: Request, res: Response) => {
-      if (!multiAccountEnabled()) {
-        res
-          .status(404)
-          .json({ error: "Multi-account is disabled on this server" });
-        return;
-      }
+    gatedOnMultiAccount(async (req, res) => {
       const id = String(req.params.id ?? "");
       const delta =
         req.body?.delta === -1 || req.body?.delta === "-1"
@@ -944,45 +979,81 @@ export function createAuthRouter(
         logger.error({ error, accountId: id }, "Account reorder failed");
         res.status(400).json({ error: message });
       }
-    },
+    }),
   );
 
+  // Floors work in BOTH modes: a lone account with a floor renders the
+  // same 429 Proton would send, so agents back off and the reserved
+  // quota stays untouched by the box.
   router.post(
-    "/auth/accounts/:id/plan",
+    "/auth/accounts/:id/floors",
     async (req: Request, res: Response) => {
-      // Plan declarations work in BOTH modes: single-account installs
-      // have exactly one manifest entry and its percent math benefits
-      // identically. (Renaming/roster management stay multi-account-only.)
       const id = String(req.params.id ?? "");
-      const plan = String(req.body?.plan ?? "");
-      if (
-        plan !== "free" &&
-        plan !== "basic" &&
-        plan !== "plus" &&
-        plan !== "ultra" &&
-        plan !== "visionary"
-      ) {
-        res
-          .status(400)
-          .json({ error: "plan must be free|basic|plus|ultra|visionary" });
+      const body = req.body?.floors;
+      if (!body || typeof body !== "object") {
+        res.status(400).json({ error: "floors must be an object" });
         return;
       }
-      if (!hooks.setAccountPlan) {
+      const floors: Partial<Record<QuotaBucketName, number>> = {};
+      for (const bucket of QUOTA_BUCKETS) {
+        const value = body[bucket];
+        if (value === undefined || value === null || value === "") continue;
+        const num = Number(value);
+        if (!Number.isInteger(num) || num < 0) {
+          res.status(400).json({
+            error: `floors.${bucket} must be an integer >= 0`,
+          });
+          return;
+        }
+        floors[bucket] = num;
+      }
+      if (!hooks.setAccountFloors) {
         res
           .status(500)
-          .json({ error: "Account plan is not wired on this server" });
+          .json({ error: "Account floors are not wired on this server" });
         return;
       }
       try {
-        await hooks.setAccountPlan(
-          id,
-          plan as "free" | "basic" | "plus" | "ultra" | "visionary",
-        );
-        res.json({ success: true, id, plan });
+        await hooks.setAccountFloors(id, floors);
+        res.json({ success: true, id, floors });
       } catch (error) {
         const message =
-          error instanceof Error ? error.message : "Account plan save failed";
-        logger.error({ error, accountId: id }, "Account plan save failed");
+          error instanceof Error ? error.message : "Account floors save failed";
+        logger.error({ error, accountId: id }, "Account floors save failed");
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  // Failover opt-out, same shape as the floors route (both modes):
+  // whether the box may fail over TO this account and re-probe it at all.
+  // Body: {enabled: boolean}.
+  router.post(
+    "/auth/accounts/:id/failover",
+    async (req: Request, res: Response) => {
+      const id = String(req.params.id ?? "");
+      if (typeof req.body?.enabled !== "boolean") {
+        res.status(400).json({ error: "enabled must be a boolean" });
+        return;
+      }
+      if (!hooks.setAccountFailover) {
+        res.status(500).json({
+          error: "Account failover opt-out is not wired on this server",
+        });
+        return;
+      }
+      try {
+        await hooks.setAccountFailover(id, req.body.enabled);
+        res.json({ success: true, id, enabled: req.body.enabled });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Account failover opt-out failed";
+        logger.error(
+          { error, accountId: id },
+          "Account failover opt-out failed",
+        );
         res.status(400).json({ error: message });
       }
     },
@@ -990,13 +1061,7 @@ export function createAuthRouter(
 
   router.post(
     "/auth/accounts/:id/remove",
-    async (req: Request, res: Response) => {
-      if (!multiAccountEnabled()) {
-        res
-          .status(404)
-          .json({ error: "Multi-account is disabled on this server" });
-        return;
-      }
+    gatedOnMultiAccount(async (req, res) => {
       const id = String(req.params.id ?? "");
       const outcome = await removeAccount(id, hooks, "POST /auth");
       if (outcome.ok) {
@@ -1004,55 +1069,45 @@ export function createAuthRouter(
       } else {
         res.status(outcome.status).json({ error: outcome.error });
       }
-    },
+    }),
   );
 
-  router.get("/v1/auth/accounts", async (req: Request, res: Response) => {
-    if (!multiAccountEnabled()) {
-      res
-        .status(404)
-        .json({ error: "Multi-account is disabled on this server" });
-      return;
-    }
-    try {
-      const accounts = await listKnownAccounts(hooks);
-      const activeId = await currentActiveId(hooks);
-      // Live quota per account rides along (null when no tracker yet —
-      // single-completion boots or disabled feature).
-      const quota: Record<
-        string,
-        ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>>
-      > = {};
-      if (hooks.accountQuota) {
-        for (const a of accounts) {
-          quota[a.id] = hooks.accountQuota(a.id);
+  router.get(
+    "/v1/auth/accounts",
+    gatedOnMultiAccount(async (_req, res) => {
+      try {
+        const accounts = await listKnownAccounts(hooks);
+        const activeId = await currentActiveId(hooks);
+        // Live quota per account rides along (null when no tracker yet).
+        const quota: Record<
+          string,
+          ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>>
+        > = {};
+        if (hooks.accountQuota) {
+          for (const a of accounts) {
+            quota[a.id] = hooks.accountQuota(a.id);
+          }
         }
+        res.json({
+          accounts,
+          activeId,
+          quota: Object.keys(quota).length ? quota : undefined,
+        });
+      } catch (error) {
+        logger.error({ error }, "GET /v1/auth/accounts failed");
+        res.status(500).json({
+          error: {
+            message: error instanceof Error ? error.message : "Listing failed",
+            type: "server_error",
+          },
+        });
       }
-      res.json({
-        accounts,
-        activeId,
-        quota: Object.keys(quota).length ? quota : undefined,
-      });
-    } catch (error) {
-      logger.error({ error }, "GET /v1/auth/accounts failed");
-      res.status(500).json({
-        error: {
-          message: error instanceof Error ? error.message : "Listing failed",
-          type: "server_error",
-        },
-      });
-    }
-  });
+    }),
+  );
 
   router.post(
     "/v1/auth/accounts/:id/activate",
-    async (req: Request, res: Response) => {
-      if (!multiAccountEnabled()) {
-        res
-          .status(404)
-          .json({ error: "Multi-account is disabled on this server" });
-        return;
-      }
+    gatedOnMultiAccount(async (req, res) => {
       const id = String(req.params.id ?? "");
       const outcome = await activateAccount(id, hooks, "POST /v1");
       if (outcome.ok) {
@@ -1062,18 +1117,12 @@ export function createAuthRouter(
           .status(outcome.status)
           .json({ error: { message: outcome.error, type: "server_error" } });
       }
-    },
+    }),
   );
 
   router.post(
     "/v1/auth/accounts/:id/rename",
-    async (req: Request, res: Response) => {
-      if (!multiAccountEnabled()) {
-        res
-          .status(404)
-          .json({ error: "Multi-account is disabled on this server" });
-        return;
-      }
+    gatedOnMultiAccount(async (req, res) => {
       const id = String(req.params.id ?? "");
       const label = typeof req.body?.label === "string" ? req.body.label : "";
       if (!hooks.onAccountRenamed) {
@@ -1096,18 +1145,12 @@ export function createAuthRouter(
           .status(400)
           .json({ error: { message, type: "invalid_request_error" } });
       }
-    },
+    }),
   );
 
   router.post(
     "/v1/auth/accounts/:id/reorder",
-    async (req: Request, res: Response) => {
-      if (!multiAccountEnabled()) {
-        res
-          .status(404)
-          .json({ error: "Multi-account is disabled on this server" });
-        return;
-      }
+    gatedOnMultiAccount(async (req, res) => {
       const id = String(req.params.id ?? "");
       const delta =
         req.body?.delta === -1 || req.body?.delta === "-1"
@@ -1144,18 +1187,10 @@ export function createAuthRouter(
           .status(400)
           .json({ error: { message, type: "invalid_request_error" } });
       }
-    },
+    }),
   );
 
-  /**
-   * POST /v1/auth/logout
-   *
-   * Revokes the current session on Proton's servers and deletes the local token cache.
-   *
-   * Response:
-   * - 200: Logout successful
-   * - 500: Logout failed
-   */
+  // POST /v1/auth/logout: revoke the session, delete tokens, exit the process.
   router.post("/v1/auth/logout", async (req: Request, res: Response) => {
     try {
       if (!deps.authManager || !deps.vaultPath) {
@@ -1172,12 +1207,11 @@ export function createAuthRouter(
       const autoSync = peekAutoSyncService();
       autoSync?.stop();
 
-      // Perform logout (stops refresh timer, revokes session, deletes tokens)
       await deps.authManager.logout();
 
       logger.info("Logout via API successful");
 
-      // Schedule graceful shutdown after response is fully sent
+      // Exit only after the response is fully sent
       res.on("finish", () => {
         logger.info("Shutting down after logout...");
         process.exit(0);
@@ -1199,15 +1233,7 @@ export function createAuthRouter(
     }
   });
 
-  /**
-   * POST /v1/auth/refresh
-   *
-   * Manually triggers a token refresh.
-   *
-   * Response:
-   * - 200: Refresh successful
-   * - 500: Refresh failed
-   */
+  // POST /v1/auth/refresh: manually trigger a token refresh.
   router.post("/v1/auth/refresh", async (req: Request, res: Response) => {
     try {
       if (!deps.authManager) {
@@ -1243,14 +1269,7 @@ export function createAuthRouter(
     }
   });
 
-  /**
-   * GET /v1/auth/status
-   *
-   * Returns current authentication status.
-   *
-   * Response:
-   * - 200: Status object
-   */
+  // GET /v1/auth/status: current authentication status.
   router.get("/v1/auth/status", (req: Request, res: Response) => {
     if (!deps.authManager) {
       res.status(500).json({
@@ -1272,6 +1291,67 @@ export function createAuthRouter(
       details: status.details,
       warnings: status.warnings,
     });
+  });
+
+  // Quota-live endpoint: returns fresh bar HTML per account so the client
+  // can swap it in without a reload (floor inputs keep focus). An activeId
+  // change reloads the page once (the fragment cannot express which card
+  // is active).
+
+  router.get("/auth/quota-live", async (req: Request, res: Response) => {
+    if (!deps.authManager?.getProvider().isValid()) {
+      res.status(401).json({ error: "not authenticated" });
+      return;
+    }
+    const accounts = await listKnownAccounts(hooks);
+    const activeId = await currentActiveId(hooks);
+    const barHtml = (
+      snap: ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>> | null,
+    ) =>
+      snap
+        ? quotaBar("Max", snap.buckets.max) +
+          quotaBar("Lite", snap.buckets.lite) +
+          quotaBar("Images", snap.buckets.images)
+        : "";
+    res.json({
+      activeId,
+      accounts: accounts.map((a) => ({
+        id: a.id,
+        bars: hooks.accountQuota ? barHtml(hooks.accountQuota(a.id)) : "",
+      })),
+    });
+  });
+
+  // ── Usage page (quota + reservation floors) ──────────────────────
+
+  router.get("/usage", async (req: Request, res: Response) => {
+    if (!deps.authManager?.getProvider().isValid()) {
+      res.redirect("/auth");
+      return;
+    }
+    const accounts = await listKnownAccounts(hooks);
+    const activeId = await currentActiveId(hooks);
+    const cards = accounts
+      .map((a) => {
+        const snap = hooks.accountQuota?.(a.id) ?? null;
+        return usageCard(a, snap, activeId);
+      })
+      .join("");
+    res.type("html").send(
+      htmlPage({
+        title: "Usage · lumo-box",
+        body: `<div class="card">
+          <p class="signed-kicker">Usage</p>
+          <h2 class="signed-title">Quota &amp; reservation</h2>
+          <p class="hint">Live quota per bucket and your reservation floors. A floor keeps the last N messages of a bucket free for other clients (phone app, web) — the box treats anything at or below it as exhausted and fails over / answers with the same rate-limit error Proton would send.</p>
+          ${cards || `<p class="hint">No accounts yet — <a href="/auth">sign in first</a>.</p>`}
+        </div><span hidden data-page-active="${escapeHtml(activeId ?? "")}"></span><script>${USAGE_BIND}</script><script>${QUOTA_LIVE_BIND}</script>`,
+        extraCss: USAGE_CSS,
+        page: "usage",
+        version: VERSION,
+        localUi: isLocalRequest(req),
+      }),
+    );
   });
 
   return router;

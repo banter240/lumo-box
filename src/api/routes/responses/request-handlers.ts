@@ -98,7 +98,7 @@ function buildOutputItems(options: BuildOutputOptions): OutputItem[] {
           ? toolCall.arguments
           : JSON.stringify(toolCall.arguments);
 
-      // Use pre-generated call_id if available, otherwise generate new one
+      // Reuse the persisted call_id when present.
       const callId =
         "call_id" in toolCall
           ? (toolCall as ToolCallForPersistence).call_id
@@ -106,7 +106,7 @@ function buildOutputItems(options: BuildOutputOptions): OutputItem[] {
 
       output.push({
         type: "function_call",
-        // Same value for id and call_id: some clients echo item.id as the next call_id.
+        // Some clients echo item.id as the next call_id.
         id: callId,
         call_id: callId,
         status: "completed",
@@ -225,9 +225,9 @@ export async function handleRequest(
     emitter.emitContentPartAdded(itemId, 0, 0);
   }
 
-  // Client-disconnect abort (ESC/stop in the host UI): see the chat
-  // completions route — same rationale (token burn + lane hold) and same
-  // chain, this handler just speaks the Responses wire shape.
+  // Client-disconnect abort (ESC/stop in the host UI): same rationale
+  // (token burn + lane hold) as the chat-completions route, speaking the
+  // Responses wire shape.
   const abortController = new AbortController();
   req.on("close", () => {
     if (res.writableEnded) return;
@@ -255,10 +255,9 @@ export async function handleRequest(
     accumulatedText = commandResult.response;
     emitter?.emitOutputTextDelta(itemId, 0, 0, accumulatedText);
   } else {
-    // Normal flow: call Lumo. May run TWICE: after a quota-exhausted first
-    // finish, a non-streaming request with nothing emitted yet retries ONCE
-    // on the failover account (deps.accountFailover, multi-account only);
-    // streaming requests cannot retry (the SSE envelope is already out).
+    // Normal flow: call Lumo. A quota-exhausted first finish retries ONCE
+    // on the failover account (non-streaming only, nothing emitted yet;
+    // streaming cannot retry — the SSE envelope is already out).
     for (let attempt = 0; ; attempt++) {
       let nextOutputIndex = 1;
       const processor = createStreamingToolProcessor(
@@ -312,7 +311,69 @@ export async function handleRequest(
         );
       };
 
+      /** Shared quota-exhausted renderer (real hit AND reservation floor):
+       * 429 rate_limit_error — streaming needs the explicit res.end()
+       * (the Responses emitter does not terminate the stream itself). */
+      const respondQuotaExhausted = (): void => {
+        if (emitter) {
+          emitter.emitError(new Error(QUOTA_EXHAUSTED_MESSAGE));
+          res.statusCode = 429;
+          res.end();
+        } else {
+          res.status(429).json({
+            error: {
+              message: QUOTA_EXHAUSTED_MESSAGE,
+              type: OPENAI_ERROR_TYPE_RATE_LIMIT,
+              code: WIRE_ERROR_CODE_LIMIT_REACHED,
+            },
+          });
+        }
+      };
+
+      /** Shared failover continuation: non-streaming only, nothing emitted
+       * yet, first attempt. Resets per-attempt state and returns true so
+       * the LOOP BODY continues (the helper cannot — it lives outside
+       * the loop). False = render the 429. */
+      const retryOnFailoverAccount = async (): Promise<boolean> => {
+        if (
+          !emitter ||
+          accumulatedText ||
+          toolCallsForPersist ||
+          reasoningText
+        ) {
+          return false;
+        }
+        const nextId = await deps.accountFailover?.();
+        if (!nextId || attempt !== 0) return false;
+        // Breather between switch and retry: the failover just re-booted
+        // the whole session; hammering the next call immediately doubles
+        // the burst Proton sees from this box.
+        await backoffSleep(FAILOVER_RETRY_DELAY_MS);
+        // A second quota hit falls through to the 429 (never chained).
+        accumulatedText = "";
+        reasoningText = "";
+        reasoningItemId = undefined;
+        reasoningOutputIndex = 1;
+        toolCallsForPersist = undefined;
+        completionTokens = undefined;
+        return true;
+      };
+
       try {
+        // Reservation-floor pre-flight: same rationale as the
+        // chat-completions route.
+        const floorHit = await deps.quotaFloorCheck?.(tier);
+        if (floorHit?.depleted) {
+          logger.info(
+            { bucket: floorHit.bucket, remaining: floorHit.remaining },
+            "Reservation floor reached — not calling upstream",
+          );
+          toolCallsForPersist = undefined;
+          completionTokens = undefined;
+          if (await retryOnFailoverAccount()) continue;
+          respondQuotaExhausted();
+          return;
+        }
         const result = await runSkillCompletionLoop(
           deps,
           ctx,
@@ -344,10 +405,8 @@ export async function handleRequest(
             ? processor.toolCallsEmitted
             : (mapClientToolCalls(result.clientToolCalls) ?? []),
         );
-        // Native-path client tool calls accumulate in the client result and
-        // bypass the processor's emitToolCall callback, so their function_call
-        // events were never sent on this stream. The legacy path already
-        // emitted live (toolCallsEmitted non-empty).
+        // Native-path client tool calls bypass the processor's
+        // emitToolCall callback; emit their function_call events here.
         if (
           emitter &&
           processor.toolCallsEmitted.length === 0 &&
@@ -365,62 +424,20 @@ export async function handleRequest(
         }
         completionTokens = result.usage?.completion_tokens;
 
-        // Quota exhausted: end as a recognizable rate-limit error instead of a
-        // clean response.completed — agents would fire the next request
-        // immediately against the exhausted bucket (webapp pauses instead).
+        // Quota exhausted: end as a rate-limit error instead of a clean
+        // response.completed — agents would immediately fire the next
+        // request against the exhausted bucket.
         if (result.finishState === FINISH_STATE_LIMIT_REACHED) {
-          // Quota failover (multi-account), NON-STREAMING ONLY: the streaming
-          // path has already emitted response.created and friends, so a retry
-          // would duplicate the envelope — it surfaces the 429 instead. Retry
-          // exactly once on the next stored account when nothing else was
-          // produced yet; never chain on a second quota hit.
-          if (
-            !emitter &&
-            !accumulatedText &&
-            !toolCallsForPersist &&
-            !reasoningText
-          ) {
-            const nextId = await deps.accountFailover?.();
-            if (nextId && attempt === 0) {
-              // Breather between switch and retry: the failover just
-              // re-booted the whole session on the new account (token
-              // refresh, key manager, fetch adapter); hammering the very
-              // next upstream call immediately doubles the burst Proton
-              // sees from this box.
-              await backoffSleep(FAILOVER_RETRY_DELAY_MS);
-              // Reset per-attempt state and run the whole normal flow again
-              // on the newly activated account; a second quota hit falls
-              // through to the 429 below (never chained).
-              accumulatedText = "";
-              reasoningText = "";
-              reasoningItemId = undefined;
-              reasoningOutputIndex = 1;
-              toolCallsForPersist = undefined;
-              completionTokens = undefined;
-              continue;
-            }
-          }
-          if (emitter) {
-            // Responses-API error event, then end (caller owns res.end()).
-            emitter.emitError(new Error(QUOTA_EXHAUSTED_MESSAGE));
-            res.statusCode = 429;
-            res.end();
-          } else {
-            res.status(429).json({
-              error: {
-                message: QUOTA_EXHAUSTED_MESSAGE,
-                type: OPENAI_ERROR_TYPE_RATE_LIMIT,
-                code: WIRE_ERROR_CODE_LIMIT_REACHED,
-              },
-            });
-          }
+          // Failover continuation shared with the floor pre-flight.
+          if (await retryOnFailoverAccount()) continue;
+          respondQuotaExhausted();
           return;
         }
         // Success (or a non-quota finish): leave the retry loop.
         break;
       } catch (error) {
-        // The Responses emitter does not terminate the stream itself
-        // (unlike the chat-completions one); end() stays with the caller.
+        // The Responses emitter does not terminate the stream itself;
+        // end() stays with the caller.
         if (emitter) {
           respondToRouteError(res, error, { emitter });
           res.end();
@@ -429,10 +446,10 @@ export async function handleRequest(
         }
         return;
       }
-    } // end retry loop (multi-account quota failover)
+    } // end retry loop
   }
 
-  // Build and send response (shared for both command and normal flow)
+  // Build and send response
   try {
     const output = buildOutputItems({
       text: accumulatedText,
@@ -493,7 +510,7 @@ export async function handleRequest(
       res.json(response);
     }
   } catch (error) {
-    // Same non-terminating emitter contract as above: end() stays here.
+    // Same non-terminating emitter contract as above.
     if (emitter) {
       respondToRouteError(res, error, { emitter });
       res.end();

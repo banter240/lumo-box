@@ -229,16 +229,30 @@ describe("QuotaReprobeScanner", () => {
 
 import {
   PLAN_SIZES_UNITS,
-  PLAN_MULTIPLIERS,
-  PLAN_BASE_BASIC_UNITS,
   inferPlan,
 } from "../../src/auth/accounts/quota-tracker.js";
+import { PLAN_BUCKET_TOTALS } from "../../src/auth/accounts/plans.js";
 
 describe("plan constants and inference", () => {
-  it("derives tier sizes from multipliers, no magic numbers", () => {
-    expect(PLAN_BASE_BASIC_UNITS).toBe(100);
-    expect(PLAN_MULTIPLIERS.plus).toBe(2 * PLAN_MULTIPLIERS.basic);
-    expect(PLAN_MULTIPLIERS.ultra).toBe(5 * PLAN_MULTIPLIERS.plus);
+  it("carries the verified live plan matrix", () => {
+    // Verified against payments/v6/plans/entitlements.
+    expect(PLAN_BUCKET_TOTALS.basic).toEqual({
+      lite: 100,
+      max: 100,
+      images: 100,
+    });
+    expect(PLAN_BUCKET_TOTALS.plus).toEqual({
+      lite: 200,
+      max: 200,
+      images: 150,
+    });
+    expect(PLAN_BUCKET_TOTALS.ultra).toEqual({
+      lite: 1000,
+      max: 1000,
+      images: 200,
+    });
+    // Visionary shares Ultra's usage buckets (only API credits differ).
+    expect(PLAN_BUCKET_TOTALS.visionary).toEqual(PLAN_BUCKET_TOTALS.ultra);
     expect(PLAN_SIZES_UNITS.basic).toBe(100);
     expect(PLAN_SIZES_UNITS.plus).toBe(200);
     expect(PLAN_SIZES_UNITS.ultra).toBe(1000);
@@ -247,36 +261,38 @@ describe("plan constants and inference", () => {
   it("infers the largest fitting plan from an observed maximum", () => {
     expect(inferPlan(1000)).toBe("ultra");
     expect(inferPlan(500)).toBe("plus"); // at or above the plus total
-    // Mid-window observations sit BELOW the real plan total: 150 on a plus
-    // account cannot prove plus — the honest answer is basic (largest plan
-    // whose total fits). Exactly the case the manual plan dropdown covers.
+    // Mid-window observations sit BELOW the real plan total: 150 cannot
+    // prove plus — the honest answer is basic (largest plan whose total
+    // fits).
     expect(inferPlan(150)).toBe("basic");
     expect(inferPlan(100)).toBe("basic");
     expect(inferPlan(42)).toBe(null); // nothing fits yet (mid-window)
   });
 
-  it("uses the declared plan as the percent denominator before learning", () => {
+  it("keeps the denominator plan-independent", () => {
     const t = makeTracker();
-    // Fresh account, no observations: declared ultra gives a denominator.
-    const snap = t.snapshot("a1", "ultra");
-    expect(snap.buckets.max.denominator).toBe(PLAN_SIZES_UNITS.ultra);
-    expect(snap.buckets.max.plan).toBe("ultra");
-    // Observations then take over (learned high-water mark > declared floor).
+    // Fresh account: no denominator, honest nulls.
+    const snap = t.snapshot("a1");
+    expect(snap.buckets.max.denominator).toBeNull();
+    expect(snap.buckets.max.plan).toBeNull();
+    // Observations establish the learned high-water mark...
     t.observe("a1", { max: 100 });
-    const after = t.snapshot("a1", "basic");
+    const after = t.snapshot("a1");
     expect(after.buckets.max.percent).toBe(100);
-    expect(after.buckets.max.plan).toBe("basic"); // declared wins over inferred
+    // ...until the official total takes over.
+    t.observeOfficialTotals("a1", { max: 1000 });
+    expect(t.snapshot("a1").buckets.max.percent).toBe(10);
   });
 });
 
 describe("official totals and plan-aware denominators", () => {
   it("official totals from the entitlements explorer beat estimates", () => {
     const t = makeTracker();
-    // Fresh account, no observations, no declared plan: unknown.
+    // Fresh account: unknown.
     expect(t.snapshot("a1").buckets.max.percent).toBeNull();
-    // The explorer feeds the OFFICIAL plan total (say Plus max-messages):
+    // The explorer feeds the official plan total:
     t.observeOfficialTotals("a1", { max: 1000, lite: 1000, images: 200 });
-    // ...and a probe observed current remaining (usage elsewhere included):
+    // ...and a probe observed current remaining:
     t.observe("a1", { max: 335, lite: 999, images: 137 });
     const snap = t.snapshot("a1");
     expect(snap.buckets.max.officialTotal).toBe(1000);
@@ -287,27 +303,31 @@ describe("official totals and plan-aware denominators", () => {
     expect(snap.buckets.max.maxObserved).toBe(1000);
   });
 
-  it("declared plan floors lite/max but never the weekly image bucket", () => {
+  it("official totals floor every bucket equally", () => {
     const t = makeTracker();
     t.observe("a1", { max: 335, lite: 999, images: 137 });
-    // WITHOUT the plan the denominator is the learned max (the 62% bug):
+    // Without an official total the denominator is the learned max, so
+    // percent lies at 100 until the explorer feeds Proton's own
+    // quantities.
     const buggy = t.snapshot("a1");
     expect(buggy.buckets.max.percent).toBe(100); // 335/335 observed
-    // WITH declared ultra: 335/1000 = 34%
-    const fixed = t.snapshot("a1", "ultra");
+    // The official total heals it: 335/1000 = 34%
+    t.observeOfficialTotals("a1", { max: 1000, lite: 1000, images: 200 });
+    const fixed = t.snapshot("a1");
     expect(fixed.buckets.max.percent).toBe(34);
     expect(fixed.buckets.lite.percent).toBe(100); // 999/1000
-    // Images must NOT use the chat plan size as denominator: ultra is
-    // 1000 chat units but the weekly image allowance is separate.
-    expect(fixed.buckets.images.denominator).toBe(137); // observed only
+    // Images get their OWN official total, never a chat-plan size.
+    expect(fixed.buckets.images.percent).toBe(69); // 137/200
+    expect(fixed.buckets.images.denominator).toBe(200);
   });
 
-  it("supports the visionary tier (ultra buckets, smaller API credit)", () => {
+  it("infers the plan label from the learned high-water mark", () => {
     const t = makeTracker();
+    t.observeOfficialTotals("a1", { max: 1000 });
     t.observe("a1", { max: 900 });
-    const snap = t.snapshot("a1", "visionary");
-    expect(snap.buckets.max.percent).toBe(90); // 900/1000, same as ultra
-    expect(snap.buckets.max.plan).toBe("visionary");
+    const snap = t.snapshot("a1");
+    expect(snap.buckets.max.percent).toBe(90); // 900/1000, ultra and visionary share the buckets
+    expect(snap.buckets.max.plan).toBe("ultra"); // largest plan whose total fits 1000
   });
 
   it("official total survives in the persisted ledger shape", () => {
@@ -371,5 +391,34 @@ describe("plan auto-detection from official entitlements", () => {
         hasOtherProducts: false,
       }),
     ).toBeNull();
+  });
+});
+
+import {
+  isBucketDepletedForBox,
+  bucketForModelTier,
+} from "../../src/auth/accounts/plans.js";
+
+describe("reservation floors (usage budget)", () => {
+  it("counts quota at/below the floor as depleted for the box", () => {
+    // Floor 50: remaining 50 is depleted FOR THE BOX (reserved), 51 usable.
+    expect(isBucketDepletedForBox({ remaining: 50 }, 50)).toBe(true);
+    expect(isBucketDepletedForBox({ remaining: 51 }, 50)).toBe(false);
+    // Zero floor = classic behavior: only a true zero is depleted.
+    expect(isBucketDepletedForBox({ remaining: 0 }, 0)).toBe(true);
+    expect(isBucketDepletedForBox({ remaining: 1 }, 0)).toBe(false);
+    expect(isBucketDepletedForBox({ remaining: 0 }, undefined)).toBe(true);
+    expect(isBucketDepletedForBox({ remaining: 1 }, undefined)).toBe(false);
+    // Null remaining (unlimited/unseen) is never depleted.
+    expect(isBucketDepletedForBox({ remaining: null }, 500)).toBe(false);
+    expect(isBucketDepletedForBox(null, 500)).toBe(false);
+  });
+
+  it("maps model tiers to the bucket they bill against", () => {
+    expect(bucketForModelTier("lumo-lite")).toBe("lite");
+    // auto / lumo-max / apertus all bill max (the conservative bucket).
+    expect(bucketForModelTier("lumo-max")).toBe("max");
+    expect(bucketForModelTier("auto")).toBe("max");
+    expect(bucketForModelTier("apertus-15")).toBe("max");
   });
 });

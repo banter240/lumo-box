@@ -16,6 +16,7 @@ import {
 import { dirname } from "path";
 import { logger } from "../../app/logger.js";
 import type { AuthMethod } from "../types.js";
+import type { PlanName, QuotaBucketName } from "./plans.js";
 
 export interface AccountMeta {
   id: string;
@@ -25,10 +26,17 @@ export interface AccountMeta {
   createdAt: string;
   lastRefreshAt: string;
   lastRefreshFailure?: string;
-  /** User-declared Proton plan ("free"|"basic"|"plus"|"ultra"). Powers the
-   * percent denominator in the quota UI before the ledger's learned
-   * high-water mark has seen a reset. Pure metadata — never auth-relevant. */
-  plan?: "free" | "basic" | "plus" | "ultra" | "visionary";
+  /** Detected Proton plan; powers the percent denominator in the quota
+   * UI. Pure metadata — never auth-relevant. */
+  plan?: PlanName;
+  /** Per-bucket reservation floors: quota at or below these counts as
+   * depleted for the box, reserving it for other clients. Zero is the
+   * default; entries may be partial. Pure metadata — never auth-relevant. */
+  floors?: Partial<Record<QuotaBucketName, number>>;
+  /** Failover opt-out: when FALSE this account is never picked as a
+   * failover target and the re-probe hunt skips it. The ACTIVE account
+   * still serves normally. Undefined = enabled (default). */
+  failover?: boolean;
 }
 
 export interface AccountsManifest {
@@ -59,9 +67,9 @@ export function readManifest(manifestPath: string): AccountsManifest | null {
 }
 
 /**
- * Atomic manifest write: temp file + rename. The manifest is written
- * LAST during migrations on purpose — its presence is the "migration
- * done" marker.
+ * Atomic manifest write: temp file + rename. During migrations the
+ * manifest is written LAST — its presence is the "migration done"
+ * marker.
  */
 export function writeManifest(
   manifestPath: string,

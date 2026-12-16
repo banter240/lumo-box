@@ -1,8 +1,6 @@
 /**
- * Application - Shared initialization layer for CLI and API
- *
- * Handles authentication, persistence, and client setup once,
- * providing a unified context for both CLI and API modes.
+ * Application — shared initialization layer for CLI and API: auth,
+ * persistence and client setup once, one context for both modes.
  */
 
 import { existsSync, readFileSync } from "fs";
@@ -46,8 +44,17 @@ import {
 import { createMockProtonApi } from "../mock/mock-api.js";
 import {
   QuotaTracker,
+  detectPlanFromEntitlements,
   type QuotaBucketName,
 } from "../auth/accounts/quota-tracker.js";
+import {
+  fetchRaw,
+  fetchUsageLimits,
+  extractOfficialTotals,
+  ENDPOINT_ENTITLEMENTS,
+  SINGLE_ACCOUNT_LEDGER_ID,
+  type SessionApi,
+} from "../auth/accounts/plans.js";
 import {
   QuotaReprobeScanner,
   type ProbeAccount,
@@ -55,9 +62,8 @@ import {
 import { installFetchAdapter } from "../shims/fetch-adapter.js";
 import { suppressFullApiErrors } from "../shims/console.js";
 
-/** readManifest, but a broken/unreadable manifest degrades to null
- * instead of throwing — the boot treats it as "no manifest" and falls
- * back to the legacy vault path. */
+/** readManifest, but a broken manifest degrades to null instead of
+ * throwing — the boot falls back to the legacy vault path. */
 function safeReadManifest(manifestPath: string) {
   try {
     return readManifest(manifestPath);
@@ -66,15 +72,14 @@ function safeReadManifest(manifestPath: string) {
   }
 }
 
-/** Reserved ledger pseudo-id for single-account mode (multiAccount off): no
- * manifest entry exists there, so quota observations park under this key and
- * the signed-in card reads them back. Never collides with real account ids
- * (those start with "x-"). */
-const SINGLE_ACCOUNT_QUOTA_ID = "active-single";
+/** Reserved ledger pseudo-id for single-account mode (see
+ * SINGLE_ACCOUNT_LEDGER_ID in plans.ts). Never collides with real
+ * account ids (those start with "x-"). */
+const SINGLE_ACCOUNT_QUOTA_ID = SINGLE_ACCOUNT_LEDGER_ID;
 
 /** Narrow an unknown entitlements payload member to a readable list;
  * tolerant of shapes we have not seen yet (arrays, single objects,
- * nested wrappers). */
+ * nested wrappers). Used only by the entitlements explorer. */
 function asEntitlementList(value: unknown): {
   Name: string;
   Type?: string;
@@ -132,9 +137,8 @@ export class Application {
 
   private multiAccountStore(): AccountStore {
     if (!this.accountStore) {
-      // maxAccounts caps ADDING; the store machinery itself works in both
-      // modes (single-account = the multi path with a roster of one — the
-      // seed/explorer rely on list()/setAccountPlan() there too).
+      // maxAccounts caps ADDING; the store machinery works in both modes
+      // (single-account = a roster of one).
       this.accountStore = new AccountStore(
         Math.max(getMultiAccountConfig().maxAccounts, 1),
       );
@@ -194,18 +198,16 @@ export class Application {
     if (getMultiAccountConfig().enabled) {
       const store = this.multiAccountStore();
       // vaultExists is sync by contract; probe the manifest on disk
-      // without triggering the async migration (bootAuthenticated runs
-      // it and converts errors into the recoverable-unauthenticated path).
+      // without triggering the async migration.
       const manifest = safeReadManifest(store.manifestPath());
       if (manifest?.activeId) {
         return existsSync(store.vaultPathFor(manifest.activeId));
       }
       return existsSync(resolveDataPath(authConfig.vault.path));
     }
-    // multiAccount off, but a manifest from its enabled days may still
-    // point at a valid slot (migration moved the legacy vault there).
-    // initializeAuth adopts that slot read-only, so the existence probe
-    // must count it too — otherwise the boot drops a healthy session.
+    // multiAccount off, but a manifest may still point at a valid slot
+    // (initializeAuth adopts it read-only) — count it here or the boot
+    // drops a healthy session.
     const manifest = safeReadManifest(accountStorePaths().manifestPath);
     if (manifest?.activeId) {
       return existsSync(
@@ -221,11 +223,10 @@ export class Application {
   }
 
   private dropSession(): void {
-    // Kill the conversation store's background machinery BEFORE the
-    // fetch adapter flips to the next account: a live store would
-    // otherwise keep pushing/pulling account A's chats through account
-    // B's session (globalThis.fetch is process-global). Local archives
-    // survive; the next boot re-initializes for the active account.
+    // Kill the conversation store's machinery BEFORE the fetch adapter
+    // flips accounts: a live store would otherwise push/pull account
+    // A's chats through account B's session (globalThis.fetch is
+    // process-global).
     disposeConversationStore();
     this.authManager?.destroy();
     this.stopInactiveRefreshLoop();
@@ -375,13 +376,10 @@ export class Application {
         this.activeAccountId = targetId;
       }
     } else {
-      // Single-account mode (multiAccount off): the AccountStore is the
-      // source of truth — sign-ins write slots (forkTokens runs the store
-      // for BOTH modes now), so the manifest's active entry IS the login.
-      // Reading it through the store (instead of hand-rolling the path)
-      // also runs the legacy migration on the first boot after the flip:
-      // an old install's vault file moves into its slot once, then no
-      // legacy file is ever read or written again.
+      // Single-account mode: the AccountStore is the source of truth —
+      // sign-ins write slots, so the manifest's active entry IS the
+      // login. Reading through the store also runs the legacy migration
+      // on the first boot after the multi-account flip.
       const store = this.multiAccountStore();
       const targetId =
         this.pendingAccountId ?? (await store.getActiveAccountId());
@@ -389,9 +387,8 @@ export class Application {
       if (targetId) {
         tokens = await store.readVaultFor(targetId);
         vaultPath = store.vaultPathFor(targetId);
-        // The quota hooks and the /auth card observe under THIS id when
-        // the manifest knows it; only truly legacy-less installs fall
-        // back to the reserved pseudo-id.
+        // Only truly legacy-less installs fall back to the reserved
+        // pseudo-id.
         this.activeAccountId = targetId;
       }
     }
@@ -421,13 +418,12 @@ export class Application {
     this.protonApi = this.authManager.createApi();
     this.uid = this.authProvider.getUid();
     this.lumoClient = new LumoClient(this.protonApi, {
-      // Quota sensors: every completion reports all-bucket remaining_limits
-      // (feeds the ledger + roster UI); a quota-dead request marks the
-      // billed bucket depleted and kicks the re-probe hunt when failover
-      // has nowhere left to go.
+      // Quota sensors: every completion reports all-bucket
+      // remaining_limits; a quota-dead request marks the billed bucket
+      // depleted and kicks the re-probe hunt.
       onUsage: (usage) => {
-        // Single-account mode has no manifest entry; observe under the reserved
-        // pseudo-id so the signed-in card can still render quota.
+        // Observe under the reserved pseudo-id when no manifest id
+        // exists (single-account mode).
         const id = this.activeAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
         if (!usage.remaining_limits) return;
         this.quotaTracker?.observe(id, usage.remaining_limits);
@@ -457,10 +453,9 @@ export class Application {
     // Start scheduled auto-refresh
     this.authManager.startAutoRefresh();
 
-    // Quota ledger + re-probe scanner (multi-account quota UX):
-    // every completion feeds per-account remaining_limits; when everyone
-    // hit the wall, the scanner hunts for recovered quota on human-paced
-    // GET ai/v1/limits probes through each account's stored tokens.
+    // Quota ledger + re-probe scanner: when every account hit the wall,
+    // the scanner hunts for recovered quota on human-paced GET
+    // ai/v1/limits probes through each account's stored tokens.
     this.setupQuotaInfrastructure(multiAccount);
 
     // Background refresh for inactive stored accounts (rotating refresh
@@ -488,13 +483,11 @@ export class Application {
       idlePollMinutes: number;
     };
   }): void {
-    // Single-account mode: the tracker observes the ONE booted account
-    // (under its manifest id when the adoption/migration created one,
-    // else under the reserved pseudo-id). The scanner/hunting stays off
-    // (no probe traffic, no session churn), but the explorer DOES run:
-    // official totals + reset-window archaeology are equally valuable
-    // with one account — and without a boot seed the card stays empty
-    // until the first completion.
+    // Single-account mode: the tracker observes the one booted account
+    // (manifest id or reserved pseudo-id). Hunting stays off (no probe
+    // traffic, no session churn), but the explorer runs: official totals
+    // + plan detection are valuable with one account too, and the boot
+    // seed fills the card before the first completion.
     if (!multiAccount.enabled) {
       this.quotaTracker = new QuotaTracker({
         manifestPath: resolveDataPath(join("sessions", "accounts.json")),
@@ -520,18 +513,20 @@ export class Application {
       idlePollMinutes: multiAccount.reprobe.idlePollMinutes,
     });
     this.reprobeScanner.getAccounts = (): ProbeAccount[] => {
-      // Built lazily per tick from the LIVE manifest: probe closures read
-      // each account's vault on demand (no token caching across ticks —
-      // refreshes swap tokens under us constantly).
+      // Built lazily per tick from the LIVE manifest; probe closures
+      // read each account's vault on demand (no token caching across
+      // ticks — refreshes swap tokens under us).
       const metas: {
         id: string;
         label: string;
         addedAt: string;
         lastRefreshAt: string;
         lastRefreshOk: boolean;
+        floors?: Partial<Record<QuotaBucketName, number>>;
+        failover?: boolean;
       }[] = [];
-      // Synchronous manifest read via the store's enqueue is async-only;
-      // instead re-derive from disk on each tick.
+      // The store's enqueue is async-only; re-derive from disk on each
+      // tick.
       try {
         const manifestPath = resolveDataPath(join("sessions", "accounts.json"));
         if (existsSync(manifestPath)) {
@@ -542,31 +537,26 @@ export class Application {
         logger.warn({ error }, "Re-probe: manifest read failed");
         return [];
       }
-      return metas.map((meta): ProbeAccount => ({
-        meta: meta as never,
-        probe: async () => {
-          const tokens = await store.readVaultFor(meta.id);
-          if (!tokens) {
-            logger.warn({ accountId: meta.id }, "Re-probe: vault unreadable");
-            return null;
-          }
-          const { createProtonApi } = await import("../auth/api-factory.js");
-          const api = createProtonApi({
-            uid: tokens.uid,
-            accessToken: tokens.accessToken,
-          });
-          const response = (await api({
-            url: "ai/v1/limits",
-            method: "get",
-            silence: true,
-          })) as { limits?: Record<string, number | null> };
-          logger.info(
-            { accountId: meta.id, limits: response?.limits },
-            "Quota probe result",
-          );
-          return response?.limits ?? null;
-        },
-      }));
+      // Failover opt-out: opted-out accounts never join the recovery
+      // hunt either. Their quota still updates on idle probes + any
+      // completion they serve while active.
+      return metas
+        .filter((meta) => meta.failover !== false)
+        .map((meta): ProbeAccount => ({
+          meta: meta as never,
+          floors: meta.floors,
+          probe: async () => {
+            const tokens = await store.readVaultFor(meta.id);
+            if (!tokens) {
+              logger.warn({ accountId: meta.id }, "Re-probe: vault unreadable");
+              return null;
+            }
+            const api = await this.sessionApiFor(tokens);
+            const limits = await fetchUsageLimits(api);
+            logger.info({ accountId: meta.id, limits }, "Quota probe result");
+            return limits;
+          },
+        }));
     };
     this.reprobeScanner.onLimits = (accountId, limits) => {
       this.quotaTracker?.observe(accountId, limits);
@@ -585,44 +575,42 @@ export class Application {
       },
       "Quota re-probe scanner initialized",
     );
-    // Seed the ledger right away: free GET ai/v1/limits per account so the
-    // roster UI shows live quota from the first page view — no completion,
-    // no failover event needed first.
+    // Free GET ai/v1/limits per account so the roster UI shows live
+    // quota from the first page view.
     this.reprobeScanner.probeAllOnce("boot seed");
-    // One-shot EXPLORER at boot: discovers the official per-plan totals via
-    // Proton's entitlement system and dumps EVERYTHING into the logs — raw
-    // response bodies included, so anything resembling a reset window
-    // (expiresAt, resetsAt, windowEnd, ...) that Proton ever starts sending
-    // is visible in the log trail without a code change.
+    // One-shot EXPLORER at boot: official per-plan totals + plan
+    // auto-detection.
     void this.exploreEntitlements();
   }
 
-  /** Single-account boot seed + entitlements explorer: GET ai/v1/limits
-   * (remaining) and core/v5/entitlements (official totals, raw dump for
-   * reset-window archaeology) through the booted session's tokens. Runs
-   * once; failures are silent — a completion or the next boot retries. */
+  /** Session API for stored tokens — fresh per call: token refreshes
+   * swap credentials constantly, caching here would leak stale ones. */
+  private async sessionApiFor(tokens: {
+    uid: string;
+    accessToken: string;
+  }): Promise<SessionApi> {
+    const { createProtonApi } = await import("../auth/api-factory.js");
+    return createProtonApi({
+      uid: tokens.uid,
+      accessToken: tokens.accessToken,
+    });
+  }
+
+  /** Single-account boot seed + entitlements explorer (GET ai/v1/limits
+   * and core/v5/entitlements through the booted session's tokens). Runs
+   * once; failures are silent — the next boot retries. */
   private async seedSingleAccountQuota(): Promise<void> {
     const id = this.activeAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
     try {
       const uid = this.authProvider?.getUid?.();
       const accessToken = this.authProvider?.getAccessToken?.();
       if (!uid || !accessToken) return;
-      const { createProtonApi } = await import("../auth/api-factory.js");
-      const api = createProtonApi({
-        uid,
-        accessToken,
-      });
+      const api = await this.sessionApiFor({ uid, accessToken });
       try {
-        const limits = (await api({
-          url: "ai/v1/limits",
-          method: "get",
-          silence: true,
-        })) as { limits?: Record<string, number | null> };
-        logger.info(
-          { accountId: id, limits: limits?.limits },
-          "Quota seed (single-account)",
-        );
-        if (limits?.limits) this.quotaTracker?.observe(id, limits.limits);
+        const limits = await fetchUsageLimits(api);
+        logger.info({ accountId: id, limits }, "Quota seed (single-account)");
+        if (Object.keys(limits).length > 0)
+          this.quotaTracker?.observe(id, limits);
       } catch (error) {
         logger.warn({ error }, "Quota seed GET ai/v1/limits failed");
       }
@@ -633,18 +621,10 @@ export class Application {
   }
 
   /**
-   * Fire the entitlements discovery once at boot (multi-account only).
-   *
-   * Endpoints (both read-only GETs, upstream parity — the webapp calls
-   * these with the same session API):
-   *   - core/v5/entitlements          → what THIS account holds
-   *     { UserEntitlements, OrganizationEntitlements, MemberEntitlements }
-   *     entries: { Name, Type, Quantity, Scope }
-   *   - payments/v6/plans/entitlements → the plan CATALOG (all plans)
-   *
-   * We map lumo-*-messages/images quantities into the tracker as official
-   * totals; every Lumo-related entitlement is logged verbatim for humans
-   * to eyeball reset/window hints.
+   * Fire the entitlements discovery once at boot (multi-account only):
+   * read-only core/v5/entitlements per account. The lumo-*-messages/
+   * images quantities feed the tracker as official totals and drive plan
+   * auto-detection.
    */
   private async exploreEntitlements(): Promise<void> {
     const store = this.multiAccountStore();
@@ -653,16 +633,12 @@ export class Application {
       try {
         const tokens = await store.readVaultFor(meta.id);
         if (!tokens) continue;
-        const { createProtonApi } = await import("../auth/api-factory.js");
-        const api = createProtonApi({
-          uid: tokens.uid,
-          accessToken: tokens.accessToken,
-        });
+        const api = await this.sessionApiFor(tokens);
         await this.runEntitlementsExplorer(meta.id, api);
       } catch (error) {
         logger.warn(
           { accountId: meta.id, error },
-          "Entitlements explorer: core/v5/entitlements failed for this account",
+          "Entitlements explorer: failed for this account",
         );
       }
     }
@@ -671,10 +647,7 @@ export class Application {
   /**
    * The explorer body, shared by the multi-account boot walk and the
    * single-account seed. `api` is a session-scoped Proton API for THAT
-   * account. See exploreEntitlements for the endpoint rationale; every
-   * Lumo-related response field is logged raw (reset-window
-   * archaeology), and the lumo-*-messages/images quantities feed the
-   * tracker as official totals.
+   * account.
    */
   private async runEntitlementsExplorer(
     accountId: string,
@@ -686,39 +659,16 @@ export class Application {
     }) => Promise<unknown>,
   ): Promise<void> {
     try {
-      // 1) What this account holds. Raw dump: if Proton ever adds a
-      // reset/window field, it lands in the logs unfiltered.
-      const held = (await api({
-        url: "core/v5/entitlements",
-        method: "get",
-        silence: true,
-      })) as Record<string, unknown>;
-      logger.info(
-        { accountId, raw: held },
-        "Entitlements explorer: core/v5/entitlements RAW",
-      );
+      // 1) What this account holds (core/v5/entitlements).
+      const held = await fetchRaw(api, ENDPOINT_ENTITLEMENTS);
       const lists = [
-        ...asEntitlementList(held.UserEntitlements),
-        ...asEntitlementList(held.OrganizationEntitlements),
-        ...asEntitlementList(held.MemberEntitlements),
+        asEntitlementList(held.UserEntitlements),
+        asEntitlementList(held.OrganizationEntitlements),
+        asEntitlementList(held.MemberEntitlements),
       ];
-      const lumoEntries = lists.filter((e) =>
-        typeof e?.Name === "string" ? e.Name.includes("umo") : false,
-      );
-      if (lumoEntries.length > 0) {
-        logger.info(
-          { accountId, lumoEntries },
-          "Entitlements explorer: Lumo entitlements held",
-        );
-        const totals: Partial<Record<"lite" | "max" | "images", number>> = {};
-        for (const e of lumoEntries) {
-          if (e.Name === "lumo-lite-model-daily-messages")
-            totals.lite = Number(e.Quantity);
-          if (e.Name === "lumo-max-model-daily-messages")
-            totals.max = Number(e.Quantity);
-          if (e.Name === "lumo-weekly-images")
-            totals.images = Number(e.Quantity);
-        }
+      const { totals, hasOtherProducts, lumoEntryCount } =
+        extractOfficialTotals(lists);
+      if (lumoEntryCount > 0) {
         if (Object.keys(totals).length > 0) {
           this.quotaTracker?.observeOfficialTotals(accountId, totals);
           logger.info(
@@ -726,41 +676,25 @@ export class Application {
             "Entitlements explorer: official totals fed to tracker",
           );
         }
-        // Plan auto-detection: the quantities ARE the tier signature. The
-        // bundle context (VPN/Pass/Drive entitlements next to the Lumo
-        // ones) separates Visionary from standalone Ultra. Written to the
-        // manifest ONLY when the user has not declared a plan manually —
-        // an explicit dropdown choice always wins over detection.
-        const { detectPlanFromEntitlements } =
-          await import("../auth/accounts/quota-tracker.js");
+        // Plan auto-detection: the quantities ARE the tier signature; the
+        // bundle context separates Visionary from standalone Ultra. The
+        // detector is a transcript of Proton's own entitlement
+        // quantities, so it also heals stale manual declarations.
         const detected = detectPlanFromEntitlements({
           lite: totals.lite,
           max: totals.max,
           images: totals.images,
-          hasOtherProducts: lists.some(
-            (e) =>
-              typeof e?.Name === "string" &&
-              (e.Name === "flags-vpn" ||
-                e.Name === "max-vpn" ||
-                e.Name === "flags-pass" ||
-                e.Name === "flags-drive" ||
-                e.Name === "flags-wallet"),
-          ),
+          hasOtherProducts,
         });
         if (detected) {
           try {
             const store = this.multiAccountStore();
             const meta = (await store.list()).find((a) => a.id === accountId);
-            if (!meta?.plan) {
+            if (meta?.plan !== detected) {
               await store.setAccountPlan(accountId, detected);
               logger.info(
-                { accountId, detected },
-                "Entitlements explorer: plan auto-detected and saved (no manual declaration)",
-              );
-            } else if (meta.plan !== detected) {
-              logger.info(
-                { accountId, declared: meta.plan, detected },
-                "Entitlements explorer: detected plan differs from the manual declaration — keeping the user's choice",
+                { accountId, detected, previous: meta?.plan ?? null },
+                "Entitlements explorer: plan detected and saved",
               );
             }
           } catch (error) {
@@ -776,24 +710,6 @@ export class Application {
           "Entitlements explorer: no Lumo entitlements on this account (free plan?)",
         );
       }
-      // 2) The plan catalog — one account's session suffices; dump the
-      // Lumo entries for the same eyeball-the-reset-window purpose.
-      try {
-        const catalog = (await api({
-          url: "payments/v6/plans/entitlements",
-          method: "get",
-          silence: true,
-        })) as Record<string, unknown>;
-        logger.info(
-          { accountId, raw: catalog },
-          "Entitlements explorer: payments/v6/plans/entitlements RAW (plan catalog)",
-        );
-      } catch (error) {
-        logger.warn(
-          { accountId, error },
-          "Entitlements explorer: plan catalog GET failed (may need a paid session)",
-        );
-      }
     } catch (error) {
       logger.warn(
         { accountId, error },
@@ -803,9 +719,8 @@ export class Application {
   }
 
   /**
-   * Interval loop refreshing every non-active stored account. Reuses the
-   * autoRefresh interval; one timer for the whole roster, sequential
-   * refreshes inside it (the AccountStore serializes writes anyway).
+   * Interval loop refreshing every non-active stored account; reuses the
+   * autoRefresh interval, one timer for the whole roster.
    */
   private startInactiveRefreshLoop(): void {
     this.stopInactiveRefreshLoop();

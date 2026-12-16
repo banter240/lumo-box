@@ -1,34 +1,28 @@
 /**
- * Quota re-probe rotation (multi-account, human-paced).
- *
- * When every stored account has hit its quota wall, the box walks the
- * roster on a jittered ~minute cadence ("hunting") looking for recovered
- * quota. Probes are FREE: GET ai/v1/limits through a throwaway ProtonApi
- * built from that account's STORED tokens — the same read-only snapshot
- * the webapp polls. No completion is fired, no quota is spent, and the
- * active session is never touched (no identity flicker, no re-boot).
- *
- * Every probe also feeds the QuotaTracker, so the roster UI stays fresh
- * during a hunt even when other boxes share the account (staleness fix
- * for multi-server setups).
- *
- * When a full rotation finds nothing, probing locks for a randomized
- * cooldown (idleMinutesMin..Max) so the box never looks like a bot
- * hammering exhausted buckets. When an account shows recovered quota,
- * the scanner notifies the caller and stands down.
- *
+ * Quota re-probe rotation (multi-account, human-paced). When every
+ * stored account hit its quota wall, the box walks the roster on a
+ * jittered ~minute cadence looking for recovered quota. Probes are FREE
+ * GET ai/v1/limits calls through a throwaway ProtonApi built from the
+ * account's stored tokens — no completion, no quota spent, the active
+ * session untouched. Probes feed the QuotaTracker so the roster stays
+ * fresh. A failed full rotation locks probing for a randomized cooldown.
  * All timings are jittered: humans do not poll at exact intervals.
  */
 
 import { logger } from "../../app/logger.js";
 import type { AccountMeta } from "./manifest.js";
+import type { QuotaBucketName } from "./plans.js";
+import { isBucketDepletedForBox } from "./plans.js";
 
 export interface ProbeAccount {
   meta: AccountMeta;
-  /** Free probe: GET ai/v1/limits on this account's stored tokens.
-   * Resolves with remaining_limits, null on failure (dead token, network,
-   * HTTP error — indistinguishable by design). */
+  /** GET ai/v1/limits on this account's stored tokens. Resolves with
+   * remaining_limits, null on failure (indistinguishable by design). */
   probe: () => Promise<Record<string, number | null> | null>;
+  /** Reservation floors for THIS account: quota at or below a floor is
+   * NOT "recovered" — the hunt continues. Omitted/0 keeps the classic
+   * any-recovery behavior. */
+  floors?: Partial<Record<QuotaBucketName, number>>;
 }
 
 export interface ReprobeConfig {
@@ -64,9 +58,8 @@ export class QuotaReprobeScanner {
   private pollTimer: NodeJS.Timeout | undefined;
   private phase: ScanPhase = "idle";
   /** Probe order for the CURRENT rotation: a fresh shuffle per rotation
-   * (a fixed walk order is a behavioral fingerprint just like an exact
-   * interval is; humans do not probe three accounts in the same order
-   * every hour). Cursor indexes into it. */
+   * (a fixed walk order is a behavioral fingerprint). Cursor indexes
+   * into it. */
   private rotation: string[] | null = null;
   /** Position in the current rotation (round-robin cursor). */
   private cursor = 0;
@@ -169,8 +162,8 @@ export class QuotaReprobeScanner {
   }
 
   /** One hunt slot: probe the account under the cursor, evaluate, advance.
-   * Each rotation walks a FRESH SHUFFLE of the roster — a fixed probe
-   * order is a behavioral fingerprint just like an exact interval is. */
+   * Each rotation walks a fresh shuffle of the roster — a fixed probe
+   * order is a behavioral fingerprint. */
   private async tick(): Promise<void> {
     if (this.phase === "cooldown") this.phase = "hunting";
     const accounts = this.getAccounts();
@@ -203,16 +196,27 @@ export class QuotaReprobeScanner {
 
     const maxLeft = limits?.max;
     const liteLeft = limits?.lite;
+    const floors = account.floors;
+    // Usable = above the user's reservation FLOOR, not merely above zero;
+    // quota at/below a floor belongs to other clients.
     const usable =
-      (typeof maxLeft === "number" && maxLeft > 0) ||
-      (typeof liteLeft === "number" && liteLeft > 0);
-    if (usable) {
+      !isBucketDepletedForBox(
+        typeof maxLeft === "number" ? { remaining: maxLeft } : null,
+        floors?.max,
+      ) ||
+      !isBucketDepletedForBox(
+        typeof liteLeft === "number" ? { remaining: liteLeft } : null,
+        floors?.lite,
+      );
+    if (
+      usable &&
+      (typeof maxLeft === "number" || typeof liteLeft === "number")
+    ) {
       logger.info(
         { accountId: account.meta.id, max: maxLeft, lite: liteLeft },
         "Re-probe found recovered quota",
       );
-      // Found something: the hunt's job is done. Callback decides the rest
-      // (switch home, or leave it — real requests may simply succeed now).
+      // Found something: the callback decides the rest.
       this.onRecovered?.(account.meta.id);
       this.stop();
       return;

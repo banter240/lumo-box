@@ -422,7 +422,7 @@ server:
     # The instruction itself; rides only qualifying requests. Carries its
     # own escape clause so an explicit user request for detail, length or
     # a format wins over the standing brevity rule.
-    prompt: "Keep replies concise. Skip preambles, recaps, and restating the task. If the request explicitly asks for detail, length, or a specific format, honor that instead."
+    prompt: "Keep replies concise. Skip preambles, recaps, and restating the task. Execute ALL independent tool calls in one response before writing any further text. Never alternate explanation, call, explanation, call. Explaining what you are doing is only appropriate when it changes what the user should do next (a blocking problem, a risky or destructive action, a result that contradicts expectations) — ordinary progress narration never qualifies. If the request explicitly asks for detail, length, or a specific format, honor that instead."
 
   # Native web_search (and weather, stock, cryptocurrency). On by default:
   # desktop parity — the toggle is the single budget control and the model
@@ -613,6 +613,18 @@ server:
       For multiple tools, emit multiple code blocks. Always keep the
       `{{prefix}}` prefix when calling these tools.
 
+      BATCHING: when several tool calls do not depend on each other's
+      results, emit ALL of them in this single response, one code block
+      after another, before waiting for results. Ordinary progress
+      narration belongs in NO response — go silent and execute; never
+      alternate explanation, call, explanation, call. Explaining what you
+      are doing is only appropriate when it changes what the user should
+      do next (a blocking problem, a risky or destructive action, a
+      result that contradicts expectations). Sequential
+      one-call-per-response turns waste the user's message quota. Only
+      split calls across turns when a later call truly needs an earlier
+      result.
+
       The proxy executes your JSON locally and returns results as
       [Tool Result: name] in the conversation — this is the normal way tools
       work in this environment. Act as an agent from the first turn; there is
@@ -634,6 +646,9 @@ server:
       Custom tools: JSON in a ```json code block. Copy "name" exactly from the list
       below (keep `{{prefix}}`). Do not shorten names. Parameters go in "arguments";
       arrays stay arrays. One object per call.
+      Batch independent calls: emit them all in one response. No ordinary
+      progress narration — explain only what changes what the user should
+      do next (blocking problem, risky action, contradicting result).
       Tools are reached through JSON text in a code block, not through built-in
       function-calling. The proxy executes the JSON and returns
       [Tool Result: name]. Emit the code block directly, without announcing it.

@@ -1,12 +1,8 @@
 /**
- * Quota failover decision (pure, testable).
- *
- * Given the upstream quota signal, the stored accounts and the active
- * account id, decide which account to switch to (round-robin after the
- * active one, skipping accounts whose ledger says the billed bucket is
- * depleted), or null when failover does not apply. Side effects
- * (activation, broadcast, retry) live in the API routes; this module
- * stays dependency-free so the policy is unit-testable in isolation.
+ * Quota failover decision (pure, dependency-free; side effects live in
+ * the API routes). Round-robin after the active one, skipping
+ * known-depleted and opted-out accounts; null when failover does not
+ * apply.
  */
 
 import type { AccountMeta } from "./manifest.js";
@@ -19,7 +15,7 @@ export interface FailoverCandidate {
 
 export interface FailoverDecision {
   config: { enabled: boolean; failoverOnQuota: boolean };
-  accounts: Pick<AccountMeta, "id">[];
+  accounts: Pick<AccountMeta, "id" | "failover">[];
   currentId: string | null;
   /** Optional depleted view (QuotaTracker); callers without a tracker
    * pass nothing and the plain round-robin applies. */
@@ -27,13 +23,11 @@ export interface FailoverDecision {
 }
 
 /**
- * Next viable account after the current one, wrapping around
- * (round-robin). Null when: multi-account disabled, failoverOnQuota
- * off, fewer than two accounts, the signal is not quota exhaustion, or
- * the current id is unknown to the manifest (defensive; failover must
- * never switch to an account the manifest does not know). Accounts the
- * ledger marks depleted for the billed bucket are skipped — switching
- * into a known-dead account just moves the 429 one hop.
+ * Next viable account after the current one (round-robin). Null when:
+ * multi-account disabled, failoverOnQuota off, fewer than two accounts,
+ * no quota signal, or the current id is unknown to the manifest.
+ * Depleted accounts are skipped — switching into a known-dead account
+ * just moves the 429 one hop.
  */
 export function decideFailover(
   quotaSignal: boolean,
@@ -50,9 +44,17 @@ export function decideFailover(
   const depleted = new Set(
     (decision.candidates ?? []).filter((c) => c.depleted).map((c) => c.id),
   );
-  // Round-robin after the active one, skipping known-depleted accounts.
-  for (let step = 1; step <= ids.length; step++) {
+  // Opted-out accounts never serve as a failover target.
+  const optedOut = new Set(
+    decision.accounts.filter((a) => a.failover === false).map((a) => a.id),
+  );
+  // The ACTIVE account itself is never a target: swallowing it here
+  // would starve the caller of the null signal that starts the
+  // re-probe hunt.
+  for (let step = 1; step < ids.length; step++) {
     const candidate = ids[(at + step) % ids.length];
+    if (candidate === decision.currentId) return null;
+    if (optedOut.has(candidate)) continue;
     if (!depleted.has(candidate)) return candidate;
   }
   return null;

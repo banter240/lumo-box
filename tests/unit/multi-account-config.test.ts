@@ -74,11 +74,12 @@ describe("multiAccount config schema", () => {
     expect(() => multiAccountConfigSchema.parse({ maxAccounts: -1 })).toThrow();
   });
 
-  it("auth section parses without multiAccount (legacy yaml shape)", () => {
-    // authConfig is eagerly loaded from config.defaults.yaml which now
-    // ships the block; assert both the shape and the default values.
-    expect(authConfig.multiAccount).toBeDefined();
-    expect(authConfig.multiAccount.enabled).toBe(false);
+  it("defaults applied when the user yaml ships no multiAccount block", () => {
+    // Schema-level only: the merged live config depends on the machine's
+    // config.yaml (dev boxes run multi-account), so assert the DEFAULTS
+    // contract instead of the environment.
+    const parsed = multiAccountConfigSchema.parse({});
+    expect(parsed.enabled).toBe(false);
   });
 
   it("full server config validates with a multiAccount override", () => {

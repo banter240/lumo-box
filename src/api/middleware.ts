@@ -24,6 +24,7 @@ function isOpenUiPath(path: string): boolean {
     path === "/metrics" ||
     path === "/auth" ||
     path.startsWith("/auth/") ||
+    path === "/usage" ||
     path === "/config" ||
     path === "/v1/config" ||
     path === "/v1/config/export" ||
@@ -53,11 +54,10 @@ function wantsHtml(req: Request): boolean {
 }
 
 /**
- * Clickjacking/plugin-embedding protection on box-owned paths (audit F7).
- * Deliberately minimal — frame-ancestors/object-src only: the box's own
- * pages (signin holding page, config editor) use inline scripts, so a
- * stricter script-src would break them. Proxied webapp paths keep the
- * upstream document semantics (full CSP strategy is tracked separately).
+ * Clickjacking/plugin-embedding protection on box-owned paths. Minimal on
+ * purpose — frame-ancestors/object-src only: the box's own pages use
+ * inline scripts, so a stricter script-src would break them. Proxied
+ * webapp paths keep the upstream document semantics.
  */
 export function setupBoxHeadersMiddleware(
   isWebappPath: (path: string) => boolean = isWebappSurfacePath,
@@ -75,12 +75,11 @@ export function setupBoxHeadersMiddleware(
 }
 
 /**
- * Cheap header-only gate mounted BEFORE the body parsers (audit F10):
- * anything the full auth middleware would reject outright must not buffer
- * up to bodyLimit bytes first. Mirrors setupAuthMiddleware's decision inputs
- * — never stricter: every request it admits unconditionally (login/logout,
- * local, session-carriers, valid Bearer, UI/webapp paths) passes through and
- * gets the real verdict from setupAuthMiddleware afterwards.
+ * Cheap header-only gate mounted BEFORE the body parsers: anything the
+ * full auth middleware would reject outright must not buffer up to
+ * bodyLimit bytes first. Mirrors setupAuthMiddleware's decision inputs
+ * and is never stricter — admitted requests get the real verdict from
+ * setupAuthMiddleware afterwards.
  */
 export function setupPreAuthBodyGate(
   apiKey: string,
@@ -104,9 +103,9 @@ export function setupPreAuthBodyGate(
 }
 
 /**
- * API routes need the Bearer key. UI routes (/config, /auth, /logs, /health,
- * /metrics, restart, update) are open from this machine only, or to a browser
- * unlocked with the API key at /ui-login. See ./access.ts.
+ * API routes need the Bearer key. UI routes (/config, /auth, /logs,
+ * /health, /metrics, restart, update) are open from this machine only,
+ * or to a browser unlocked with the API key at /ui-login. See ./access.ts.
  *
  * Proxied web app paths (webapp.enabled) use that same gate: the page
  * carries its own Proton session, but the tunnel must not be open to the
@@ -297,7 +296,6 @@ function normalizeEndpoint(path: string): string {
   return path;
 }
 
-// Metrics middleware for request tracking
 export function setupMetricsMiddleware(
   metrics: MetricsService,
 ): RequestHandler {
@@ -308,7 +306,6 @@ export function setupMetricsMiddleware(
       const endpoint = normalizeEndpoint(req.path);
       const duration = Number(process.hrtime.bigint() - startTime) / 1e9;
 
-      // Determine streaming from request body (if available)
       const streaming = req.body?.stream === true ? "true" : "false";
 
       metrics.httpRequestsTotal.inc({

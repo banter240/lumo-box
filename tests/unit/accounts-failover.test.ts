@@ -5,8 +5,8 @@ import {
 } from "../../src/auth/accounts/failover.js";
 
 /**
- * Pure failover policy (tranche 2): round-robin to the next stored account
- * on a quota-exhausted finish state, gated on multi-account config.
+ * Pure failover policy: round-robin to the next stored account on a
+ * quota-exhausted finish state, gated on multi-account config.
  */
 
 const accounts = [{ id: "a" }, { id: "b" }, { id: "c" }];
@@ -55,5 +55,42 @@ describe("decideFailover", () => {
   it("returns null when the active id is unknown to the manifest", () => {
     expect(decideFailover(true, { ...on, currentId: "ghost" })).toBeNull();
     expect(decideFailover(true, { ...on, currentId: null })).toBeNull();
+  });
+
+  it("skips accounts opted OUT of the failover rotation", () => {
+    // b is opted out: a -> c.
+    const roster = [{ id: "a" }, { id: "b", failover: false }, { id: "c" }];
+    expect(decideFailover(true, { ...on, accounts: roster })).toBe("c");
+    // Wrap-around: from c the next viable is a.
+    expect(
+      decideFailover(true, { ...on, accounts: roster, currentId: "c" }),
+    ).toBe("a");
+    // ALL others opted out → nowhere to go.
+    const solo = [{ id: "a" }, { id: "b", failover: false }];
+    expect(
+      decideFailover(true, { ...on, accounts: solo, currentId: "a" }),
+    ).toBeNull();
+    // The ACTIVE account's own flag does not disqualify the decision.
+    expect(
+      decideFailover(true, {
+        ...on,
+        accounts: [{ id: "a", failover: false }, { id: "b" }],
+        currentId: "a",
+      }),
+    ).toBe("b");
+  });
+
+  it("still skips opted-out accounts that are ALSO depleted", () => {
+    const roster = [{ id: "a" }, { id: "b", failover: false }, { id: "c" }];
+    expect(
+      decideFailover(true, {
+        ...on,
+        accounts: roster,
+        candidates: [
+          { id: "c", depleted: true },
+          { id: "a", depleted: true },
+        ],
+      }),
+    ).toBeNull(); // b opted out, c depleted → nobody left
   });
 });
