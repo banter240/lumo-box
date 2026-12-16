@@ -17,10 +17,12 @@ import {
   setupAuthMiddleware,
   setupReadyMiddleware,
 } from "../../src/api/middleware.js";
+import { createUiSession, hasValidBearer } from "../../src/api/access.js";
 import { setDataDir } from "../../src/app/paths.js";
 import { getUpdatesConfig } from "../../src/app/config.js";
 import { listen, closeServer } from "../helpers/listen.js";
 import type { Application } from "../../src/app/index.js";
+import { connect } from "net";
 
 describe("config page", () => {
   let server: Server;
@@ -41,6 +43,7 @@ describe("config page", () => {
     app.use(setupReadyMiddleware(() => false));
     app.use(
       createConfigRouter(mockApp, {
+        hasBearerAuth: (req) => hasValidBearer(req, "test-key"),
         onSaved: () => {
           saved = true;
         },
@@ -99,6 +102,53 @@ describe("config page", () => {
       "Reset all visible fields to defaults? This does not save",
     );
     expect(html).not.toContain("super-secret-key");
+  });
+
+  it("secret export requires bearer re-auth when not local", async () => {
+    // fetch() (node >=18.19) discards a spoofed Host header, so raw
+    // sockets carry the request — that is the only way to make the
+    // server see a non-loopback Host from a loopback socket.
+    const port = Number(new URL(baseUrl).port);
+    const rawGet = (headers: string[][]) =>
+      new Promise<string>((resolve, reject) => {
+        const sock = connect(port, "127.0.0.1");
+        sock.on("error", reject);
+        let buf = "";
+        sock.on("data", (chunk) => (buf += chunk.toString()));
+        sock.on("end", () => resolve(buf));
+        sock.on("connect", () => {
+          const lines = headers.map(([k, v]) => `${k}: ${v}`).join("\r\n");
+          sock.write(
+            `GET /v1/config/export?secrets=true HTTP/1.1\r\nHost: box.lan:${port}\r\n${lines}\r\nConnection: close\r\n\r\n`,
+          );
+        });
+      });
+
+    const session = `lumo_box_ui=${createUiSession()}`;
+    const body = await rawGet([["Cookie", session]]);
+    expect(body).toContain("403");
+    expect(body).not.toContain("super-secret-key");
+
+    const wrongKey = await rawGet([
+      ["Cookie", session],
+      ["Authorization", "Bearer not-the-key"],
+    ]);
+    expect(wrongKey).toContain("403");
+
+    const ok = await rawGet([
+      ["Cookie", session],
+      ["Authorization", "Bearer test-key"],
+    ]);
+    expect(ok).toContain("200");
+    expect(ok).toContain("super-secret-key");
+
+    const plain = await fetch(`${baseUrl}/v1/config/export?secrets=false`, {
+      headers: { Cookie: session },
+    });
+    expect(plain.status).toBe(200);
+    expect(JSON.stringify(await plain.json())).not.toContain(
+      "super-secret-key",
+    );
   });
 
   it("never returns the API key", async () => {

@@ -26,7 +26,7 @@ import { resolveDataPath, PROJECT_ROOT } from "../app/paths.js";
 import { isInstallStale, isBuildStale } from "../app/staleness.js";
 import { getConfigPath } from "../app/config-file.js";
 import { logger } from "../app/logger.js";
-import { isLoopbackHostname } from "./access.js";
+import { hasValidBearer, isLoopbackHostname } from "./access.js";
 import { isWebappRequestPath } from "./routes/webapp.js";
 import {
   createWebappSigninRouter,
@@ -293,6 +293,7 @@ export class APIServer {
     this.expressApp.use(createLogsRouter());
     this.expressApp.use(
       createConfigRouter(this.app, {
+        hasBearerAuth: (req) => hasValidBearer(req, this.serverConfig.apiKey),
         onSaved: () => {
           restartAfterConfigSave(this.httpServer, this.plainApiServer);
         },

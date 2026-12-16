@@ -54,6 +54,9 @@ import type { Application } from "../../app/index.js";
 const allowSave = createAttemptGate(AUTH.CONFIG_SAVE_MAX_ATTEMPTS);
 
 export interface ConfigRouterHooks {
+  /** Per-request re-auth for secret-sensitive actions. True = the caller
+   * presented the API key on THIS request (Bearer header). */
+  hasBearerAuth?: (req: Request) => boolean;
   onSaved?: () => void;
   /** Stop the server for good — no respawn, unlike onSaved's restart. */
   onShutdown?: () => void;
@@ -69,6 +72,12 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       width: min(92vw, 46rem); max-height: 86vh;
     }
     .io-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+    .io-key-row { margin: 0.5rem 0 0; }
+    .io-key-row input {
+      width: 100%; padding: 0.45rem 0.6rem; border-radius: 6px;
+      border: 1px solid var(--line); background: var(--card, #1d1a26);
+      color: var(--text); font: 600 0.85rem/1.2 system-ui, sans-serif;
+    }
     .io-dialog h3 { margin: 0 0 0.25rem; }
     .io-dialog textarea {
       width: 100%; resize: vertical; font-family: monospace; font-size: 0.75rem;
@@ -323,6 +332,9 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
     <p id="ioHint" class="hint"></p>
     <textarea id="ioText" rows="13" spellcheck="false"></textarea>
     <label id="ioSecretsLbl" class="io-label"><input type="checkbox" id="ioSecrets"> Include secrets (API key, GitHub token) in plaintext</label>
+  <div id="ioKeyRow" class="io-key-row" hidden>
+    <input type="password" id="ioKey" autocomplete="off" placeholder="Confirm with your API key">
+  </div>
     <pre id="ioReport" class="io-report" hidden></pre>
     <div class="dialog-actions">
       <button type="button" id="ioCopy" class="secondary" hidden>Copy</button>
@@ -333,6 +345,7 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
   </dialog>
   <script>
     const CATEGORIES = ${JSON.stringify(CONFIG_CATEGORIES)};
+    const LOCAL_UI = ${localUi ? "true" : "false"};
     const DEPS = ${JSON.stringify(FIELD_DEPENDENCIES)};
     const statusEl = document.getElementById('status');
     const formEl = document.getElementById('form');
@@ -927,6 +940,8 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
     const ioTextEl = document.getElementById('ioText');
     const ioSecretsLbl = document.getElementById('ioSecretsLbl');
     const ioSecretsEl = document.getElementById('ioSecrets');
+    const ioKeyRow = document.getElementById('ioKeyRow');
+    const ioKeyEl = document.getElementById('ioKey');
     const ioReport = document.getElementById('ioReport');
     const ioCopyBtn = document.getElementById('ioCopy');
     const ioValidateBtn = document.getElementById('ioValidate');
@@ -947,42 +962,54 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       ioHint.textContent = isExport
         ? 'Snapshot of every setting that differs from the defaults. Copy it somewhere safe, or paste it into another instance. '
           + 'With secrets unchecked, tokens stay private but must be re-entered on the target.'
+          + (LOCAL_UI ? ' On this machine, secrets export freely.' : ' Exporting secrets additionally asks for the API key.')
         : 'Paste an exported snapshot, then Validate to preview what would change. Apply merges it into your config '
           + '(existing local values are kept unless the snapshot sets them).';
       ioSecretsLbl.style.display = isExport ? '' : 'none';
       ioCopyBtn.hidden = !isExport;
       ioValidateBtn.hidden = isExport;
       ioApplyBtn.hidden = isExport;
+      ioSecretsEl.checked = false;
+      ioKeyRow.hidden = true;
+      ioKeyEl.value = '';
       ioTextEl.value = '';
       ioReport.hidden = true;
       ioReport.textContent = '';
       ioDialog.showModal();
     }
 
-    exportBtn.addEventListener('click', async () => {
-      openIo('export');
+    async function runExport() {
       try {
-        const res = await fetch('/v1/config/export?secrets=' + (ioSecretsEl.checked ? 'true' : 'false'));
+        const wantSecrets = ioSecretsEl.checked;
+        // Loopback exports secrets without a key (server-side rule); the
+        // key prompt only guards remote, cookie-unlocked sessions.
+        const key = wantSecrets && !LOCAL_UI ? ioKeyEl.value.trim() : '';
+        if (wantSecrets && !LOCAL_UI && !key) {
+          ioShowReport('Enter the API key to export secrets.', 'err');
+          return;
+        }
+        const headers = wantSecrets && key ? { 'Authorization': 'Bearer ' + key } : {};
+        const res = await fetch('/v1/config/export?secrets=' + (wantSecrets ? 'true' : 'false'), { headers });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Export failed');
         ioTextEl.value = JSON.stringify(data, null, 2);
+        if (ioReport.hidden === false) { ioReport.hidden = true; }
       } catch (err) {
         ioShowReport(err.message || 'Export failed', 'err');
       }
+    }
+
+    exportBtn.addEventListener('click', async () => {
+      openIo('export');
+      await runExport();
     });
 
     importBtn.addEventListener('click', () => openIo('import'));
 
     ioSecretsEl.addEventListener('change', async () => {
       if (ioMode !== 'export') return;
-      try {
-        const res = await fetch('/v1/config/export?secrets=' + (ioSecretsEl.checked ? 'true' : 'false'));
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Export failed');
-        ioTextEl.value = JSON.stringify(data, null, 2);
-      } catch (err) {
-        ioShowReport(err.message || 'Export failed', 'err');
-      }
+      ioKeyRow.hidden = !ioSecretsEl.checked;
+      await runExport();
     });
 
     ioCopyBtn.addEventListener('click', async () => {
@@ -1099,6 +1126,13 @@ export function createConfigRouter(
       return;
     }
     const includeSecrets = req.query.secrets === "true";
+    if (includeSecrets && !isLocalRequest(req) && !hooks.hasBearerAuth?.(req)) {
+      res.status(403).json({
+        error:
+          "Exporting secrets requires re-authentication. Unlock locally or send the API key as a Bearer header on this request.",
+      });
+      return;
+    }
     const defaults = loadDefaultsYaml();
     const user = loadConfigYaml();
     const snapshot = buildConfigSnapshot(
