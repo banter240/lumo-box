@@ -1,3 +1,21 @@
+## [1.2.0-dev.3](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.2...v1.2.0-dev.3) (2026-12-16)
+
+### Features
+
+* feat(auth,quota): multi-account — several Proton accounts in one box
+* feat(auth): roster card — final design
+* feat(config): confirm-before-apply on import — apply shows what it will merge
+* feat(config): re-auth for the secrets export — a session cookie alone must not leak credentials
+* feat(failover): default account — a pinned main account every failover returns to
+* feat(quota,nav): balanced failover strategy with jittered switches; labeled nav groups
+* feat(quota): live probe gates 429 retries — drained buckets fail fast into failover
+* feat(quota): probe-driven failover — live ping before committing; quota-live reload loop fixed
+* feat(quota): resume-lock hysteresis — buckets stay locked until meaningful recovery
+* feat(quota): trickle sensing, hunt wind-down, and ledger hardening
+* feat(turns): teach agents to batch tool calls — fewer quota messages
+* feat(ui,metrics): usage merges into the account roster; turn counter by finish state
+* feat(ui,nav): adaptive page widths, regrouped nav rail, single roster render path
+
 ## [1.2.0-dev.2](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.1...v1.2.0-dev.2) (2026-12-14)
 
 ### Features
