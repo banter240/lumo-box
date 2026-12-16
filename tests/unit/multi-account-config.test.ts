@@ -51,6 +51,8 @@ describe("multiAccount config schema", () => {
       enabled: false,
       maxAccounts: 3,
       failoverOnQuota: false,
+      strategy: "sequential",
+      balanceThreshold: 50,
       refreshInactive: true,
       resumeLitePercent: 40,
       resumeMaxPercent: 40,

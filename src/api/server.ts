@@ -80,6 +80,7 @@ import {
   resetSkillRuntime as stopSkillRuntime,
 } from "../skills/runtime.js";
 import { VERSION } from "../app/version.js";
+import { backoffSleep } from "../lumo-client/pacer.js";
 import type { PlanName } from "../auth/accounts/plans.js";
 import {
   bucketForModelTier,
@@ -469,6 +470,8 @@ export class APIServer {
       ...(this.multiAccountEnabledSafe()
         ? { accountFailover: () => this.attemptQuotaFailover() }
         : {}),
+      // Balanced drain: switch opportunistically after turns end.
+      maybeRebalance: () => this.maybeRebalanceAfterTurn(),
       // Reservation-floor pre-flight (works in BOTH modes: a lone account
       // with a floor renders the same 429 Proton would send, so agents
       // back off instead of burning the reserved quota). Degrades to null
@@ -528,6 +531,108 @@ export class APIServer {
   }
 
   /**
+   * Balanced drain (strategy = balanced): after a turn completes, switch
+   * to whichever account leads the active one's remaining quota by
+   * balanceThreshold — the roster wears down together instead of the
+   * active account being drained to its floor first. Fire-and-forget;
+   * no-ops on sequential strategy, single-account mode, or when requests
+   * are still in flight (a switch re-boots the session and would abort
+   * concurrent streams).
+   */
+  private maybeRebalanceAfterTurn(): void {
+    if (this.rebalanceRunning) return;
+    this.rebalanceRunning = true;
+    void (async () => {
+      try {
+        const config = getMultiAccountConfig();
+        if (!config.enabled || config.strategy !== "balanced") return;
+        // Human pacing: decide AFTER a short wait, not on the same
+        // millisecond the turn ended, and fuzz the threshold so switches
+        // never fire at an identical quota lead (±20% per check).
+        const delayMs = 30_000 + Math.random() * 90_000;
+        await backoffSleep(delayMs);
+        if (!this.queue.idle()) return;
+        const threshold = Math.round(
+          config.balanceThreshold * (0.8 + Math.random() * 0.4),
+        );
+        const store = this.app.getAccountStore();
+        const accounts = await store.list();
+        const currentId = this.app.getActiveAccountId();
+        if (!currentId || accounts.length < 2) return;
+        const tracker = this.app.getQuotaTracker();
+        const current = tracker?.snapshot(currentId);
+        const myMax = current?.buckets.max.remaining ?? null;
+        const myLite = current?.buckets.lite.remaining ?? null;
+        const myBest =
+          typeof myMax === "number"
+            ? myMax
+            : typeof myLite === "number"
+              ? myLite
+              : null;
+        if (myBest === null) return;
+        const target = accounts
+          .filter(
+            (a) =>
+              a.id !== currentId &&
+              a.failover !== false &&
+              !tracker?.isBucketLocked(a.id, "max") &&
+              !tracker?.isBucketLocked(a.id, "lite"),
+          )
+          .map((a) => {
+            const snap = tracker ? tracker.snapshot(a.id) : null;
+            const rem =
+              typeof snap?.buckets.max?.remaining === "number"
+                ? snap.buckets.max.remaining
+                : typeof snap?.buckets.lite?.remaining === "number"
+                  ? snap.buckets.lite.remaining
+                  : null;
+            return { id: a.id, rem };
+          })
+          .filter(
+            (c): c is { id: string; rem: number } =>
+              c.rem !== null && c.rem - myBest >= threshold,
+          )
+          .sort((x, y) => y.rem - x.rem)[0];
+        if (!target) return;
+        // Live probe before committing: a stale ledger entry must not
+        // bounce the session onto a drained account.
+        const live = await this.app.probeAccountQuota(target.id);
+        const liveRem =
+          typeof live?.max === "number"
+            ? live.max
+            : typeof live?.lite === "number"
+              ? live.lite
+              : null;
+        if (liveRem === null || liveRem - myBest < threshold) {
+          logger.info(
+            { accountId: target.id, liveRem, myBest },
+            "Balanced switch aborted: live probe below threshold",
+          );
+          return;
+        }
+        await store.activate(target.id);
+        await this.app.applyVaultAuth(target.id);
+        this.refreshAuthBindings();
+        broadcastAccountSwitched(target.id);
+        getMetrics()?.accountFailoversTotal.inc({
+          from: currentId,
+          to: target.id,
+          reason: "balanced",
+        });
+        logger.info(
+          { from: currentId, to: target.id, lead: liveRem - myBest },
+          "Balanced strategy: switched active account",
+        );
+      } catch (error) {
+        logger.warn({ error }, "Balanced rebalance check failed");
+      } finally {
+        this.rebalanceRunning = false;
+      }
+    })();
+  }
+  private rebalanceRunning = false;
+
+  /**
    * Quota failover: pick the next stored account (round-robin after the
    * active one), activate it, re-boot the session, refresh all bindings
    * and broadcast the switch to webapp tabs. Returns the new account id
@@ -570,7 +675,15 @@ export class APIServer {
             tracker?.isBucketLocked(a.id, "lite") ||
             isBucketDepletedForBox(snap?.buckets.max, a.floors?.max) ||
             isBucketDepletedForBox(snap?.buckets.lite, a.floors?.lite);
-          return { id: a.id, depleted: Boolean(dead) };
+          // Balanced pick basis: whichever message bucket still has a
+          // known remaining (max preferred — the richer bucket).
+          const remaining =
+            typeof snap?.buckets.max?.remaining === "number"
+              ? snap.buckets.max.remaining
+              : typeof snap?.buckets.lite?.remaining === "number"
+                ? snap.buckets.lite.remaining
+                : null;
+          return { id: a.id, depleted: Boolean(dead), remaining };
         });
         const nextId = decideFailover(true, {
           config,

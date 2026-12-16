@@ -459,6 +459,15 @@ const COPY: Record<string, FieldCopy> = {
     label: "Failover on quota",
     hint: "Auto-activate the next stored account when upstream says quota exhausted.",
   },
+  "auth.multiAccount.strategy": {
+    label: "Failover strategy",
+    hint: "Which account a quota failover picks. sequential = roster order; balanced = the fullest account, so the roster wears down evenly.",
+    choices: ["sequential", "balanced"],
+  },
+  "auth.multiAccount.balanceThreshold": {
+    label: "Balance threshold",
+    hint: "Under strategy = balanced: minimum remaining-quota lead (messages) another account needs before it takes over after a turn.",
+  },
   "auth.multiAccount.refreshInactive": {
     label: "Refresh inactive accounts",
     hint: "Background token refresh for all stored accounts; rotating refresh tokens die otherwise.",

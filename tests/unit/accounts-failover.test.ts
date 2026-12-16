@@ -93,4 +93,90 @@ describe("decideFailover", () => {
       }),
     ).toBeNull(); // b opted out, c depleted → nobody left
   });
+
+  it("skips depleted accounts (the classic case)", () => {
+    const roster = [{ id: "a" }, { id: "b" }, { id: "c" }];
+    expect(
+      decideFailover(true, {
+        ...on,
+        accounts: roster,
+        candidates: [{ id: "b", depleted: true }],
+      }),
+    ).toBe("c");
+    expect(
+      decideFailover(true, {
+        ...on,
+        accounts: roster,
+        candidates: [
+          { id: "b", depleted: true },
+          { id: "c", depleted: true },
+        ],
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("decideFailover — balanced strategy", () => {
+  const balanced: FailoverDecision = {
+    ...on,
+    config: { enabled: true, failoverOnQuota: true, strategy: "balanced" },
+  };
+
+  it("picks the account with the most remaining quota", () => {
+    expect(
+      decideFailover(true, {
+        ...balanced,
+        candidates: [
+          { id: "b", remaining: 120 },
+          { id: "c", remaining: 900 },
+        ],
+      }),
+    ).toBe("c");
+  });
+
+  it("ignores remaining data for depleted or opted-out accounts", () => {
+    expect(
+      decideFailover(true, {
+        ...balanced,
+        accounts: [{ id: "a" }, { id: "b", failover: false }, { id: "c" }],
+        candidates: [
+          { id: "b", remaining: 999 },
+          { id: "c", remaining: 10, depleted: true },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it("breaks exact ties randomly, never outside the tied set", () => {
+    const picks = new Set<string>();
+    for (let i = 0; i < 200 && picks.size < 2; i++) {
+      picks.add(
+        decideFailover(true, {
+          ...balanced,
+          candidates: [
+            { id: "b", remaining: 500 },
+            { id: "c", remaining: 500 },
+          ],
+        }) ?? "",
+      );
+    }
+    expect([...picks].every((p) => p === "b" || p === "c")).toBe(true);
+    expect(picks.size).toBe(2); // randomness exercised both options
+  });
+
+  it("falls back to roster order without remaining data", () => {
+    expect(decideFailover(true, balanced)).toBe("b");
+  });
+
+  it("unknown remaining never beats a known value", () => {
+    expect(
+      decideFailover(true, {
+        ...balanced,
+        candidates: [
+          { id: "b", remaining: null },
+          { id: "c", remaining: 1 },
+        ],
+      }),
+    ).toBe("c");
+  });
 });

@@ -188,6 +188,9 @@ export async function runCompletionAndPersist(
   getMetrics()?.turnsTotal.inc({
     finish_state: result.finishState ?? "unknown",
   });
+  // Balanced drain: opportune moment to hand the lead to a fuller
+  // account (fire-and-forget; no-ops unless strategy = balanced).
+  deps.maybeRebalance?.();
   return result;
 }
 

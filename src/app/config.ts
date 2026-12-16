@@ -262,6 +262,17 @@ export const multiAccountConfigSchema = z.object({
   // Off by default: a surprise account switch mid-conversation changes the
   // user's Lumo identity — opting in is the safer default.
   failoverOnQuota: z.boolean().default(false),
+  // Failover target selection. "sequential" walks the roster in manifest
+  // order (oldest behavior). "balanced" always aims for the account with
+  // the MOST remaining quota in the relevant bucket, switching when a
+  // rested or barely-used account leads the active one by
+  // balanceThreshold — the roster drains together instead of one account
+  // being sucked dry at a time.
+  strategy: z.enum(["sequential", "balanced"]).default("sequential"),
+  // Minimum remaining-quota lead (messages) that lets a non-active
+  // account take over under "balanced". A switch costs a session reboot,
+  // so micro-flapping is priced out.
+  balanceThreshold: z.number().int().min(1).max(1000).default(50),
   // Background token refresh for ALL stored accounts (rotating refresh
   // tokens die otherwise).
   refreshInactive: z.boolean().default(true),
@@ -326,6 +337,8 @@ const authConfigSchema = z.object({
     enabled: false,
     maxAccounts: 3,
     failoverOnQuota: false,
+    strategy: "sequential",
+    balanceThreshold: 50,
     refreshInactive: true,
     resumeLitePercent: 40,
     resumeMaxPercent: 40,

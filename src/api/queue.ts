@@ -121,6 +121,16 @@ export class RequestQueue {
     return pending - this.gate.waiting();
   }
 
+  /** True when no task holds a concurrency slot and none is queued. */
+  idle(): boolean {
+    if (this.gate.inFlight() > 0) return false;
+    if (this.unkeyed.size > 0 || this.unkeyed.pending > 0) return false;
+    for (const lane of this.lanes.values()) {
+      if (lane.size > 0 || lane.pending > 0) return false;
+    }
+    return true;
+  }
+
   async waitForIdle(): Promise<void> {
     // Lane-idle implies the pipeline drained: a task waiting on the global
     // cap still counts as pending in its lane. Loop because new tasks can

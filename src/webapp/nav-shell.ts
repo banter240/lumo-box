@@ -81,38 +81,41 @@ const NAV_ICON_UPDATE = svg(
 /** Labeled section headers in the rail, visible only when expanded
  * (the collapsed 52px rail shows icons only). */
 const NAV_GROUP_LABELS: Record<string, string> = {
-  webapp: "In this app",
+  proton: "Proton",
+  box: "Box",
   community: "Community",
   system: "System",
 };
 
-/** Server actions per host. Every host gets the SAME set — only the
- * active item is highlighted. Items are grouped into labeled sections
- * so the rail scans in blocks; empty groups render nothing. */
-function actionsMarkup(actions: NavAction[]): string {
-  const groups: { key: string; items: string[] }[] = [];
+interface NavGroup {
+  key: string;
+  items: string[];
+}
+
+/** Populated by the get_account_list bridge command; switching calls
+ * set_active_account, which broadcasts so all tabs re-sign-in. */
+function switcherMarkup(actions: NavAction[]): string[] {
+  return actions.includes("accountswitch")
+    ? [
+        `<button type="button" class="box-nav-item box-nav-chip" id="accountChip" hidden aria-label="Switch account" title="Switch account">${NAV_ICON_ACCOUNT}<span class="box-nav-label">Switch account</span></button>`,
+      ]
+    : [];
+}
+
+/** Community + System groups; the static Proton/Box groups live in
+ * buildMarkup so the webapp link and its switcher share one group. */
+function actionGroups(actions: NavAction[]): NavGroup[] {
+  const groups: NavGroup[] = [];
   const push = (key: string, ...items: string[]) => {
     const have = items.filter(Boolean);
     if (have.length) groups.push({ key, items: have });
   };
-
-  const switcher: string[] = [];
-  if (actions.includes("accountswitch")) {
-    // Populated by the get_account_list bridge command; switching calls
-    // set_active_account, which broadcasts so all tabs re-sign-in.
-    switcher.push(
-      `<button type="button" class="box-nav-item box-nav-chip" id="accountChip" hidden aria-label="Switch account" title="Switch account">${NAV_ICON_ACCOUNT}<span class="box-nav-label">Switch account</span></button>`,
-    );
-  }
-  push("webapp", ...switcher);
   push(
     "community",
     `<a class="box-nav-item" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">${NAV_ICON_GITHUB}<span class="box-nav-label">GitHub</span></a>`,
     `<a class="box-nav-item" href="${DISCORD_URL}" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord">${NAV_ICON_DISCORD}<span class="box-nav-label">Discord</span></a>`,
     `<a class="box-nav-item" href="${FLUXER_URL}" target="_blank" rel="noopener noreferrer" aria-label="Fluxer" title="Fluxer">${NAV_ICON_FLUXER}<span class="box-nav-label">Fluxer</span></a>`,
   );
-  // System group: box operation surfaces. Logs leads (highest-affinity
-  // link), then updates, theme, and the power actions.
   const system: string[] = [
     `<a class="box-nav-item" data-id="${NAV_LOGS_ITEM.id}" href="${NAV_LOGS_ITEM.href}" title="${NAV_LOGS_ITEM.label}">${NAV_LOGS_ITEM.icon}<span class="box-nav-label">${NAV_LOGS_ITEM.label}</span></a>`,
   ];
@@ -142,9 +145,12 @@ function actionsMarkup(actions: NavAction[]): string {
     );
   }
   push("system", ...system);
+  return groups;
+}
 
-  // Separator + label + items per group; the label only reads when
-  // expanded.
+/** Separator + label + items per group; every group is labeled, the
+ * label only reads when expanded. */
+function renderGroups(groups: NavGroup[]): string {
   return groups
     .map(
       (g) =>
@@ -155,21 +161,29 @@ function actionsMarkup(actions: NavAction[]): string {
 
 function buildMarkup(actions: NavAction[]): string {
   const [webappItem, ...manageItems] = NAV_ITEMS;
-  return `<nav id="box-nav" aria-label="Box navigation">
-  <button type="button" id="box-nav-toggle" aria-label="Toggle navigation"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="box-nav-label">Box</span></button>
-  ${[webappItem, ...manageItems]
-    .map((item, idx) =>
-      idx === 0
-        ? // Webapp stands alone at the top — a separator, not a label,
-          // divides it from the management block below.
-          `<a class="box-nav-item" data-id="${item.id}" href="${item.href}">${item.icon}<span class="box-nav-label">${item.label}</span></a>\n  <div class="box-nav-sep"></div>`
-        : `<a class="box-nav-item" data-id="${item.id}" href="${item.href}">${item.icon}<span class="box-nav-label">${item.label}</span>${
+  const groups: NavGroup[] = [
+    {
+      key: "proton",
+      items: [
+        `<a class="box-nav-item" data-id="${webappItem.id}" href="${webappItem.href}">${webappItem.icon}<span class="box-nav-label">${webappItem.label}</span></a>`,
+        ...switcherMarkup(actions),
+      ],
+    },
+    {
+      key: "box",
+      items: manageItems.map(
+        (item) =>
+          `<a class="box-nav-item" data-id="${item.id}" href="${item.href}">${item.icon}<span class="box-nav-label">${item.label}</span>${
             // The Account item doubles as the session-status indicator.
             item.id === "auth" ? '<span class="box-nav-dot" hidden></span>' : ""
           }</a>`,
-    )
-    .join("\n  ")}
-  ${actionsMarkup(actions)}
+      ),
+    },
+    ...actionGroups(actions),
+  ];
+  return `<nav id="box-nav" aria-label="Box navigation">
+  <button type="button" id="box-nav-toggle" aria-label="Toggle navigation"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="box-nav-label">Box</span></button>
+  ${renderGroups(groups)}
 </nav>`;
 }
 
