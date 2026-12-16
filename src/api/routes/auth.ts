@@ -95,7 +95,7 @@ function signedInCard(method?: string, hasRoster = false): string {
     <div class="stats">
       <div class="stat">
         <div class="stat-top"><span>Lumo API</span><span class="pill pill-ok">Ready</span></div>
-        <p class="stat-note">Clients can call this server (Home Assistant, OpenCode, …). Quota lives on the <a href="/usage">Usage</a> page.</p>
+        <p class="stat-note">Clients can call this server (Home Assistant, OpenCode, …). Quota, floors and failover live in the account roster below.</p>
       </div>
     </div>
     <a class="btn" href="/config" style="width:100%">Settings</a>
@@ -178,15 +178,37 @@ function planPill(plan: string | undefined): string {
     : `<span class="pill pill-no" title="Detected at the next boot (entitlements explorer)">Plan —</span>`;
 }
 
+type QuotaSnap = ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>>;
+
 function accountsSection(
   accounts: AccountMeta[],
   activeId: string | null,
   maxAccounts: number,
   showAddForm = false,
+  quota: ((id: string) => QuotaSnap | null) | null = null,
 ): string {
-  const rows = accounts
+  // Sort: visionary-tier accounts first, the active account last —
+  // the heavy hitters lead the roster, the live one anchors it.
+  const ordered = [...accounts].sort((x, y) => {
+    const vp = (a: AccountMeta) => (a.plan === "visionary" ? 0 : 1);
+    const ap = (a: AccountMeta) => (a.id === activeId ? 1 : 0);
+    return vp(x) - vp(y) || ap(x) - ap(y);
+  });
+  const rows = ordered
     .map((a, i) => {
       const active = a.id === activeId;
+      const snap = quota ? quota(a.id) : null;
+      const bars = snap
+        ? quotaBar("Max", snap.buckets.max) +
+          quotaBar("Lite", snap.buckets.lite) +
+          quotaBar("Images", snap.buckets.images)
+        : "";
+      const nickname = a.label !== a.id;
+      const uidLine = nickname
+        ? `<details class="acct-uid"><summary title="${escapeHtml(a.id)}">UID</summary><code>${escapeHtml(a.id)}</code></details>`
+        : "";
+      const floorInput = (bucket: string, value: number | undefined) =>
+        `<div class="usage-floor"><label for="floor-${escapeHtml(a.id)}-${bucket}">${bucket} floor</label><input id="floor-${escapeHtml(a.id)}-${bucket}" class="usage-floor-input" data-bucket="${bucket}" inputmode="numeric" value="${value ?? 0}" min="0" step="1"></div>`;
       return `      <div class="acct-card${active ? " acct-active" : ""}" data-id="${escapeHtml(a.id)}">
         <div class="acct-top">
           <div class="acct-id">
@@ -203,6 +225,17 @@ function accountsSection(
         </div>
         <div class="acct-meta">
           ${planPill(a.plan)}
+          <label class="usage-failover" title="Uncheck to keep this account out of the box's failover rotation and recovery hunt — its quota stays yours alone (phone app, web)">
+            <input type="checkbox" class="usage-failover-input" ${a.failover === false ? "" : "checked"}> Failover
+          </label>
+        </div>
+        ${uidLine}
+        ${bars ? `<div class="acct-bars">${bars}</div>` : `<p class="hint" style="margin:0.5rem 0 0">No quota observed yet — the bars appear after the first request or re-probe.</p>`}
+        <div class="usage-floors">
+          ${floorInput("max", a.floors?.max)}
+          ${floorInput("lite", a.floors?.lite)}
+          ${floorInput("images", a.floors?.images)}
+          <span class="usage-saved" hidden>Saved</span>
         </div>
       </div>`;
     })
@@ -213,8 +246,11 @@ function accountsSection(
     : "Sign in with another Proton account";
   return `
     <div class="accounts">
-      <div class="acct-head"><span>Accounts</span><span class="acct-count">${accounts.length}${maxAccounts > 0 ? ` / ${maxAccounts}` : ""}</span></div>
+      <div class="acct-head"><span>Accounts · quota &amp; reservation</span><span class="acct-count">${accounts.length}${maxAccounts > 0 ? ` / ${maxAccounts}` : ""}</span></div>
+      <p class="hint" style="margin:0.3rem 0 0.2rem">Floors keep the last N messages of a bucket free for other clients (phone app, web) — the box treats anything at or below a floor as exhausted and fails over with the same rate-limit error Proton would send.</p>
+      <div class="accounts-grid">
 ${rows}
+      </div>
 ${showAddForm ? `<p class="hint" style="margin:0.5rem 0 0">Sign in below with the new account — it becomes the active one; switch back anytime via the roster.</p>` : `<button type="button" class="secondary acct-add" id="addAccountBtn" style="width:100%;margin-top:0.5rem"${full ? " disabled" : ""} title="${escapeHtml(addTitle)}">+ Add account</button>`}
     </div>`;
 }
@@ -268,8 +304,7 @@ list.addEventListener('click',function(ev){
 })();`;
 
 /** CSS shared by every quota surface (/auth cards + /usage cards) so the
- * pages cannot drift apart. Must sit ABOVE the USAGE_CSS const that
- * interpolates it (TS init order). */
+ * surface so pages cannot drift apart. */
 const SHARED_QUOTA_CSS = `
     .pill { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.18rem 0.5rem; border-radius: 999px; }
     .pill-ok { background: var(--ok-soft); color: var(--ok); }
@@ -289,58 +324,6 @@ const SHARED_QUOTA_CSS = `
     .qbar-dead { background: var(--muted); }
     .qbar-num { font: 600 0.74rem/1 system-ui, sans-serif; color: var(--text); white-space: nowrap; }
 `;
-
-// ── Usage page (quota + reservation floors) ──────────────────────────
-
-const USAGE_CSS = `${SHARED_QUOTA_CSS}
-    .usage-card { border: 1px solid var(--line); border-radius: 10px; padding: 0.75rem 0.85rem; margin: 0.6rem 0; background: var(--card, #1d1a26); }
-    .usage-card.acct-active { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok-soft); }
-    .usage-top { display: flex; align-items: center; gap: 0.5rem; }
-    .usage-top .acct-name { font-weight: 650; font-size: 0.95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11rem; }
-    .usage-top .pill { margin-left: auto; }
-    .usage-failover { margin-left: auto; font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--muted); display: flex; align-items: center; gap: 0.3rem; cursor: pointer; }
-    .usage-failover input { accent-color: var(--ok); }
-    .usage-floors { display: flex; gap: 0.6rem; margin-top: 0.6rem; flex-wrap: wrap; align-items: flex-end; }
-    .usage-floor { display: flex; flex-direction: column; gap: 0.2rem; }
-    .usage-floor label { font: 600 0.68rem/1 system-ui, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
-    .usage-floor input { width: 5.5rem; padding: 0.3rem 0.45rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card, #1d1a26); color: var(--text); font: 600 0.82rem/1.2 system-ui, sans-serif; }
-    .usage-saved { font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--ok); align-self: center; }
-`;
-
-/** One usage card: live quota bars + three floor number inputs + Save.
- * The floor value rides data-current so the bind can skip unchanged
- * saves; data-id addresses the POST route. */
-function usageCard(
-  a: AccountMeta,
-  snap: ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>>,
-  activeId: string | null,
-): string {
-  const active = a.id === activeId;
-  const bars = snap
-    ? quotaBar("Max", snap.buckets.max) +
-      quotaBar("Lite", snap.buckets.lite) +
-      quotaBar("Images", snap.buckets.images)
-    : "";
-  const floorInput = (bucket: string, value: number | undefined) =>
-    `<div class="usage-floor"><label for="floor-${escapeHtml(a.id)}-${bucket}">${bucket} floor</label><input id="floor-${escapeHtml(a.id)}-${bucket}" class="usage-floor-input" data-bucket="${bucket}" inputmode="numeric" value="${value ?? 0}" min="0" step="1"></div>`;
-  return `<div class="usage-card${active ? " acct-active" : ""}" data-id="${escapeHtml(a.id)}">
-    <div class="usage-top">
-      <span class="acct-name">${escapeHtml(a.label)}</span>
-      ${active ? `<span class="pill pill-ok">Active</span>` : ""}
-      ${a.plan ? planPill(a.plan) : ""}
-      <label class="usage-failover" title="Uncheck to keep this account out of the box's failover rotation and recovery hunt — its quota stays yours alone (phone app, web)">
-        <input type="checkbox" class="usage-failover-input" ${a.failover === false ? "" : "checked"}> Failover
-      </label>
-    </div>
-    ${bars ? `<div class="acct-bars">${bars}</div>` : `<p class="hint" style="margin:0.5rem 0 0">No quota observed yet — the bars appear after the first request or re-probe.</p>`}
-    <div class="usage-floors">
-      ${floorInput("max", a.floors?.max)}
-      ${floorInput("lite", a.floors?.lite)}
-      ${floorInput("images", a.floors?.images)}
-      <span class="usage-saved" hidden>Saved</span>
-    </div>
-  </div>`;
-}
 
 /** Usage page bind: the failover checkbox posts directly; the floor
  * inputs debounce per card (spinner arrows fire rapid changes) and
@@ -383,7 +366,7 @@ document.addEventListener('change', function(ev) {
   if (!t || !t.classList) return;
   if (t.classList.contains('usage-failover-input')) {
     t.disabled = true;
-    fetch('/auth/accounts/' + encodeURIComponent(t.closest('.usage-card').getAttribute('data-id')) + '/failover', {
+    fetch('/auth/accounts/' + encodeURIComponent(t.closest('.acct-card').getAttribute('data-id')) + '/failover', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled: t.checked })
@@ -395,7 +378,7 @@ document.addEventListener('change', function(ev) {
     return;
   }
   if (t.classList.contains('usage-floor-input')) {
-    var card = t.closest('.usage-card');
+    var card = t.closest('.acct-card');
     if (!card) return;
     clearTimeout(card.__floorTimer);
     card.__floorTimer = setTimeout(function(){ saveFloors(card); }, 600);
@@ -418,7 +401,7 @@ function apply(d){
   if(d.activeId!==undefined&&String(d.activeId)!==String(pageActive)){location.reload();return;}
   var list=d.accounts||[];
   for(var i=0;i<list.length;i++){
-    var row=document.querySelector('.acct-card[data-id="'+CSS.escape(list[i].id)+'"] .acct-bars, .usage-card[data-id="'+CSS.escape(list[i].id)+'"] .acct-bars');
+    var row=document.querySelector('.acct-card[data-id="'+CSS.escape(list[i].id)+'"] .acct-bars');
     if(row){row.innerHTML=list[i].bars;}
   }
 }
@@ -440,6 +423,9 @@ function renderAuthPage(state: {
   maxAccounts?: number;
   /** Render the sign-in card under the roster (/auth?add=1). */
   showAddForm?: boolean;
+  quota?: (
+    id: string,
+  ) => ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>> | null;
 }): string {
   const extraCss = `
     .fail { margin: 1.15rem 0 0; border-top: 1px solid var(--line); padding-top: 0.95rem; }
@@ -475,6 +461,29 @@ function renderAuthPage(state: {
     .acct-ctl { display: flex; align-items: center; gap: 0.35rem; flex: none; margin-left: auto; }
     .acct-ctl button { padding: 0.22rem 0.55rem; font-size: 0.76rem; margin-top: 0; width: auto; }
     .acct-meta { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.5rem; }
+    .accounts-grid { display: grid; grid-template-columns: 1fr; gap: 0.6rem; }
+    @media (min-width: 48rem) { .accounts-grid { grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); } }
+    .acct-card { padding: 0.75rem 0.85rem; border-radius: 10px; margin: 0; }
+    .acct-uid { margin-top: 0.45rem; font-size: 0.72rem; color: var(--muted); }
+    .acct-uid > summary {
+      cursor: pointer; list-style: none; font-weight: 600; letter-spacing: 0.03em;
+    }
+    .acct-uid > summary::-webkit-details-marker { display: none; }
+    .acct-uid > summary::after { content: ' ▾'; font-weight: 500; }
+    .acct-uid[open] > summary::after { content: ' ▴'; }
+    .acct-uid code {
+      display: block; margin-top: 0.3rem; font-size: 0.72rem;
+      word-break: break-all; color: var(--text);
+      background: rgba(109, 74, 255, 0.08); padding: 0.3rem 0.45rem;
+      border-radius: 6px; user-select: all;
+    }
+    .usage-floors { display: flex; gap: 0.6rem; margin-top: 0.6rem; flex-wrap: wrap; align-items: flex-end; }
+    .usage-floor { display: flex; flex-direction: column; gap: 0.2rem; }
+    .usage-floor label { font: 600 0.68rem/1 system-ui, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .usage-floor input { width: 5.5rem; padding: 0.3rem 0.45rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card, #1d1a26); color: var(--text); font: 600 0.82rem/1.2 system-ui, sans-serif; }
+    .usage-failover { font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--muted); display: flex; align-items: center; gap: 0.3rem; cursor: pointer; }
+    .usage-failover input { accent-color: var(--ok); }
+    .usage-saved { font: 600 0.74rem/1.2 system-ui, sans-serif; color: var(--ok); align-self: center; }
     ${SHARED_QUOTA_CSS}
   `;
   const inner = state.loggedIn
@@ -485,7 +494,11 @@ function renderAuthPage(state: {
               state.activeId ?? null,
               state.maxAccounts ?? 0,
               state.showAddForm,
-            ) + `<script>${ACCOUNTS_BIND}</script>`
+              state.quota ?? null,
+            ) +
+            `<script>${ACCOUNTS_BIND}</script>` +
+            `<script>${USAGE_BIND}</script>` +
+            `<script>${QUOTA_LIVE_BIND}</script>`
           : ""
       }` +
       (state.showAddForm
@@ -801,6 +814,9 @@ export function createAuthRouter(
                 activeId: accountsBlock.activeId,
                 maxAccounts: multiAccount.maxAccounts,
               }
+            : {}),
+          ...(hooks.accountQuota && multiAccount.enabled
+            ? { quota: hooks.accountQuota }
             : {}),
           ...(addRequested &&
           accountsBlock &&
@@ -1344,34 +1360,10 @@ export function createAuthRouter(
 
   // ── Usage page (quota + reservation floors) ──────────────────────
 
-  router.get("/usage", async (req: Request, res: Response) => {
-    if (!deps.authManager?.getProvider().isValid()) {
-      res.redirect("/auth");
-      return;
-    }
-    const accounts = await listKnownAccounts(hooks);
-    const activeId = await currentActiveId(hooks);
-    const cards = accounts
-      .map((a) => {
-        const snap = hooks.accountQuota?.(a.id) ?? null;
-        return usageCard(a, snap, activeId);
-      })
-      .join("");
-    res.type("html").send(
-      htmlPage({
-        title: "Usage · lumo-box",
-        body: `<div class="card">
-          <p class="signed-kicker">Usage</p>
-          <h2 class="signed-title">Quota &amp; reservation</h2>
-          <p class="hint">Live quota per bucket and your reservation floors. A floor keeps the last N messages of a bucket free for other clients (phone app, web) — the box treats anything at or below it as exhausted and fails over / answers with the same rate-limit error Proton would send.</p>
-          ${cards || `<p class="hint">No accounts yet — <a href="/auth">sign in first</a>.</p>`}
-        </div><span hidden data-page-active="${escapeHtml(activeId ?? "")}"></span><script>${USAGE_BIND}</script><script>${QUOTA_LIVE_BIND}</script>`,
-        extraCss: USAGE_CSS,
-        page: "usage",
-        version: VERSION,
-        localUi: isLocalRequest(req),
-      }),
-    );
+  // Usage merged into the account roster on /auth (single surface: quota
+  // bars, floors, failover toggle per account). Old links redirect.
+  router.get("/usage", (req: Request, res: Response) => {
+    res.redirect("/auth");
   });
 
   return router;

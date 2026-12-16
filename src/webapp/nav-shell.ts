@@ -9,11 +9,6 @@
 const svg = (paths: string): string =>
   `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
-/** Usage icon: meter bars mark. */
-const NAV_ICON_USAGE = svg(
-  '<path d="M12 3v4M12 17v4M5 8l2 4-2 4M19 8l-2 4 2 4"/><path d="M9 12h6"/>',
-);
-
 // Brand icons (Discord, Fluxer) are filled silhouettes touching the
 // viewBox edges by design — overflow is visible-safe so they do not clip.
 
@@ -52,7 +47,6 @@ export type NavAction =
 export const NAV_ITEMS = [
   { id: "lumo", label: "Lumo webapp", href: "/", icon: NAV_ICON_LUMO },
   { id: "auth", label: "Account", href: "/auth", icon: NAV_ICON_ACCOUNT },
-  { id: "usage", label: "Usage", href: "/usage", icon: NAV_ICON_USAGE },
   { id: "config", label: "Settings", href: "/config", icon: NAV_ICON_SETTINGS },
   { id: "logs", label: "Logs", href: "/logs", icon: NAV_ICON_LOGS },
 ] as const;

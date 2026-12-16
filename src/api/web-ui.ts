@@ -180,7 +180,7 @@ export function htmlPage(options: {
   body: string;
   wide?: boolean;
   extraCss?: string;
-  page: "auth" | "config" | "logs" | "usage";
+  page: "auth" | "config" | "logs";
   version?: string;
   /** Served to this machine: the UI-lock button is not rendered (loopback
    *  is trusted without a key). */
@@ -213,7 +213,7 @@ export function htmlPage(options: {
 </head>
 <body>
   ${renderNavHost(
-    options.page === "usage" ? "usage" : options.page,
+    options.page === "auth" ? "auth" : options.page,
     options.localUi,
     options.webappOn ?? getWebappConfig().enabled,
   )}

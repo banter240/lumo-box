@@ -182,6 +182,12 @@ export async function runCompletionAndPersist(
     tier: options.modelTier,
     reasoning: options.enableReasoning ? "true" : "false",
   });
+  // Turn accounting: one metric per assistant response (= one billed
+  // message), keyed by how it ended. "stop" is the full-turn case the
+  // batching instructions aim to maximize per request.
+  getMetrics()?.turnsTotal.inc({
+    finish_state: result.finishState ?? "unknown",
+  });
   return result;
 }
 

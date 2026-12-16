@@ -68,6 +68,14 @@ export class MetricsService {
   // the box switched to (to). Same prefix as every other metric ("lumo_").
   readonly accountFailoversTotal: Counter;
 
+  // Turns measured by their terminal finish state. Proton bills every
+  // assistant response as a message; finish_state="stop" counts a full
+  // turn (the client-visible answer), other states are intermediate
+  // messages (tool calls) or failures. Measuring only — the batching
+  // instructions in the injected protocol aim to shrink the stop/tool_use
+  // split; this counter shows whether they pay off.
+  readonly turnsTotal: Counter;
+
   // Allowance metrics (from the final usage SSE chunk)
   readonly lumoRemainingLimits: Gauge;
   readonly lumoAppliedLimitCategory: Gauge;
@@ -226,6 +234,13 @@ export class MetricsService {
       name: `${prefix}account_failovers_total`,
       help: "Quota-failover account switches (from the exhausted account to the activated one)",
       labelNames: ["from", "to"],
+      registers: [this.registry],
+    });
+
+    this.turnsTotal = new Counter({
+      name: `${prefix}turns_total`,
+      help: "Assistant responses by terminal finish state (stop = full turn; others are tool-call intermediates or failures)",
+      labelNames: ["finish_state"],
       registers: [this.registry],
     });
 
