@@ -37,6 +37,87 @@ describe("QuotaTracker", () => {
     expect(snap.buckets.max.updatedAt).toBeGreaterThan(0);
   });
 
+  it("arms a resume-lock at the floor and unlocks at the resume target", () => {
+    const t = makeTracker();
+    // officialTotal 1000 fed by the entitlements explorer; resume 40%
+    t.observeOfficialTotals("a1", { lite: 1000 });
+    t.observe(
+      "a1",
+      { lite: 500 },
+      { floors: { lite: 2 }, resumePercent: { lite: 40 } },
+    );
+    expect(t.isBucketLocked("a1", "lite")).toBe(false);
+    // sink to the floor -> lock arms, target = ceil(40% of 1000) = 400
+    t.observe(
+      "a1",
+      { lite: 2 },
+      { floors: { lite: 2 }, resumePercent: { lite: 40 } },
+    );
+    expect(t.isBucketLocked("a1", "lite")).toBe(true);
+    expect(t.snapshot("a1").buckets.lite.resumeTarget).toBe(400);
+    // trickle does not unlock
+    t.observe(
+      "a1",
+      { lite: 50 },
+      { floors: { lite: 2 }, resumePercent: { lite: 40 } },
+    );
+    expect(t.isBucketLocked("a1", "lite")).toBe(true);
+    // reaching the target unlocks
+    t.observe(
+      "a1",
+      { lite: 400 },
+      { floors: { lite: 2 }, resumePercent: { lite: 40 } },
+    );
+    expect(t.isBucketLocked("a1", "lite")).toBe(false);
+    expect(t.snapshot("a1").buckets.lite.resumeTarget).toBeNull();
+  });
+
+  it("locks on real 429 depletion even without a floor", () => {
+    const t = makeTracker();
+    t.observeOfficialTotals("a1", { max: 869 });
+    t.markDepleted("a1", "max", { resumePercent: 40 });
+    expect(t.isBucketLocked("a1", "max")).toBe(true);
+    // fallback unlock just above the floor when no total is known
+    expect(t.snapshot("a1").buckets.max.resumeTarget).toBe(348);
+  });
+
+  it("unlocks just above the floor when no official total was ever seen", () => {
+    const t = makeTracker();
+    t.observe(
+      "a1",
+      { lite: 1 },
+      { floors: { lite: 1 }, resumePercent: { lite: 40 } },
+    );
+    expect(t.isBucketLocked("a1", "lite")).toBe(true);
+    expect(t.snapshot("a1").buckets.lite.resumeTarget).toBe(2);
+    t.observe(
+      "a1",
+      { lite: 2 },
+      { floors: { lite: 1 }, resumePercent: { lite: 40 } },
+    );
+    expect(t.isBucketLocked("a1", "lite")).toBe(false);
+  });
+
+  it("keeps each bucket's lock independent", () => {
+    const t = makeTracker();
+    t.observeOfficialTotals("a1", { lite: 1000, max: 800 });
+    t.observe(
+      "a1",
+      { lite: 0, max: 0 },
+      { floors: { lite: 1, max: 1 }, resumePercent: { lite: 40, max: 40 } },
+    );
+    expect(t.isBucketLocked("a1", "lite")).toBe(true);
+    expect(t.isBucketLocked("a1", "max")).toBe(true);
+    // lite recovers via trickle to 400; max stays locked at 1
+    t.observe(
+      "a1",
+      { lite: 400, max: 1 },
+      { floors: { lite: 1, max: 1 }, resumePercent: { lite: 40, max: 40 } },
+    );
+    expect(t.isBucketLocked("a1", "lite")).toBe(false);
+    expect(t.isBucketLocked("a1", "max")).toBe(true);
+  });
+
   it("marks depletion and learns a recovery cycle into the ETA", () => {
     const t = makeTracker();
     t.observe("a1", { max: 1 });

@@ -126,6 +126,8 @@ function quotaBar(
         remaining: number | null;
         updatedAt: number;
         percent?: number | null;
+        lockedAt?: number | null;
+        resumeTarget?: number | null;
         eta: { readyAt: number | null; learned: boolean | null };
       }
     | undefined,
@@ -133,22 +135,38 @@ function quotaBar(
   if (!q || q.updatedAt === 0) return "";
   const pct = typeof q.percent === "number" ? q.percent : null;
   if (q.remaining !== null && q.remaining > 0) {
-    const tone = pct !== null && pct <= 20 ? " qbar-low" : "";
+    const locked = q.lockedAt !== null && q.lockedAt !== undefined;
+    const tone = locked
+      ? " qbar-locked"
+      : pct !== null && pct <= 20
+        ? " qbar-low"
+        : "";
     const width = pct !== null ? Math.max(pct, 2) : 100;
+    const note = locked
+      ? typeof q.resumeTarget === "number"
+        ? ` · unlocks at ${q.resumeTarget}`
+        : " · locked"
+      : "";
     return `<div class="qbar${tone}">
       <span class="qbar-label">${bucket}</span>
       <div class="qbar-track"><div class="qbar-fill" style="width:${width}%"></div></div>
-      <span class="qbar-num">${q.remaining}${pct !== null ? ` · ${pct}%` : ""}</span>
+      <span class="qbar-num">${q.remaining}${pct !== null ? ` · ${pct}%` : ""}${note}</span>
     </div>`;
   }
   const eta =
     q.eta.readyAt !== null
       ? ` · ~${new Date(q.eta.readyAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}${q.eta.learned === false ? "?" : ""}`
       : "";
-  return `<div class="qbar qbar-empty">
+  const lockedNote =
+    q.lockedAt !== null &&
+    q.lockedAt !== undefined &&
+    typeof q.resumeTarget === "number"
+      ? ` · unlocks at ${q.resumeTarget}`
+      : "";
+  return `<div class="qbar qbar-empty${q.lockedAt != null ? " qbar-locked" : ""}">
     <span class="qbar-label">${bucket}</span>
-    <div class="qbar-track"><div class="qbar-fill qbar-dead" style="width:0%"></div></div>
-    <span class="qbar-num">0${eta}</span>
+    <div class="qbar-track"><div class="qbar-fill qbar-dead${q.lockedAt != null ? " qbar-fill-locked" : ""}" style="width:0%"></div></div>
+    <span class="qbar-num">0${eta}${lockedNote}</span>
   </div>`;
 }
 
@@ -266,6 +284,8 @@ const SHARED_QUOTA_CSS = `
     .qbar-track { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
     .qbar-fill { height: 100%; border-radius: 999px; background: var(--ok); transition: width .3s ease; }
     .qbar-low .qbar-fill { background: #c98b00; }
+    .qbar-locked .qbar-fill { background: #c98b00; }
+    .qbar-locked .qbar-num { color: #c98b00; }
     .qbar-dead { background: var(--muted); }
     .qbar-num { font: 600 0.74rem/1 system-ui, sans-serif; color: var(--text); white-space: nowrap; }
 `;

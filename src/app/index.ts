@@ -426,12 +426,14 @@ export class Application {
         // exists (single-account mode).
         const id = this.activeAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
         if (!usage.remaining_limits) return;
-        this.quotaTracker?.observe(id, usage.remaining_limits);
+        this.observeQuota(id, usage.remaining_limits);
       },
       onQuotaExhausted: (bucket) => {
         const id = this.activeAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
         if (!id) return;
-        this.quotaTracker?.markDepleted(id, bucket);
+        // The 429 path arms the resume lock too: without a usage chunk the
+        // floor/percent context comes from the same observeQuota machinery.
+        this.markDepletedWithLocks(id, bucket);
         logger.warn(
           { accountId: id, bucket },
           "Quota exhausted on the active account",
@@ -545,6 +547,8 @@ export class Application {
         .map((meta): ProbeAccount => ({
           meta: meta as never,
           floors: meta.floors,
+          isLocked: (bucket) =>
+            this.quotaTracker?.isBucketLocked(meta.id, bucket) ?? false,
           probe: async () => {
             const tokens = await store.readVaultFor(meta.id);
             if (!tokens) {
@@ -559,7 +563,7 @@ export class Application {
         }));
     };
     this.reprobeScanner.onLimits = (accountId, limits) => {
-      this.quotaTracker?.observe(accountId, limits);
+      this.observeQuota(accountId, limits);
     };
     this.reprobeScanner.onRecovered = (accountId) => {
       logger.info(
@@ -599,6 +603,61 @@ export class Application {
   /** Single-account boot seed + entitlements explorer (GET ai/v1/limits
    * and core/v5/entitlements through the booted session's tokens). Runs
    * once; failures are silent — the next boot retries. */
+  /** 429-path depletion with resume-lock context (floors + percents from
+   * the manifest/config, same source as observeQuota). */
+  private markDepletedWithLocks(
+    accountId: string,
+    bucket: QuotaBucketName,
+  ): void {
+    if (!this.quotaTracker) return;
+    void (async () => {
+      try {
+        const store = this.multiAccountStore();
+        const meta = (await store.list()).find((a) => a.id === accountId);
+        const cfg = getMultiAccountConfig();
+        this.quotaTracker?.markDepleted(accountId, bucket, {
+          floor: meta?.floors?.[bucket],
+          resumePercent:
+            bucket === "lite"
+              ? cfg.resumeLitePercent
+              : bucket === "max"
+                ? cfg.resumeMaxPercent
+                : cfg.resumeImagesPercent,
+        });
+      } catch {
+        this.quotaTracker?.markDepleted(accountId, bucket);
+      }
+    })();
+  }
+
+  /** Quota observation with resume-lock context: pulls the account's
+   * floors and the configured resume percents so evaluateResumeLock can
+   * arm the hysteresis. Manifest lookup failures degrade to floorless
+   * observation (classic behavior). */
+  private observeQuota(
+    accountId: string,
+    limits: Record<string, number | null>,
+  ): void {
+    if (!this.quotaTracker) return;
+    void (async () => {
+      try {
+        const store = this.multiAccountStore();
+        const meta = (await store.list()).find((a) => a.id === accountId);
+        const cfg = getMultiAccountConfig();
+        this.quotaTracker?.observe(accountId, limits, {
+          floors: meta?.floors,
+          resumePercent: {
+            lite: cfg.resumeLitePercent,
+            max: cfg.resumeMaxPercent,
+            images: cfg.resumeImagesPercent,
+          },
+        });
+      } catch {
+        this.quotaTracker?.observe(accountId, limits);
+      }
+    })();
+  }
+
   private async seedSingleAccountQuota(): Promise<void> {
     const id = this.activeAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
     try {
@@ -609,8 +668,7 @@ export class Application {
       try {
         const limits = await fetchUsageLimits(api);
         logger.info({ accountId: id, limits }, "Quota seed (single-account)");
-        if (Object.keys(limits).length > 0)
-          this.quotaTracker?.observe(id, limits);
+        if (Object.keys(limits).length > 0) this.observeQuota(id, limits);
       } catch (error) {
         logger.warn({ error }, "Quota seed GET ai/v1/limits failed");
       }

@@ -463,6 +463,18 @@ const COPY: Record<string, FieldCopy> = {
     label: "Refresh inactive accounts",
     hint: "Background token refresh for all stored accounts; rotating refresh tokens die otherwise.",
   },
+  "auth.multiAccount.resumeLitePercent": {
+    label: "Lite resume percent",
+    hint: "Unlock a lite resume-lock once the lite bucket recovers to this percent of its official total.",
+  },
+  "auth.multiAccount.resumeMaxPercent": {
+    label: "Max resume percent",
+    hint: "Unlock a max resume-lock once the max bucket recovers to this percent of its official total.",
+  },
+  "auth.multiAccount.resumeImagesPercent": {
+    label: "Images resume percent",
+    hint: "Unlock an images resume-lock once the images bucket recovers to this percent of its official total.",
+  },
   "auth.multiAccount.reprobe.intervalMs": {
     label: "Re-probe spacing",
     hint: "Milliseconds between two quota probes while hunting for recovered quota (jittered ±40%). Minimum 15s.",

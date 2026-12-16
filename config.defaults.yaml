@@ -41,6 +41,15 @@ auth:
     # Background token refresh for ALL stored accounts (rotating refresh
     # tokens die otherwise)
     refreshInactive: true
+    # Resume-lock hysteresis per bucket. Proton quota trickles back one
+    # message at a time (each message ages out of its own 24h window), so
+    # when a bucket hits its floor the box LOCKS it until remaining
+    # recovers to this percent of the bucket's official total. Grabbing
+    # the trickle early would re-deplete the bucket immediately and steal
+    # quota the user reserves for other clients (phone app, web).
+    resumeLitePercent: 40
+    resumeMaxPercent: 40
+    resumeImagesPercent: 10
     # Quota re-probe rotation after EVERY stored account hit its wall:
     # the box hunts for recovered quota on human-like cadence (roughly a
     # minute apart, jittered) and — once a full rotation found nothing —

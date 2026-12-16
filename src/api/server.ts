@@ -504,14 +504,21 @@ export class APIServer {
       const accounts = await store.list();
       const currentId =
         this.app.getActiveAccountId() ?? (await store.getActiveAccountId());
+      const ledgerId = currentId ?? SINGLE_ACCOUNT_LEDGER_ID;
+      const bucket = bucketForModelTier(tier);
+      // Resume-lock first: it arms on floor hits AND on real 429s, with
+      // or without a configured floor.
+      if (tracker.isBucketLocked(ledgerId, bucket)) {
+        const rem0 =
+          tracker.snapshot(ledgerId)?.buckets[bucket]?.remaining ?? null;
+        if (rem0 !== null) return { depleted: true, bucket, remaining: rem0 };
+      }
       const active = accounts.find((a) => a.id === currentId);
       const floors = active?.floors;
       if (!floors) return null;
-      const bucket = bucketForModelTier(tier);
       const floor = floors[bucket];
       if (typeof floor !== "number" || floor <= 0) return null;
-      const snap = tracker.snapshot(currentId ?? SINGLE_ACCOUNT_LEDGER_ID);
-      const b = snap?.buckets[bucket];
+      const b = tracker.snapshot(ledgerId)?.buckets[bucket];
       if (!b || b.remaining === null) return null;
       return { depleted: b.remaining <= floor, bucket, remaining: b.remaining };
     } catch {
@@ -548,6 +555,8 @@ export class APIServer {
       const candidates = accounts.map((a) => {
         const snap = tracker ? tracker.snapshot(a.id) : null;
         const dead =
+          tracker?.isBucketLocked(a.id, "max") ||
+          tracker?.isBucketLocked(a.id, "lite") ||
           isBucketDepletedForBox(snap?.buckets.max, a.floors?.max) ||
           isBucketDepletedForBox(snap?.buckets.lite, a.floors?.lite);
         return { id: a.id, depleted: Boolean(dead) };

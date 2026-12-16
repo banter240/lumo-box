@@ -23,6 +23,11 @@ export interface ProbeAccount {
    * NOT "recovered" — the hunt continues. Omitted/0 keeps the classic
    * any-recovery behavior. */
   floors?: Partial<Record<QuotaBucketName, number>>;
+  /** Resume-locked buckets do not count as recovered while the lock
+   * stands (the trickle belongs to other clients until the resume
+   * target is reached). Optional: without it, locks are not consulted
+   * here (the floor logic still applies). */
+  isLocked?: (bucket: QuotaBucketName) => boolean;
 }
 
 export interface ReprobeConfig {
@@ -198,16 +203,20 @@ export class QuotaReprobeScanner {
     const liteLeft = limits?.lite;
     const floors = account.floors;
     // Usable = above the user's reservation FLOOR, not merely above zero;
-    // quota at/below a floor belongs to other clients.
+    // quota at/below a floor belongs to other clients. A standing
+    // resume-lock disqualifies the bucket too: the trickle back does not
+    // count until it reaches the resume target.
     const usable =
-      !isBucketDepletedForBox(
-        typeof maxLeft === "number" ? { remaining: maxLeft } : null,
-        floors?.max,
-      ) ||
-      !isBucketDepletedForBox(
-        typeof liteLeft === "number" ? { remaining: liteLeft } : null,
-        floors?.lite,
-      );
+      (!account.isLocked?.("max") &&
+        !isBucketDepletedForBox(
+          typeof maxLeft === "number" ? { remaining: maxLeft } : null,
+          floors?.max,
+        )) ||
+      (!account.isLocked?.("lite") &&
+        !isBucketDepletedForBox(
+          typeof liteLeft === "number" ? { remaining: liteLeft } : null,
+          floors?.lite,
+        ));
     if (
       usable &&
       (typeof maxLeft === "number" || typeof liteLeft === "number")

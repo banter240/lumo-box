@@ -52,6 +52,9 @@ describe("multiAccount config schema", () => {
       maxAccounts: 3,
       failoverOnQuota: false,
       refreshInactive: true,
+      resumeLitePercent: 40,
+      resumeMaxPercent: 40,
+      resumeImagesPercent: 10,
       reprobe: {
         intervalMs: 60_000,
         idleMinutesMin: 5,

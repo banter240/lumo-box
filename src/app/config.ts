@@ -265,6 +265,16 @@ export const multiAccountConfigSchema = z.object({
   // Background token refresh for ALL stored accounts (rotating refresh
   // tokens die otherwise).
   refreshInactive: z.boolean().default(true),
+  // Resume-lock hysteresis per bucket: quota trickles back one message at
+  // a time (each message has its own 24h window). When a bucket sinks to
+  // its floor, the box locks it until remaining recovers to the given
+  // percent of the bucket's official total — otherwise the first few
+  // recovered units would be burned instantly and the bucket re-depletes,
+  // stealing quota the user reserves for other clients.
+  // Percent of officialTotal per bucket: lite / max / images. 1-100.
+  resumeLitePercent: z.number().int().min(1).max(100).default(40),
+  resumeMaxPercent: z.number().int().min(1).max(100).default(40),
+  resumeImagesPercent: z.number().int().min(1).max(100).default(10),
   // Probe rotation after every stored account hit its quota wall: the box
   // walks the roster on human-like cadence (roughly a minute apart, jittered)
   // and returns to normal once an account serves again. A full rotation
@@ -317,6 +327,9 @@ const authConfigSchema = z.object({
     maxAccounts: 3,
     failoverOnQuota: false,
     refreshInactive: true,
+    resumeLitePercent: 40,
+    resumeMaxPercent: 40,
+    resumeImagesPercent: 10,
     reprobe: {
       intervalMs: 60_000,
       idleMinutesMin: 5,

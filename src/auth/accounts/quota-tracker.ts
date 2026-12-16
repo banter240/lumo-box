@@ -49,6 +49,16 @@ export interface QuotaBucketState {
    * estimate: usage in other sessions means the high-water mark alone
    * can never prove the plan size. */
   officialTotal: number | null;
+  /** Resume-lock hysteresis (message TTL is 24h PER MESSAGE, so quota
+   * trickles back one unit at a time): when remaining sinks to the
+   * floor, the bucket locks until remaining climbs to resumeTarget
+   * (percent of officialTotal, config multiAccount.resumeXPercent).
+   * Between lock and target the box treats the bucket as depleted —
+   * grabbing the trickle would re-deplete it immediately and steal the
+   * quota the user reserves for other clients. */
+  lockedAt: number | null;
+  /** Remaining count that unlocks the bucket again. */
+  resumeTarget: number | null;
 }
 
 export interface AccountQuotaState {
@@ -67,6 +77,8 @@ const EMPTY_BUCKET = (): QuotaBucketState => ({
   observedCycleMs: [],
   maxObserved: 0,
   officialTotal: null,
+  lockedAt: null,
+  resumeTarget: null,
 });
 
 const EMPTY_ACCOUNT = (): AccountQuotaState => ({
@@ -102,6 +114,11 @@ const ASSUMED_CYCLE_MS: Record<QuotaBucketName, number> = {
 };
 /** A bucket counts as depleted when remaining is at or below this. */
 const DEPLETED_THRESHOLD = 0;
+
+/** Resume percent used when the caller passes none (single-account mode
+ * has no multiAccount config block): conservative unlock just above the
+ * floor rather than locking the bucket forever. */
+const RESUME_PERCENT_FALLBACK = 1;
 
 /**
  * Chat-bucket totals per plan, derived from PLAN_BUCKET_TOTALS.
@@ -231,6 +248,14 @@ export class QuotaTracker {
   observe(
     accountId: string,
     remainingLimits: Record<string, number | null>,
+    options: {
+      /** Per-bucket reservation floors (manifest) — the lock triggers at the
+       * floor, not only at a true zero, so reserved quota is never grabbed
+       * while recovering. */
+      floors?: Partial<Record<QuotaBucketName, number>>;
+      /** Resume percent per bucket (multiAccount.resumeXPct). */
+      resumePercent?: Partial<Record<QuotaBucketName, number>>;
+    } = {},
   ): void {
     this.ensureLoaded();
     const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
@@ -258,21 +283,81 @@ export class QuotaTracker {
         bucket.recoveredAt = now;
         bucket.depletedAt = null;
       }
+      this.evaluateResumeLock(bucket, value, now, {
+        floor: options.floors?.[name],
+        resumePercent: options.resumePercent?.[name],
+      });
     }
     this.persist();
   }
 
+  /** Resume-lock hysteresis: lock when remaining sinks to the floor,
+   * unlock when it climbs back to resumeTarget (percent of officialTotal).
+   * Between the two the box treats the bucket as depleted. Falls back to
+   * just-above-floor when no resume percent is configured and to the
+   * observed high-water mark when no official total was ever fed. */
+  evaluateResumeLock(
+    bucket: QuotaBucketState,
+    remaining: number,
+    now: number,
+    options: { floor?: number; resumePercent?: number } = {},
+  ): void {
+    const floor = options.floor ?? 0;
+    const pct = options.resumePercent ?? RESUME_PERCENT_FALLBACK;
+    if (bucket.lockedAt === null) {
+      if (remaining <= floor) {
+        bucket.lockedAt = now;
+        const total =
+          bucket.officialTotal ??
+          (bucket.maxObserved > floor ? bucket.maxObserved : null);
+        bucket.resumeTarget =
+          total !== null
+            ? Math.min(Math.ceil((pct / 100) * total), Math.max(total, floor))
+            : floor + 1;
+        logger.info(
+          { remaining, floor, resumeTarget: bucket.resumeTarget },
+          "Quota bucket resume-locked",
+        );
+      }
+      return;
+    }
+    const target = bucket.resumeTarget ?? floor + 1;
+    if (remaining >= target) {
+      logger.info(
+        { remaining, target, lockedMs: now - (bucket.lockedAt ?? now) },
+        "Quota bucket resume-unlocked",
+      );
+      bucket.lockedAt = null;
+      bucket.resumeTarget = null;
+    }
+  }
+
+  /** True while a resume-lock stands on this bucket (between floor and
+   * resumeTarget) — the box must treat it as depleted even though
+   * remaining > 0. */
+  isBucketLocked(accountId: string, bucket: QuotaBucketName): boolean {
+    this.ensureLoaded();
+    const b = this.ledger.accounts[accountId]?.buckets[bucket];
+    return Boolean(b && b.lockedAt !== null);
+  }
+
   /** Explicit depletion mark for the HTTP-429 path (no usage chunk came
    * with the rejection, so no observation fired). */
-  markDepleted(accountId: string, bucket: QuotaBucketName): void {
+  markDepleted(
+    accountId: string,
+    bucket: QuotaBucketName,
+    options: { floor?: number; resumePercent?: number } = {},
+  ): void {
     this.ensureLoaded();
     const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
     const b = account.buckets[bucket];
-    b.updatedAt = Date.now();
+    const now = Date.now();
+    b.updatedAt = now;
     if (b.depletedAt === null) {
-      b.depletedAt = Date.now();
+      b.depletedAt = now;
       b.remaining = 0;
     }
+    this.evaluateResumeLock(b, b.remaining ?? 0, now, options);
     this.persist();
   }
 
@@ -337,6 +422,10 @@ export class QuotaTracker {
         /** Plan label inferred from the learned high-water mark; null
          * while nothing fits (mid-window). */
         plan: PlanName | null;
+        /** epoch ms when the resume-lock armed; null when unlocked. */
+        lockedAt: number | null;
+        /** Remaining count that releases the lock; null when unlocked. */
+        resumeTarget: number | null;
         eta: QuotaEta;
       }
     >;
@@ -354,6 +443,8 @@ export class QuotaTracker {
             percent: null,
             denominator: null,
             plan: null,
+            lockedAt: null,
+            resumeTarget: null,
             eta: { readyAt: null, learned: null },
           },
           max: {
@@ -364,6 +455,8 @@ export class QuotaTracker {
             percent: null,
             denominator: null,
             plan: null,
+            lockedAt: null,
+            resumeTarget: null,
             eta: { readyAt: null, learned: null },
           },
           images: {
@@ -374,6 +467,8 @@ export class QuotaTracker {
             percent: null,
             denominator: null,
             plan: null,
+            lockedAt: null,
+            resumeTarget: null,
             eta: { readyAt: null, learned: null },
           },
         },
@@ -398,6 +493,8 @@ export class QuotaTracker {
             : null,
         denominator: finalDenominator > 0 ? finalDenominator : null,
         plan,
+        lockedAt: b.lockedAt,
+        resumeTarget: b.resumeTarget,
         eta: this.eta(accountId, name),
       };
     }
