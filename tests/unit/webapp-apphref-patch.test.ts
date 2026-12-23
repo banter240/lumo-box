@@ -103,8 +103,8 @@ describe("patchAppHrefHostRewrite (execution contract)", () => {
   it("evaluates to OUR host on serving hosts (regression: lumo.127.0.0.1)", () => {
     const patched = patchAppHrefHostRewrite(liveChunk);
     expect(
-      evaluate(patched, { sub: "lumo", hostname: "127.0.0.1", port: "3040" }),
-    ).toBe("http://127.0.0.1:3040");
+      evaluate(patched, { sub: "lumo", hostname: "127.0.0.1", port: "18080" }),
+    ).toBe("http://127.0.0.1:18080");
     expect(
       evaluate(patched, {
         sub: "lumo",
@@ -116,9 +116,9 @@ describe("patchAppHrefHostRewrite (execution contract)", () => {
       evaluate(patched, {
         sub: "account",
         hostname: "lumo.localhost",
-        port: "3040",
+        port: "18080",
       }),
-    ).toBe("http://lumo.localhost:3040");
+    ).toBe("http://lumo.localhost:18080");
   });
 
   it("keeps upstream semantics on foreign public domains", () => {

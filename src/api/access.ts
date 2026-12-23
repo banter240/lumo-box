@@ -69,11 +69,9 @@ export function hasValidBearer(req: Request, apiKey: string): boolean {
 }
 
 /**
- * Server-side UI sessions (audit F5).
+ * Server-side UI sessions.
  *
- * The old cookie was HMAC(apiKey, constant): offline brute-forcable against
- * the key, valid forever, and revocable only by rotating the key. Sessions
- * are now opaque 128-bit random tokens validated against an in-memory store:
+ * Opaque 128-bit random tokens validated against an in-memory store:
  * - nothing derivable from the API key — no offline guessing surface
  * - expiring (UI_SESSION_MAX_AGE_SEC, enforced server-side, not just cookie)
  * - revocable (logout drops the token; a restart invalidates everything)

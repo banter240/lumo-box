@@ -31,7 +31,6 @@ export class AutoSyncService {
   private enabled: boolean;
   private syncService: SyncService;
 
-  // Scheduling state
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private maxDelayTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSyncTime = 0;
@@ -39,7 +38,6 @@ export class AutoSyncService {
   private isSyncing = false;
   private firstDirtyTime = 0;
 
-  // Stats
   private syncCount = 0;
   private lastError: Error | null = null;
 
@@ -59,10 +57,6 @@ export class AutoSyncService {
     }
   }
 
-  /**
-   * Notify that a conversation has been marked dirty
-   * Call this whenever conversations change
-   */
   notifyDirty(): void {
     if (!this.enabled) {
       return;
@@ -77,11 +71,7 @@ export class AutoSyncService {
     this.scheduleSync();
   }
 
-  /**
-   * Schedule a sync with debouncing
-   */
   private scheduleSync(): void {
-    // Clear existing debounce timer
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -110,9 +100,6 @@ export class AutoSyncService {
     }, delay);
   }
 
-  /**
-   * Start the max delay timer (force sync after maxDelayMs)
-   */
   private startMaxDelayTimer(): void {
     if (this.maxDelayTimer) {
       return;
@@ -127,9 +114,6 @@ export class AutoSyncService {
     }, MAX_DELAY_MS);
   }
 
-  /**
-   * Execute the sync operation
-   */
   private async executeSync(): Promise<void> {
     if (this.isSyncing) {
       return;
@@ -138,7 +122,6 @@ export class AutoSyncService {
     this.isSyncing = true;
     this.pendingSync = false;
 
-    // Clear max delay timer since we're syncing
     if (this.maxDelayTimer) {
       clearTimeout(this.maxDelayTimer);
       this.maxDelayTimer = null;
@@ -155,7 +138,6 @@ export class AutoSyncService {
       this.syncCount++;
       this.lastError = null;
 
-      // Track metrics
       getMetrics()?.syncOperationsTotal.inc({ status: "success" });
       getMetrics()?.syncDuration.observe(durationSeconds);
 
@@ -182,14 +164,12 @@ export class AutoSyncService {
         "Auto-sync failed",
       );
 
-      // Reschedule on failure (with backoff via throttle)
       this.scheduleSync();
     } finally {
       this.isSyncing = false;
     }
   }
 
-  /** Clear both scheduled timers (debounce + max-delay). */
   private clearTimers(): void {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
@@ -201,9 +181,6 @@ export class AutoSyncService {
     }
   }
 
-  /**
-   * Force an immediate sync (bypasses debounce/throttle)
-   */
   async syncNow(): Promise<number> {
     this.clearTimers();
 
@@ -217,18 +194,12 @@ export class AutoSyncService {
     return syncedCount;
   }
 
-  /**
-   * Stop auto-sync (cleanup timers)
-   */
   stop(): void {
     this.clearTimers();
     this.pendingSync = false;
     logger.info("AutoSyncService stopped");
   }
 
-  /**
-   * Get auto-sync statistics
-   */
   getStats(): {
     enabled: boolean;
     syncCount: number;
@@ -248,7 +219,6 @@ export class AutoSyncService {
   }
 }
 
-// Singleton instance
 let autoSyncInstance: AutoSyncService | null = null;
 
 /** The live auto-sync instance when one exists, undefined otherwise.
@@ -258,9 +228,6 @@ export function peekAutoSyncService(): AutoSyncService | undefined {
   return autoSyncInstance ?? undefined;
 }
 
-/**
- * Get or create the global AutoSyncService instance
- */
 export function getAutoSyncService(
   syncService?: SyncService,
   enabled?: boolean,
@@ -274,9 +241,6 @@ export function getAutoSyncService(
   return autoSyncInstance;
 }
 
-/**
- * Reset the AutoSyncService (for testing)
- */
 export function resetAutoSyncService(): void {
   if (autoSyncInstance) {
     autoSyncInstance.stop();

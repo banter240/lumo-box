@@ -102,10 +102,8 @@ describe("calibration (upstream requestCalibration.ts parity)", () => {
   it("starts at the default and blends samples EMA-style", () => {
     expect(getCalibration("fresh")).toBe(DEFAULT_CALIBRATION);
     recordPromptUsage("c1", 100, 150);
-    // First sample wins outright
     expect(getCalibration("c1")).toBeCloseTo(1.5);
     recordPromptUsage("c1", 100, 200);
-    // 1.5*(0.5) + 2.0*(0.5)
     expect(getCalibration("c1")).toBeCloseTo(1.75);
   });
 

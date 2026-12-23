@@ -21,7 +21,6 @@ export interface StoredTokens {
     keyPassword?: string;
     expiresAt?: string;
     extractedAt: string;
-    // Sync data (cached from browser extraction for persistence)
     userKeys?: CachedUserKey[];
     masterKeys?: CachedMasterKey[];
 }
@@ -44,49 +43,22 @@ export interface AuthProviderStatus {
 export interface IAuthProvider {
     readonly method: AuthMethod;
 
-    /**
-     * Get the user ID (UID)
-     */
     getUid(): string;
 
-    /**
-     * Get the current access token
-     */
     getAccessToken(): string;
 
-    /**
-     * Get the keyPassword for decrypting user keys (if available)
-     */
     getKeyPassword(): string | undefined;
 
-    /**
-     * Create a ProtonApi function for making API calls
-     */
     createApi(): ProtonApi;
 
-    /**
-     * Check if tokens are valid (not expired)
-     */
     isValid(): boolean;
 
-    /**
-     * Get status information for display
-     */
     getStatus(): AuthProviderStatus;
 
-    /**
-     * Refresh tokens
-     */
     refresh?(): Promise<void>;
 
-    /**
-     * Get cached user keys (browser-specific, for scope bypass)
-     */
     getCachedUserKeys?(): CachedUserKey[] | undefined;
 
-    /**
-     * Get cached master keys (browser-specific, for scope bypass)
-     */
     getCachedMasterKeys?(): CachedMasterKey[] | undefined;
 
     /**

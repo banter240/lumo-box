@@ -1,4 +1,4 @@
-# Install with the shared venv: ../.venv/bin/pre-commit install
+# Install with: pre-commit install
 repos:
   - repo: local
     hooks:

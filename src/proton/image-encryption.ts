@@ -373,11 +373,10 @@ const hasImages = (t: Turn | undefined) => (t?.images?.length ?? 0) > 0;
  *
  * Mirrors upstream lumo-api-client getTools: image tools ride EVERY generation
  * request while the feature is on — the MODEL decides whether to call them, not
- * a keyword filter. The old linguistic gating (verb/noun regexes across four
- * languages) starved legitimate requests: Germanic verb-final order ("ein
- * avatar erstellen") matched nothing, and a neutral reply to a generated image
- * made the model deny its own image capability. Both failures were false
- * negatives of regex intent matching; upstream has none of it.
+ * a keyword filter. Keyword/intent gating starves legitimate requests:
+ * Germanic verb-final order ("ein avatar erstellen") matches nothing, and a
+ * neutral reply to a generated image makes the model deny its own image
+ * capability. Upstream has no intent matching.
  *
  * What remains are the structural boundaries the desktop never needs (human
  * clients send one request per message; agents send tool loops):

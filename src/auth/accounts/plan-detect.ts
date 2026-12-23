@@ -1,8 +1,7 @@
 /**
  * Plan detection from quota signals (learned high-water marks, official
- * entitlement quantities, live catalog rows). Extracted from
- * quota-tracker.ts: pure functions plus the module-scoped live catalog
- * override, no tracker state.
+ * entitlement quantities, live catalog rows): pure functions plus the
+ * module-scoped live catalog override, no tracker state.
  */
 
 import {

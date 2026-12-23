@@ -56,10 +56,6 @@ export function configuredVault(): {
   };
 }
 
-/**
- * Encrypt data with AES-256-GCM.
- * Returns: [12-byte nonce][ciphertext][16-byte auth tag]
- */
 function encrypt(plaintext: Buffer, key: Buffer): Buffer {
   const nonce = randomBytes(NONCE_LENGTH);
   const cipher = createCipheriv(ALGORITHM, key, nonce);
@@ -70,10 +66,6 @@ function encrypt(plaintext: Buffer, key: Buffer): Buffer {
   return Buffer.concat([nonce, encrypted, authTag]);
 }
 
-/**
- * Decrypt data with AES-256-GCM.
- * Input: [12-byte nonce][ciphertext][16-byte auth tag]
- */
 function decrypt(ciphertext: Buffer, key: Buffer): Buffer {
   if (ciphertext.length < NONCE_LENGTH + AUTH_TAG_LENGTH) {
     throw new Error("Invalid vault file: too short");
@@ -89,9 +81,6 @@ function decrypt(ciphertext: Buffer, key: Buffer): Buffer {
   return Buffer.concat([decipher.update(encrypted), decipher.final()]);
 }
 
-/**
- * Read tokens from encrypted vault.
- */
 export async function readVault(
   vaultPath: string,
   keyConfig?: VaultKeyConfig,
@@ -100,7 +89,6 @@ export async function readVault(
     throw new Error(`Vault not found: ${vaultPath}`);
   }
 
-  // Check vault isn't a directory (could happen if misconfigured)
   assertRegularFile(vaultPath, "Vault");
 
   const key = await getVaultKey(keyConfig);
@@ -119,34 +107,26 @@ export async function readVault(
   }
 }
 
-/**
- * Write tokens to encrypted vault.
- * Creates directory if needed. Uses atomic write (temp file + rename).
- */
 export async function writeVault(
   vaultPath: string,
   tokens: StoredTokens,
   keyConfig?: VaultKeyConfig,
 ): Promise<void> {
-  // Ensure key exists (generate if needed on first write)
   let key: Buffer;
   try {
     key = await getVaultKey(keyConfig);
   } catch {
-    // No key exists, try to generate one
     key = await ensureVaultKey(keyConfig);
   }
 
   const plaintext = Buffer.from(JSON.stringify(tokens, null, 2), "utf8");
   const ciphertext = encrypt(plaintext, key);
 
-  // Ensure directory exists
   const dir = dirname(vaultPath);
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }
 
-  // Check vaultPath isn't a directory (could happen if misconfigured)
   if (existsSync(vaultPath)) {
     assertRegularFile(vaultPath, "Vault");
   }
@@ -170,15 +150,11 @@ export async function writeVault(
   const tempPath = `${targetPath}.tmp`;
   writeFileSync(tempPath, ciphertext, { mode: 0o600 });
 
-  // Rename (atomic on most filesystems)
   renameSync(tempPath, targetPath);
 
   logger.debug({ vaultPath: targetPath }, "Tokens written to vault");
 }
 
-/**
- * Delete the vault file.
- */
 export async function deleteVault(vaultPath: string): Promise<void> {
   if (existsSync(vaultPath)) {
     unlinkSync(vaultPath);
@@ -186,9 +162,6 @@ export async function deleteVault(vaultPath: string): Promise<void> {
   }
 }
 
-/**
- * Ensure a vault key exists. Generate and store one if needed.
- */
 export async function ensureVaultKey(
   keyConfig?: VaultKeyConfig,
 ): Promise<Buffer> {
@@ -205,7 +178,6 @@ export async function ensureVaultKey(
     // No key material anywhere yet — fall through to generation below.
   }
 
-  // Check if keychain is available
   if (await isKeychainAvailable()) {
     const key = generateVaultKey();
     await setVaultKey(key, keyConfig);
@@ -225,9 +197,6 @@ export async function ensureVaultKey(
   }
 }
 
-/**
- * Decrypt vault and return JSON string (for debugging).
- */
 export async function decryptVaultToJson(
   vaultPath: string,
   keyConfig?: VaultKeyConfig,
@@ -236,15 +205,10 @@ export async function decryptVaultToJson(
   return JSON.stringify(tokens, null, 2);
 }
 
-/**
- * Check if a file looks like an encrypted vault (vs plaintext JSON).
- */
 export function isEncryptedVault(filePath: string): boolean {
   if (!existsSync(filePath)) return false;
 
   const content = readFileSync(filePath);
 
-  // Encrypted vault is binary, starts with random nonce
-  // Plaintext JSON starts with '{' (0x7b)
   return content.length > 0 && content[0] !== 0x7b;
 }

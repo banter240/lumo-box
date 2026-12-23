@@ -30,7 +30,6 @@ export function findOrCreateSpace(store: LumoStore, projectName: string): SpaceI
     "Finding space by name...",
   );
 
-  // Search for existing space by projectName
   for (const space of spaces) {
     if (space.isProject && space.projectName === projectName) {
       logger.info(
@@ -44,7 +43,6 @@ export function findOrCreateSpace(store: LumoStore, projectName: string): SpaceI
     }
   }
 
-  // Create new space with projectName
   const spaceId = crypto.randomUUID();
   logger.info({ spaceId, projectName }, "Creating new project space");
 

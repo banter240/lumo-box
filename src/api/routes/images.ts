@@ -72,7 +72,7 @@ async function runImageTool(
     logger.warn({ error: message }, "Image tool completion failed");
     return {
       error: message,
-      // Queue saturation (audit F10) is overload, not an upstream failure.
+      // Queue saturation is overload, not an upstream failure.
       ...(isQueueFullError(error) ? { status: 503 } : {}),
     };
   }

@@ -42,7 +42,6 @@ export function printSummary(status: AuthProviderStatus, provider: AuthProvider)
     if (status.valid) {
         print('\x1b[32mAuthentication is configured and valid.\x1b[0m');
 
-        // ConversationStore status
         const storeWarning = provider.getConversationStoreWarning();
         if (!conversationsConfig.useFallbackStore) {
             if (storeWarning) {
@@ -52,7 +51,6 @@ export function printSummary(status: AuthProviderStatus, provider: AuthProvider)
             }
         }
 
-        // Sync status
         const syncWarning = provider.getSyncWarning();
         if (conversationsConfig.enableSync) {
             if (syncWarning) {
@@ -64,7 +62,6 @@ export function printSummary(status: AuthProviderStatus, provider: AuthProvider)
             print('Conversation sync: \x1b[33mdisabled\x1b[0m (by configuration)');
         }
 
-        // Print warnings
         if (storeWarning) {
             print(`  \x1b[33m⚠\x1b[0m ${storeWarning}`);
         }

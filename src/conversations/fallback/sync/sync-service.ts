@@ -22,10 +22,8 @@ import { SpaceManager } from "./space-manager.js";
 import { isConversationPrivate } from "../../privacy.js";
 import { ROLE_TO_PERSISTABLE_INT } from "../../role-mapping.js";
 
-// Role mapping: our internal roles to API integer values
 const RoleToInt: Record<Role, number> = ROLE_TO_PERSISTABLE_INT;
 
-// Status mapping: our internal status to API integer values
 const StatusToInt: Record<Status, number> = {
   failed: StatusInt.Failed,
   succeeded: StatusInt.Succeeded,
@@ -69,7 +67,6 @@ export class SyncService {
   private keyManager: KeyManager;
   private spaceManager: SpaceManager;
 
-  // Message ID mapping (local -> remote)
   private messageIdMap = new Map<string, RemoteId>();
 
   constructor(config: SyncServiceConfig) {
@@ -83,23 +80,14 @@ export class SyncService {
     });
   }
 
-  /**
-   * Ensure a space exists, creating one if needed
-   */
   async getOrCreateSpace(): Promise<{ spaceId: SpaceId; remoteId: RemoteId }> {
     return this.spaceManager.getOrCreateSpace();
   }
 
-  /**
-   * Ensure existing conversations are loaded from server
-   */
   async ensureExistingConversationsLoaded(): Promise<void> {
     return this.spaceManager.ensureExistingConversationsLoaded();
   }
 
-  /**
-   * Sync all dirty conversations to the server
-   */
   async sync(): Promise<number> {
     if (!this.keyManager.isInitialized()) {
       throw new Error(
@@ -146,9 +134,6 @@ export class SyncService {
     return syncedCount;
   }
 
-  /**
-   * Sync a single conversation by ID
-   */
   async syncById(conversationId: string): Promise<boolean> {
     if (!this.keyManager.isInitialized()) {
       throw new Error(
@@ -191,9 +176,6 @@ export class SyncService {
     }
   }
 
-  /**
-   * Sync a single conversation to the server
-   */
   private async syncConversation(
     conversation: ConversationState,
     spaceRemoteId: RemoteId,
@@ -206,7 +188,6 @@ export class SyncService {
       this.spaceManager.getConversationRemoteId(conversationId);
 
     if (!conversationRemoteId) {
-      // Create new conversation
       const encryptedPrivate = await codec.encryptConversation(
         { title: conversation.title },
         conversationId,
@@ -236,7 +217,6 @@ export class SyncService {
         "Created conversation on server",
       );
     } else {
-      // Update existing conversation
       const encryptedPrivate = await codec.encryptConversation(
         { title: conversation.title },
         conversationId,
@@ -259,7 +239,6 @@ export class SyncService {
       );
     }
 
-    // Sync all messages
     const messageMap = new Map(conversation.messages.map((m) => [m.id, m]));
 
     for (const message of conversation.messages) {
@@ -267,15 +246,11 @@ export class SyncService {
     }
   }
 
-  /**
-   * Sync a single message to the server
-   */
   private async syncMessage(
     message: Message,
     conversationRemoteId: RemoteId,
     messageMap: Map<string, Message>,
   ): Promise<void> {
-    // Skip if already synced (messages are immutable)
     if (this.messageIdMap.has(message.id)) {
       return;
     }
@@ -332,9 +307,6 @@ export class SyncService {
     );
   }
 
-  /**
-   * Load a single conversation from the server by local ID
-   */
   async loadExistingConversation(localId: string): Promise<string | undefined> {
     if (!this.keyManager.isInitialized()) {
       throw new Error(
@@ -371,7 +343,6 @@ export class SyncService {
         return undefined;
       }
 
-      // Decrypt title
       let title = "Untitled";
       if (conv.encrypted && typeof conv.encrypted === "string") {
         const decryptedPrivate = await codec.decryptConversation(
@@ -384,7 +355,6 @@ export class SyncService {
         }
       }
 
-      // Create/update in store
       const store = getFallbackStore();
       const state = store.getOrCreate(localId);
       state.title = title;
@@ -395,7 +365,6 @@ export class SyncService {
       state.dirty = false;
       state.messages = [];
 
-      // Load messages
       for (const msg of convData.messages ?? []) {
         this.messageIdMap.set(msg.id, msg.remoteId);
 
@@ -450,9 +419,6 @@ export class SyncService {
     }
   }
 
-  /**
-   * Get sync statistics
-   */
   getStats(): {
     hasSpace: boolean;
     spaceId?: SpaceId;
@@ -469,9 +435,6 @@ export class SyncService {
     };
   }
 
-  /**
-   * Delete ALL spaces from the server
-   */
   async deleteAllSpaces(): Promise<number> {
     const deleted = await this.spaceManager.deleteAllSpaces();
     this.messageIdMap.clear();
@@ -479,12 +442,8 @@ export class SyncService {
   }
 }
 
-// Singleton instance
 let syncServiceInstance: SyncService | null = null;
 
-/**
- * Get the global SyncService instance
- */
 export function getSyncService(config?: SyncServiceConfig): SyncService {
   if (!syncServiceInstance && config) {
     syncServiceInstance = new SyncService(config);
@@ -495,9 +454,6 @@ export function getSyncService(config?: SyncServiceConfig): SyncService {
   return syncServiceInstance;
 }
 
-/**
- * Reset the SyncService (for testing)
- */
 export function resetSyncService(): void {
   syncServiceInstance = null;
 }

@@ -1,5 +1,5 @@
 /**
- * Audit F4 pins: rate-limit identity behind reverse proxies.
+ * Rate-limit identity behind reverse proxies.
  *
  * Without `server.behindProxy`, a forged X-Forwarded-For must not change
  * the client identity the attempt gates see (every direct client would

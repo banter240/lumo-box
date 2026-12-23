@@ -1,6 +1,3 @@
-/**
- * Auth providers index
- */
 
 export {
   AuthProvider,

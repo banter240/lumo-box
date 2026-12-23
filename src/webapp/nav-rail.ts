@@ -5,7 +5,7 @@
  * shift differs (margins here, padding on the lumo_box pages).
  *
  * The mount script itself is DELIVERED DIFFERENTLY here: the proxied app
- * serves a strict CSP (retargeted at our origin, audit F6) whose
+ * serves a strict CSP (retargeted at our origin) whose
  * script-src allows only 'self' — no inline scripts. An inline
  * <script>text</script> element is therefore silently blocked and the
  * host div stays empty (the "empty grey bar" bug). Instead the rail

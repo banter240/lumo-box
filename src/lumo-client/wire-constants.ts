@@ -20,7 +20,7 @@ export const FINISH_STATE_LIMIT_REACHED = "limit_reached" as const;
  * client-visible canned abort ("I ran into repeated errors while using my
  * tools, so I had to stop. Please try rephrasing your question or try
  * again in a moment.") arrived as ordinary assistant content with
- * finish_state "stop". Observed 2026-12-18/19 on agent loops that fire
+ * finish_state "stop". Seen on agent loops that fire
  * completion requests at machine-gun tempo; context size and visible
  * quota were far below their limits, so the likeliest upstream trigger
  * is an invisible rate/cooldown counter. Routes translate this state to

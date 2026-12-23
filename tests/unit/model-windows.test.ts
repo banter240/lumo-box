@@ -4,8 +4,8 @@
  * Regression pins:
  * 1. The advertised context_window is the LIVE per-model value from
  *    GET ai/v1/models when Proton reports one, the calibrated constant
- *    otherwise (the old behavior — one hardcoded number for every tier —
- *    made OpenCode size compaction against a phantom 262144 window).
+ *    otherwise (one hardcoded number for every tier would make OpenCode
+ *    size compaction against a phantom 262144 window).
  * 2. Parse hardening: garbage/null/empty payloads keep the fallback.
  */
 

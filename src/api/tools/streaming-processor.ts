@@ -14,21 +14,14 @@ import type { ToolWireTranslation } from "./wire-translation.js";
 import type { ParsedToolCall } from "./types.js";
 import type { OpenAIToolCall } from "../types.js";
 
-// ── Streaming tool processor ───────────────────────────────────────
-
 export interface StreamingToolEmitter {
-  /** Emit a text delta chunk. */
   emitTextDelta(text: string): void;
-  /** Emit a completed tool call. */
   emitToolCall(callId: string, toolCall: ParsedToolCall): void;
 }
 
 export interface StreamingToolProcessor {
-  /** Process an incoming chunk from Lumo. */
   onChunk(chunk: string): void;
-  /** Finalize after stream ends; emits remaining buffered content. */
   finalize(): void;
-  /** All tool calls emitted during streaming. */
   toolCallsEmitted: OpenAIToolCall[];
   /** Unregistered names the stream tried to call, with counts. */
   getRejectedToolNames(): Array<{ name: string; count: number }>;
@@ -133,8 +126,6 @@ export function createStreamingToolProcessor(
     },
   };
 }
-
-// ── Accumulating tool processor (for non-streaming requests) ───────
 
 export interface AccumulatingToolProcessor {
   /** The underlying streaming processor */

@@ -3,8 +3,8 @@
  *
  * The vault/config chain (src/app/config.ts `authConfig`) evaluates at
  * module import time and caches forever. If this strip ran later (e.g. in
- * tests/setup.ts after imports), a developer shell exporting BOX_HOME /
- * BOX_VAULT_KEY_FILE (production slot env leaked through dev-opencode.sh)
+ * tests/setup.ts after imports), a shell exporting BOX_HOME /
+ * BOX_VAULT_KEY_FILE (environment left over from a running instance)
  * would be baked into authConfig BEFORE the strip, silently turning a
  * keychain-less CI failure (13 red accounts-store tests, /run/secrets
  * EACCES) green locally. Runner parity: strip before any src import.

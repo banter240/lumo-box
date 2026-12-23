@@ -16,7 +16,6 @@ describe('API error handler', () => {
 
   beforeAll(async () => {
     const app = express();
-    // Very small limit to trigger 413 easily
     app.use(express.json({ limit: '100b' }));
 
     app.post('/test', (_req, res) => {
@@ -35,7 +34,6 @@ describe('API error handler', () => {
   });
 
   it('returns 413 with OpenAI error format when body exceeds limit', async () => {
-    // Send a body larger than 100 bytes
     const largeBody = { data: 'x'.repeat(200) };
 
     const res = await fetch(`${baseUrl}/test`, {

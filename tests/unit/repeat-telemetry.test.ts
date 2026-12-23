@@ -181,16 +181,15 @@ describe("repeat-guard metrics on near streaks", () => {
   });
 });
 
-// DATA POINT (not a fix): what classifyResult does with a compaction stub.
+// What classifyResult does with a compaction stub.
 
-describe("stubbed history vs repeat detection (documented data point)", () => {
+describe("stubbed history vs repeat detection", () => {
   const STUB = `${TOOL_RESULT_PREFIX} shell]\n[output of 5020 chars omitted by compaction]`;
 
   it("documents classifyResult(stub) — stub text has no failure/inconclusive wording", () => {
-    // Observed: the stub carries only a header and "[output of N chars omitted
-    // by compaction]". classifyResult classifies that as "success" (non-empty,
-    // no exit-code semantics), NOT "inconclusive" as the plan's open question
-    // assumed. Recorded here as the measured data point.
+    // The stub carries only a header and "[output of N chars omitted by
+    // compaction]", so classifyResult reports "success" (non-empty, no
+    // exit-code semantics) rather than "inconclusive".
     expect(classifyResult(STUB)).toBe("success");
   });
 
@@ -206,8 +205,6 @@ describe("stubbed history vs repeat detection (documented data point)", () => {
     expect(sampleValue(text, "lumo_repeat_streaks_total", 'kind="exact",count="3",outcome="warned"')).toBe(1);
   });
 });
-
-// Compaction emissions.
 
 describe("compaction stub metrics", () => {
   it("emits mode=legacy with chars_bucket on legacy-window stubbing", async () => {

@@ -1,5 +1,5 @@
 /**
- * Client identity behind reverse proxies (audit F4).
+ * Client identity behind reverse proxies.
  *
  * Without a proxy, `req.ip` is the socket address. Behind a reverse proxy
  * it is the proxy's address for every request — the attempt gates would

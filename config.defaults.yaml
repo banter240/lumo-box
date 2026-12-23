@@ -623,7 +623,6 @@ server:
       # Chars a coached reply is held back before streaming resumes; 0 streams
       # everything live (bounce-worthy openings may reach the client first).
       holdWindowChars: 2000
-      # repeatWarnThreshold removed with the repeat-guard (2026-12).
       # Consecutive tool rounds in the history without a text turn before the
       # round fuse reacts: warning at 3/4 of the limit, a tool-free wrap-up
       # round above it, refusal only when wrap-ups go unanswered. Any text
@@ -635,8 +634,7 @@ server:
     routing:
       # Desktop parity (lumo-api-client chat-completions.ts): server-side native
       # tools and client function tools ride ONE request — server tools first,
-      # then client tools. Clients with their own image/web tools previously
-      # fell back to them instead of Lumo's natives under the old "auto".
+      # then client tools.
       # "auto"    - always advertise native tools alongside client tools (default)
       # "never"   - never advertise native tools (client tools only)
       nativeTools: "auto"

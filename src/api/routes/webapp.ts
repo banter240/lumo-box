@@ -9,7 +9,7 @@
  *
  * The app is served from the root because its assets and redirects use
  * absolute paths. Upstream CSP headers are RETARGETED at our origin instead
- * of dropped (audit F6, see rewriteCsp): proton.me sources become the box
+ * of dropped (see rewriteCsp): proton.me sources become the box
  * origin so the policy survives; report-uri/report-to are stripped (they
  * would leak our origin's browsing data to Proton's collectors). SRI hashes
  * on the app's scripts stay valid since bodies pass through untouched.
@@ -68,9 +68,8 @@ const STRIP_RESPONSE = new Set([
 ]);
 
 /**
- * CSP strategy (audit F6): the upstream document ships a strict CSP; the
- * old proxy simply deleted it, leaving the proxied app completely
- * unprotected. Instead we KEEP the policy and retarget it at our origin:
+ * CSP strategy: the upstream document ships a strict CSP. We KEEP the
+ * policy and retarget it at our origin:
  * every upstream (proton.me) source becomes the request origin, so the
  * app keeps loading through the tunnel while the rest of the policy
  * (frame-ancestors, object-src, ...) survives byte-for-byte.
@@ -278,9 +277,9 @@ const FORK_RE = /^\/api\/auth\/v4\/sessions\/forks\/([^/]+)$/;
  * unresolvable hosts (myhost.example.org -> lumo.example.org) on foreign
  * domains.
  *
- * So instead of forcing one canonical host (the old lumo.localhost
- * redirect, which broke REMOTE access: browsers on other machines can
- * resolve neither *.localhost nor a rewritten label), we now GATE:
+ * So instead of forcing one canonical host (a lumo.localhost redirect
+ * breaks REMOTE access: browsers on other machines can resolve neither
+ * *.localhost nor a rewritten label), we GATE:
  * navigations are only allowed on hosts whose shape upstream handles
  * same-origin — localhost, *.localhost, and IPs. Other hostnames
  * (port-forwarded LAN names, DynDNS) get a clear 400 page instead of a
@@ -498,7 +497,7 @@ function proxyHandler(upstream: string) {
       if (STRIP_RESPONSE.has(name) || name === "set-cookie") return;
       const lower = name.toLowerCase();
       if (lower === "content-security-policy") {
-        // Retargeted rather than stripped (audit F6): see rewriteCsp.
+        // Retargeted rather than stripped: see rewriteCsp.
         csp = csp ? `${csp}; ${value}` : value;
         return;
       }
@@ -513,7 +512,7 @@ function proxyHandler(upstream: string) {
         );
       } catch {
         // Malformed CSP fragments survive un-rewritten rather than being
-        // dropped: some policy beats none (audit F6 spirit).
+        // dropped: some policy beats none.
         res.setHeader("Content-Security-Policy", csp);
       }
     }

@@ -14,14 +14,9 @@ export interface FetchedKeys {
     userId?: string;
 }
 
-/**
- * Fetch user keys and master keys from Proton API.
- * Errors are caught and logged - partial results may be returned.
- */
 export async function fetchKeys(protonApi: ProtonApi): Promise<FetchedKeys> {
     const result: FetchedKeys = {};
 
-    // Fetch user keys from /core/v4/users
     try {
         const userResponse = await protonApi({ url: 'core/v4/users', method: 'get' }) as {
             User: {
@@ -48,7 +43,6 @@ export async function fetchKeys(protonApi: ProtonApi): Promise<FetchedKeys> {
         logger.warn({ err }, 'Failed to fetch user keys - may have scope issues');
     }
 
-    // Fetch master keys from /lumo/v1/masterkeys
     try {
         const masterKeysResponse = await protonApi({ url: 'lumo/v1/masterkeys', method: 'get' }) as {
             MasterKeys: CachedMasterKey[];

@@ -2,9 +2,6 @@
  * Types for rclone protondrive config extraction
  */
 
-/**
- * Raw fields from rclone protondrive config section
- */
 export interface RcloneProtonConfig {
     type: string;
     username?: string;
@@ -15,9 +12,6 @@ export interface RcloneProtonConfig {
     client_salted_key_pass: string;  // base64-encoded keyPassword
 }
 
-/**
- * Required fields for authentication
- */
 export const REQUIRED_RCLONE_FIELDS = [
     'client_uid',
     'client_access_token',
@@ -25,9 +19,6 @@ export const REQUIRED_RCLONE_FIELDS = [
     'client_salted_key_pass',
 ] as const;
 
-/**
- * Extended auth tokens that include keyPassword (formerly login/types.ts).
- */
 export interface SRPAuthTokens {
     accessToken: string;
     refreshToken: string;

@@ -1,14 +1,11 @@
 /**
  * Pins the DELIVERY of the docked sidebar inside the proxied web app.
  *
- * Root cause that made the bar render as an empty grey strip: nav-rail.ts
- * used to inject the mount as an INLINE <script> (textContent = NAV_MOUNT_JS).
  * The proxied app serves a strict CSP — script-src 'self' + one upstream
- * hash, NO 'unsafe-inline' — which the proxy deliberately KEEPS (audit F6,
- * rewriteCsp). Inline scripts are therefore silently blocked, the shadow
- * root is never attached to #box-nav-host, and only the :host background
- * remains visible. These tests pin the fix so a regression back to inline
- * delivery (or a wrongly served mount route) can never pass the suite.
+ * hash, NO 'unsafe-inline' — which the proxy deliberately KEEPS (rewriteCsp
+ * in webapp.ts). An inline <script> mount would therefore be silently
+ * blocked, the shadow root never attached to #box-nav-host, and only the
+ * :host background visible.
  */
 import { describe, it, expect } from "vitest";
 

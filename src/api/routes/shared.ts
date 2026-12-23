@@ -40,8 +40,6 @@ import { backoffSleep } from "../../lumo-client/pacer.js";
 // Re-export for convenience
 export { tryExecuteCommand, type CommandResult } from "../../app/commands.js";
 
-// ── Quota failover loop (chat-completions + responses) ─────────────
-
 /** Per-route hooks for runWithQuotaFailover. `R` is the upstream attempt
  * result (ChatResult-shaped: carries finishState). */
 export interface QuotaFailoverCallbacks<R> {
@@ -84,7 +82,7 @@ export async function runWithQuotaFailover<R>(
   for (let attempt = 0; ; attempt++) {
     if (attempt > 0) callbacks.resetForRetry();
     // The whole iteration sits in the route-error net (floor check,
-    // attempt, failover probe, sleep) exactly like the inlined loops did.
+    // attempt, failover probe, sleep).
     try {
       // Reservation-floor pre-flight (auth quota floors): when the user
       // reserves quota on the serving account for OTHER clients (phone
@@ -104,8 +102,8 @@ export async function runWithQuotaFailover<R>(
       }
       if (callbacks.isQuotaWall(result)) {
         // The failover probe runs whenever the route's eligibility guard
-        // passes, mirroring the inlined loops (the probe itself decided
-        // retry-or-not on the attempt counter).
+        // passes; the probe itself decides retry-or-not on the attempt
+        // counter.
         if (callbacks.canRetry()) {
           const nextId = await deps.accountFailover?.();
           if (nextId && attempt === 0) {
@@ -186,8 +184,6 @@ export function attachDisconnectAbort(
   return abortController.signal;
 }
 
-// ── Tool call type for persistence ─────────────────────────────────
-
 /** Tool call with call_id for persistence and response building. */
 export interface ToolCallForPersistence {
   name: string;
@@ -231,8 +227,6 @@ export function mapClientToolCalls(
     },
   }));
 }
-
-// ── Request context ────────────────────────────────────────────────
 
 export interface RequestContext {
   hasCustomTools: boolean;
@@ -285,8 +279,6 @@ export function buildRequestContext(
     requestTitle: shouldRequestTitle(deps, conversationId),
   };
 }
-
-// ── Persistence helpers ────────────────────────────────────────────
 
 /** Run the queued completion and persist title + assistant turn.
  * Shared by both OpenAI routes; emit/error shaping stays with the callers. */
@@ -444,8 +436,6 @@ export function persistAssistantTurn(
   }
 }
 
-// ── ID generation ─────────────────────────────────────────────────
-
 /** Unix epoch seconds — the one clock source for API timestamps. */
 export function nowEpoch(): number {
   return Math.floor(Date.now() / 1000);
@@ -470,8 +460,6 @@ export function generateFunctionCallId(): string {
 export function generateChatCompletionId(): string {
   return `chatcmpl-${randomUUID()}`;
 }
-
-// ── SSE headers ───────────────────────────────────────────────────
 
 /** True when the bridge encrypts completions to Proton with U2L (per-request
  * reality, unlike Proton's lumo-code which derives its banner purely from its

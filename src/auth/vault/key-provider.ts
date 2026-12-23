@@ -22,13 +22,11 @@ import { logger } from "../../app/logger.js";
 import { authConfig } from "../../app/config.js";
 import { errorMessage } from "../../app/errors.js";
 
-// Lazy-load keytar to handle environments where native deps aren't available
 let keytar: typeof import("keytar") | null = null;
 async function loadKeytar(): Promise<typeof import("keytar") | null> {
   if (keytar !== null) return keytar;
   try {
     const mod = await import("keytar");
-    // Handle both ESM default export and CommonJS module.exports
     keytar = (mod as any).default ?? mod;
     return keytar;
   } catch {
@@ -85,21 +83,13 @@ function getDefaultKeyConfig(): VaultKeyConfig {
 let cachedKey: Buffer | null = null;
 let cachedSource: KeySource | null = null;
 
-/**
- * Get the vault encryption key from a secure source.
- * Tries keychain first, then Docker secret.
- * Throws if no secure source is available.
- */
 export async function getVaultKey(
   config: VaultKeyConfig = getDefaultKeyConfig(),
 ): Promise<Buffer> {
   if (cachedKey) return cachedKey;
 
-  // Try keychain first
   const kt = await loadKeytar();
   if (kt) {
-    // Migration fallback: pre-rename installs stored the key under the
-    // "lumo-tamer" service name; read it so existing vaults keep working.
     const legacyService =
       config.keychain.service === "lumo-box" ? "lumo-tamer" : undefined;
     try {
@@ -143,7 +133,6 @@ export async function getVaultKey(
     }
   }
 
-  // Try key file (fallback for Docker/headless)
   if (existsSync(config.keyFilePath)) {
     assertRegularFile(
       config.keyFilePath,
@@ -159,7 +148,6 @@ export async function getVaultKey(
       if (content.length === 32) {
         cachedKey = content;
       } else {
-        // Assume base64, trim whitespace
         cachedKey = Buffer.from(content.toString("utf8").trim(), "base64");
       }
       assertKey32(cachedKey, "key file");
@@ -178,8 +166,6 @@ export async function getVaultKey(
     }
   }
 
-  // No secure source available — this happens on first run or when Docker missing key file
-  // Return a soft error that will be caught by Application.create()
   throw new Error(
     "No secure key storage available.\n" +
       "- Desktop: Install system keychain (gnome-keyring, macOS Keychain, Windows Credential Manager)\n" +
@@ -189,10 +175,6 @@ export async function getVaultKey(
   );
 }
 
-/**
- * Store a vault key in the keychain.
- * Only works if keytar is available (desktop environments).
- */
 export async function setVaultKey(
   key: Buffer,
   config: VaultKeyConfig = getDefaultKeyConfig(),
@@ -217,9 +199,6 @@ export async function setVaultKey(
   );
 }
 
-/**
- * Generate a new random vault key (32 bytes for AES-256).
- */
 export function generateVaultKey(): Buffer {
   return randomBytes(32);
 }
@@ -243,9 +222,6 @@ export function writeNewKeyFile(
   return key;
 }
 
-/**
- * Delete the vault key from keychain.
- */
 export async function deleteVaultKey(
   config: VaultKeyConfig = getDefaultKeyConfig(),
 ): Promise<boolean> {
@@ -271,23 +247,15 @@ export async function deleteVaultKey(
   }
 }
 
-/**
- * Get the source of the current vault key.
- */
 export function getKeySource(): KeySource | null {
   return cachedSource;
 }
 
-/**
- * Check if keytar (OS keychain) is available.
- */
 export async function isKeychainAvailable(): Promise<boolean> {
   const kt = await loadKeytar();
   if (!kt) return false;
 
-  // Try a dummy operation to see if keychain is actually working
   try {
-    // getPassword returns null if not found, but throws if keychain unavailable
     await kt.getPassword("lumo-box-test", "connectivity-check");
     return true;
   } catch {
@@ -295,18 +263,12 @@ export async function isKeychainAvailable(): Promise<boolean> {
   }
 }
 
-/**
- * Check if a key file exists at the configured path.
- */
 export function isKeyFileAvailable(
   config: VaultKeyConfig = getDefaultKeyConfig(),
 ): boolean {
   return existsSync(config.keyFilePath);
 }
 
-/**
- * Clear the cached key (useful for testing or re-initialization).
- */
 export function clearKeyCache(): void {
   cachedKey = null;
   cachedSource = null;

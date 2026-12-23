@@ -71,7 +71,6 @@ export async function createTestServer(
     ...options.deps,
   };
 
-  // Set up metrics if requested
   let metrics: MetricsService | undefined;
   if (options.metrics) {
     metrics = new MetricsService({
@@ -85,9 +84,8 @@ export async function createTestServer(
   const app = express();
   app.use(express.json());
   // Same production gate order as LumoServer.setupMiddleware: header pins
-  // (audit F7) must cover the box-owned routes these tests exercise.
+  // must cover the box-owned routes these tests exercise.
   app.use(setupBoxHeadersMiddleware());
-  // No auth middleware - tests focus on route logic
   if (metrics) {
     app.use(setupMetricsMiddleware(metrics));
     app.use(createMetricsRouter(metrics));

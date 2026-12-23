@@ -20,7 +20,6 @@ import {
 import type { ConversationId, Message, MessageForStore } from "./types.js";
 import type { Turn } from "../lumo-client/types.js";
 
-/** Title from the first user turn, else a timestamp fallback. */
 export function generateAutoTitle(turns: Turn[]): string {
   const firstUserTurn = turns.find((t) => t.role === Role.User);
   if (firstUserTurn?.content) {
@@ -42,7 +41,6 @@ export function effectiveSaveTitle(turns: Turn[], title?: string): string {
   return title?.trim().substring(0, 100) || generateAutoTitle(turns);
 }
 
-/** Parent of a new message: the last stored message, if any. */
 export function lastMessageId(messages: Message[]): string | undefined {
   return messages[messages.length - 1]?.id;
 }
@@ -90,7 +88,6 @@ export function findAppendableMessages(
   return newMessages;
 }
 
-/** Messages as Lumo turns. */
 export function turnsFromMessages(messages: Message[]): Turn[] {
   return messages.map(({ role, content }) => ({
     role,

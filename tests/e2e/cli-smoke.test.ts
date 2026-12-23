@@ -18,7 +18,6 @@ describe('CLI single-query mode', () => {
   let originalExit: typeof process.exit;
 
   beforeAll(() => {
-    // Capture stdout
     stdoutChunks = [];
     originalWrite = process.stdout.write;
     process.stdout.write = ((chunk: string | Uint8Array) => {
@@ -26,11 +25,9 @@ describe('CLI single-query mode', () => {
       return true;
     }) as typeof process.stdout.write;
 
-    // Mock process.argv to include a query (triggers singleQuery mode)
     originalArgv = process.argv;
     process.argv = ['node', 'cli.ts', 'Say hello'];
 
-    // Prevent process.exit from killing the test runner
     originalExit = process.exit;
     process.exit = vi.fn() as unknown as typeof process.exit;
   });
@@ -55,14 +52,12 @@ describe('CLI single-query mode', () => {
       destroy: () => {},
     };
 
-    // Dynamic import to pick up mocked process.argv
     const { CLIClient } = await import('../../src/cli/client.js');
     const client = new CLIClient(mockApp);
     await client.run();
 
     const output = stdoutChunks.join('');
 
-    // Mock 'success' scenario produces "(Mocked) Why don't programmers like nature?..."
     expect(output).toContain('Mocked');
     expect(output.length).toBeGreaterThan(10);
   });

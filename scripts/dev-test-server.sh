@@ -1,14 +1,12 @@
 #!/bin/bash
 #
 # Spin up an isolated lumo-box test instance (separate BOX_HOME, own
-# vault/config/logs) for live testing against a build. The production
-# slot (BOX_HOME/BOX_PORT in the shell env) stays untouched.
+# vault/config/logs) for live testing against a build.
 #
-# Why this script exists (2026-11-22 debugging session):
-#   1. The interactive shell exports BOX_PORT / BOX_HOME /
-#      BOX_VAULT_KEY_FILE pointing at the production slot — a plain
-#      `node dist/src/box.js server` silently binds the PRODUCTION data
-#      dir and port. Overriding per-invocation with `env` fixes it.
+#   1. A shell may have BOX_PORT / BOX_HOME / BOX_VAULT_KEY_FILE exported
+#      for a running instance — a plain `node dist/src/box.js server` would
+#      silently bind that data dir and port. Overriding per-invocation with
+#      `env` keeps them apart.
 #   2. auth.vault.keyFilePath must live inside the test home, or vault
 #      creation falls back to keychain → /run/secrets and fails on a
 #      desktop without a keychain service.

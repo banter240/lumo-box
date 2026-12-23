@@ -152,7 +152,6 @@ export function walkConfigFields(
     const copy = fieldCopy(prefix);
     const kind = fieldKind(prefix, defaultValue, copy);
 
-    // Check if this field has a parent dependency
     const parentDependsOn = FIELD_DEPENDENCIES[prefix]?.parent;
     const noDefault = copy.noDefault ?? false;
 

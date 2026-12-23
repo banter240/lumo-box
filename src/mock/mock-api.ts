@@ -10,14 +10,12 @@ import type { ProtonApi, ProtonApiOptions } from "../lumo-client/types.js";
 import type { MockConfig } from "../app/config.js";
 import { logger } from "../app/logger.js";
 
-// Import upstream scenarios and helpers
 import {
   scenarios as upstreamScenarios,
   formatSSEMessage,
   delay,
 } from "@lumo/mocks/handlers.js";
 
-// Import custom scenarios (lumo-box-specific)
 import { customScenarios } from "./custom-scenarios.js";
 
 // Re-export for custom-scenarios.ts to use

@@ -15,16 +15,7 @@ export interface GeneratedKeys {
     masterKeys: CachedMasterKey[];
 }
 
-/**
- * Generate local encryption keys in Proton-compatible format
- *
- * Creates a PGP keypair and master key that KeyManager can use.
- * These keys are local-only and cannot sync with Proton.
- *
- * @param keyPassword - The password to encrypt the PGP private key
- */
 export async function generateLocalKeys(keyPassword: string): Promise<GeneratedKeys> {
-    // 1. Generate PGP keypair
     const { privateKey, publicKey } = await openpgp.generateKey({
         type: 'ecc',
         curve: 'curve25519Legacy',
@@ -33,10 +24,8 @@ export async function generateLocalKeys(keyPassword: string): Promise<GeneratedK
         format: 'armored',
     });
 
-    // 2. Generate master key bytes (AES-256)
     const masterKeyBytes = generateMasterKeyBytes();
 
-    // 3. PGP-encrypt master key with the public key
     const pubKey = await openpgp.readKey({ armoredKey: publicKey });
     const message = await openpgp.createMessage({ binary: masterKeyBytes });
     const encrypted = await openpgp.encrypt({
@@ -46,7 +35,6 @@ export async function generateLocalKeys(keyPassword: string): Promise<GeneratedK
     });
     const encryptedMasterKey = Buffer.from(encrypted as Uint8Array).toString('base64');
 
-    // 4. Return in Proton-compatible format with local-only markers
     const userId = crypto.randomUUID();
     const createdAt = new Date().toISOString();
 

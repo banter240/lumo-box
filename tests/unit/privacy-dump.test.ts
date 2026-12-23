@@ -28,8 +28,6 @@ describe('strip is not needed', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lumo-dump-'));
     const file = join(dir, 'api.jsonl');
     const { dumpProtonApiCall } = await import('../../src/app/api-dump.js');
-    // dumpApiPath from defaults is empty; function no-ops. Direct write test via env is awkward.
-    // Just ensure import and empty-path no-throw.
     dumpProtonApiCall({ method: 'GET', url: 'x', status: 200 });
     rmSync(dir, { recursive: true, force: true });
     expect(file).toBeTruthy();

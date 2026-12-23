@@ -12,9 +12,6 @@ import type { AuthManager } from '../auth/index.js';
 import type { Turn } from '../lumo-client/index.js';
 import { errorMessage } from "./errors.js";
 
-/**
- * Check if a message is a command (starts with / or wakeword)
- */
 export function isCommand(message?: string): boolean {
   if(!message)
     return false;
@@ -140,9 +137,6 @@ export async function executeCommand(
     }
 }
 
-/**
- * Get help text for available commands
- */
 function getHelpText(): string {
   const { wakeword } = getCommandsConfig();
   const wakewordHint = wakeword ? `\n\nAlternatively, use "${wakeword} <command>" instead of "/<command>"` : '';
@@ -220,7 +214,6 @@ async function handleSaveCommand(params: string, context?: CommandContext): Prom
       return 'This conversation is private and will not sync.';
     }
 
-    // Handle stateless requests - create conversation from turns
     if (!conversationId) {
       if (!context?.turns || context.turns.length === 0) {
         return 'No messages to save.';
@@ -258,9 +251,6 @@ async function handleSaveCommand(params: string, context?: CommandContext): Prom
   }
 }
 
-/**
- * Handle /load command - load a conversation from server by local ID
- */
 async function handleLoadCommand(params: string, context?: CommandContext): Promise<string> {
   try {
     if (!context?.syncInitialized) {
@@ -291,9 +281,6 @@ async function handleLoadCommand(params: string, context?: CommandContext): Prom
   }
 }
 
-/**
- * Handle /refreshtokens command - manually trigger token refresh
- */
 async function handleRefreshTokensCommand(context?: CommandContext): Promise<string> {
   try {
     if (!context?.authManager) {
@@ -345,9 +332,6 @@ async function handleUpdateCommand(params: string): Promise<string> {
   }
 }
 
-/**
- * Handle /logout command - revoke session and delete tokens
- */
 async function handleLogoutCommand(context?: CommandContext): Promise<string> {
   try {
     if (!context?.authManager) {

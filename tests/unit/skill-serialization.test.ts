@@ -28,7 +28,6 @@ import {
 import type { Base64 } from "@lumo/types.js";
 import type { RemoteSkill, RemoteSkillFile } from "@lumo/remote/skills.js";
 
-// Same upstream constants as the module under test.
 const SKILL_KEY_DERIVATION_SALT =
   "C/ZOK6odiQmPuRbGF794EqkrihH560JlFwBPYnAGfjo=";
 const SKILL_DEK_CONTEXT = "dek.skill.lumo";

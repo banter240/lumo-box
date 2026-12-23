@@ -48,7 +48,6 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
     try {
       const request: OpenAIResponseRequest = req.body;
 
-      // ===== STEP 1: Determine conversation ID =====
       // Without a deterministic ID, treat the request as stateless (no persistence/dedup).
       if (request.previous_response_id && request.conversation) {
         return sendInvalidRequest(
@@ -64,7 +63,6 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         (request.previous_response_id || undefined) ??
         conversationIdFromUserField(request.user);
 
-      // ===== STEP 2: Validate input =====
       if (request.input === undefined || request.input === null) {
         return sendInvalidRequest(
           res,
@@ -106,14 +104,13 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         );
       }
 
-      // ===== STEP 3: Convert input to turns =====
       // Handles normal messages, function_call, and function_call_output items.
       let turns = await convertOpenAIResponseMessages(
         request.input,
         request.instructions,
       );
 
-      // ===== Resolve the conversation (see resolveRouteConversation) =====
+      // See resolveRouteConversation.
       const firstUserTurn = turns.find((t) => t.role === "user");
       conversationId = resolveRouteConversation(
         typeof request.user === "string" ? request.user : undefined,
@@ -130,7 +127,7 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         );
       }
 
-      // ===== Build instructions (injected in LumoClient, not persisted) =====
+      // Instructions are injected in LumoClient, not persisted.
       const prepared = tryPrepareTools(
         request.tools,
         request.tool_choice,
@@ -173,7 +170,6 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         projectName,
       );
 
-      // ===== STEP 6: Add to queue and process =====
       await handleRequest(
         req,
         res,

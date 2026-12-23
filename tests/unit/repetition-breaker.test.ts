@@ -15,7 +15,6 @@ import { LumoClient } from "../../src/lumo-client/client.js";
 import { Role, type Turn } from "../../src/lumo-client/types.js";
 import type { ProtonApiOptions } from "../../src/lumo-client/types.js";
 
-// Turn builders
 const call = (name: string, args: unknown, id?: string): Turn => ({
   role: Role.ToolCall,
   content: JSON.stringify({ id: id ?? `${name}__x`, name, arguments: args }),
@@ -41,7 +40,6 @@ function loopHistory(
   );
 }
 
-// Fake client plumbing (mirrors tests/unit/lumo-client.test.ts)
 function sseStream(chunks: object[]): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   const lines = [
@@ -78,7 +76,6 @@ function wireMessages(api: ReturnType<typeof vi.fn>, callIdx = 0) {
   return opts?.data?.messages ?? [];
 }
 
-// 1. Breaker predicate
 describe("shouldBreakRepetition", () => {
   const detection = {
     name: "shell",
@@ -128,7 +125,6 @@ describe("buildBreakerResult", () => {
   });
 });
 
-// 2. Enforcement in chatWithHistory
 describe("repetition breaker enforcement", () => {
   const ARGS = { command: "find /nonexistent -name 'ruma*'" };
   const VERBATIM = "(no output, exit code 0)";
@@ -204,7 +200,6 @@ describe("repetition breaker enforcement", () => {
   });
 });
 
-// 3. Variation-tolerant near-repeat detection
 describe("detectNearRepeatedToolCall", () => {
   it("pre-warns on trivially varying arguments (haltM/haltN/haltO) without breaking", async () => {
     const names = ["haltM", "haltN", "haltO"];
@@ -258,7 +253,6 @@ describe("detectNearRepeatedToolCall", () => {
   });
 });
 
-// 4. Round fuse
 describe("round fuse", () => {
   function toolTail(rounds: number): Turn[] {
     return [user("work")].concat(

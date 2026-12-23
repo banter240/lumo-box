@@ -157,7 +157,6 @@ describe("/v1/chat/completions", () => {
       const events = parseSSEEvents(text);
       const jsonEvents = events.filter((e) => typeof e.data === "object");
 
-      // Last JSON event should have finish_reason: 'stop'
       const lastEvent = jsonEvents[jsonEvents.length - 1];
       expect((lastEvent.data as any).choices[0].finish_reason).toBe("stop");
     });
@@ -226,7 +225,6 @@ describe("/v1/chat/completions", () => {
       expect(body.object).toBe("chat.completion");
       expect(body.choices).toHaveLength(1);
 
-      // Should have tool_calls for GetLiveContext (detected from bounce response text)
       const choice = body.choices[0];
       expect(choice.finish_reason).toBe("tool_calls");
       expect(choice.message.tool_calls).toBeDefined();
@@ -247,7 +245,6 @@ describe("/v1/chat/completions", () => {
       const events = parseSSEEvents(text);
       const jsonEvents = events.filter((e) => typeof e.data === "object");
 
-      // Should have a tool_calls delta chunk (from bounce response text detection)
       const toolCallChunk = jsonEvents.find((e) => {
         const delta = (e.data as any)?.choices?.[0]?.delta;
         return delta?.tool_calls?.length > 0;
@@ -258,13 +255,11 @@ describe("/v1/chat/completions", () => {
           .name,
       ).toBe("GetLiveContext");
 
-      // Final chunk should have finish_reason: 'tool_calls'
       const lastJsonEvent = jsonEvents[jsonEvents.length - 1];
       expect((lastJsonEvent.data as any).choices[0].finish_reason).toBe(
         "tool_calls",
       );
 
-      // Text content delta events should not contain the fallback text
       const contentDeltas = jsonEvents
         .filter((e) => (e.data as any)?.choices?.[0]?.delta?.content)
         .map((e) => (e.data as any).choices[0].delta.content);

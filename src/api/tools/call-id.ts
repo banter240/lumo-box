@@ -19,8 +19,6 @@ const SYNTHETIC_TAG = "synth";
 const SYNTHETIC_ID_RE = new RegExp(`__${SYNTHETIC_TAG}__[a-f0-9]+$`);
 const CALL_ID_RE = new RegExp(`^(.+?)__(?:${SYNTHETIC_TAG}__)?([a-f0-9]+)$`);
 
-// ── Call ID generation ────────────────────────────────────────────────
-
 /**
  * Generate a call_id for tool calls.
  * Format: `toolname__uuid`, or `toolname__synth__uuid` when `synthetic`.
@@ -356,7 +354,7 @@ export function flattenClientToolItems<T>(items: T[]): T[] {
     for (const turn of Array.isArray(flat) ? flat : [flat]) {
       // Empty CONTENT on a tool_call/tool_result turn must NOT drop the
       // turn: the model would see a call without its result (or a result
-      // without a call) and repeat the call — observed as tool-call loops
+      // without a call) and repeat the call — shows up as tool-call loops
       // after (no output) results. Empty turns are turned into a single
       // space so the pairing survives; only a genuinely EMPTY FLATTENED
       // ITEM (assistant text-only fragment, upstream flattenToolItem
@@ -454,8 +452,6 @@ export function flattenAndTrackClientTools<T>(items: T[]): T[] {
     : flattenClientToolItems(deduped);
 }
 
-// ── Completion tracking ───────────────────────────────────────────────
-
 /**
  * Set of call_ids that have been tracked as completed.
  * Prevents double-counting on duplicate requests (both stateful and stateless).
@@ -483,8 +479,6 @@ export function trackCustomToolCompletion(callId: string): void {
     tool_name: toolName,
   });
 }
-
-// ── Lumo prefixing ────────────────────────────────────────────────────
 
 /**
  * Add tool_name with prefix to function_call_output JSON for Lumo context.

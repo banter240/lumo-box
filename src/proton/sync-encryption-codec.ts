@@ -63,9 +63,6 @@ const messageAd = (
 export class EncryptionCodec {
   constructor(private dataEncryptionKey: CryptoKey) {}
 
-  /**
-   * Generic encryption with Authenticated Data
-   */
   private async encrypt<T>(
     data: T,
     ad: Record<string, string | undefined>,
@@ -84,10 +81,7 @@ export class EncryptionCodec {
     return encrypted.toBase64();
   }
 
-  /**
-   * Generic decryption with Authenticated Data
-   * Returns null on decryption failure (graceful fallback)
-   */
+  /** Returns null on decryption failure (graceful fallback). */
   private async decrypt<T>(
     encryptedBase64: string,
     ad: Record<string, string | undefined>,
@@ -117,8 +111,6 @@ export class EncryptionCodec {
     }
   }
 
-  // --- Space ---
-
   async encryptSpace(data: ProjectSpace, spaceId: string): Promise<string> {
     return this.encrypt(data, spaceAd(spaceId));
   }
@@ -134,8 +126,6 @@ export class EncryptionCodec {
       spaceId,
     );
   }
-
-  // --- Conversation ---
 
   async encryptConversation(
     data: ConversationPriv,
@@ -157,8 +147,6 @@ export class EncryptionCodec {
       conversationId,
     );
   }
-
-  // --- Message ---
 
   /**
    * Encrypt message private data
@@ -182,8 +170,6 @@ export class EncryptionCodec {
   }
 
   /**
-   * Decrypt message private data
-   *
    * @param role - Role from upstream (already a string: 'user'/'assistant')
    */
   async decryptMessage(

@@ -418,7 +418,6 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       ctx: { isLocal: boolean },
     ) => unknown | Promise<unknown>
   > = {
-    // --- connectors (tools/commands.rs contract) ---
     get_tool_registry: () => bridge.sync().manifests().map(upstreamManifest),
     get_builtin_tools: () => [],
     get_desktop_feature_flags: () => ({ experimentalConnectors: false }),
@@ -436,12 +435,11 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       // Native envelope: only {value, file_transport} crosses the boundary.
       return { value: output, file_transport: false };
     },
-    // --- stubs for window-less desktop features (quick-ask popup, file
-    // manager reveal): the proxied app has no OS window/file manager. ---
+    // stubs for window-less desktop features (quick-ask popup, file
+    // manager reveal): the proxied app has no OS window/file manager.
     take_quick_ask: () => null,
     reveal_download: () => ({}),
 
-    // --- skills (skills.rs contract) ---
     skill_sync_bundle: async (args) => {
       bindSkillCache(); // auth may have flipped since construction
       const account = skillAccount();
@@ -500,7 +498,6 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       );
       return {};
     },
-    // --- theme (server user settings — the app's own theme store) ---
     get_server_theme: async () => {
       const protonApi = options.protonApi?.();
       const keyPassword = options.keyPassword?.();
@@ -594,7 +591,6 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       return {};
     },
 
-    // --- settings page (settings/commands.rs contract) ---
     get_app_settings: () => {
       const c = getConnectorsConfig();
       return {
@@ -751,7 +747,6 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       return {};
     },
     export_pdf: () => ({ status: "cancelled" }),
-    // ── Multi-account (nav-rail switcher, auth.multiAccount.enabled) ──
     // The nav-rail switcher lists the stored accounts and switches
     // through the same activate path as the /auth page.
     // account-identity.ts ALSO calls set_active_account (userId) after
@@ -790,7 +785,6 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       };
     },
 
-    // --- schedules (schedules/bridge.rs contract) ---
     schedule_connect: (args) => {
       const version = Number(args.protocolVersion);
       if (version !== 1) {
@@ -855,7 +849,6 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
     },
   };
 
-  // --- settings page (vendored 1:1 from lumo-desktop webview/static) ---
   const settingsDir = resolveProjectPath("dist/webapp/settings");
   const settingsMime: Record<string, string> = {
     ".css": "text/css",

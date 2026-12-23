@@ -1,6 +1,3 @@
-/**
- * Multi-account store exports
- */
 
 export {
   AccountStore,

@@ -75,7 +75,6 @@ describe("account removal cleans manifest AND ledger", () => {
     expect(
       readManifest(store.manifestPath())!.accounts.some((a) => a.id === "acc1"),
     ).toBe(false);
-    // Never-heard-from state: checkedAt back to 0 means the entry is gone.
     expect(tracker.snapshot("acc1").checkedAt).toBe(0);
     expect(tracker.snapshot("acc1").buckets.lite.remaining).toBeNull();
   });
@@ -94,10 +93,7 @@ describe("orphan sweep", () => {
     const store = storeFor();
     const tracker = trackerFor();
 
-    // Real roster: acc1 exists in the manifest.
     return store.saveAccount(tokensFor("acc1")).then(() => {
-      // Seed the ledger: one legitimate entry + one orphan + the
-      // reserved single-account pseudo-id.
       tracker.observe("acc1", { lite: 3 });
       tracker.observe("x-orphan", { max: 9 });
       tracker.observe(SINGLE_ACCOUNT_LEDGER_ID, { lite: 7 });

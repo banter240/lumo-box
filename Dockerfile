@@ -91,9 +91,9 @@ COPY --from=rust-builder /build/crates/lumo-tools-core-napi/target/release/liblu
 # Make lumo_box available as command
 RUN npm link
 
-# Drop root (security audit F1): the container used to run as root, making
-# bash__run a root shell and putting the vault secret, docker socket and the
-# bind mounts one escaped tool call away from host compromise. We only hand
+# Drop root: running as root would make bash__run a root shell and put the
+# vault secret, docker socket and the bind mounts one escaped tool call away
+# from host compromise. We only hand
 # over the directories the app actually writes (BOX_HOME data files, session
 # store, skill cache); dist/ and node_modules/ stay root-owned read-only.
 # uid/gid 1000 == the image's `node` user == the secret ownership in

@@ -380,7 +380,7 @@ describe("browser connector", () => {
 
   it("refuses loopback and private hosts", async () => {
     for (const url of [
-      "http://127.0.0.1:3020/health",
+      "http://127.0.0.1:18080/health",
       "http://localhost/x",
       "http://192.168.1.1/router",
       "http://10.0.0.1/x",

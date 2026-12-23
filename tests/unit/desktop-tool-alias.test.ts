@@ -13,7 +13,6 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-// config harness
 
 const cfgMocks = vi.hoisted(() => ({
   getCustomToolsConfig: vi.fn<() => unknown>(),
@@ -30,7 +29,6 @@ vi.mock("../../src/app/config.js", async (importOriginal) => {
   };
 });
 
-// imports (after the mock so they bind to it)
 
 import { normalizeClientTools } from "../../src/proton/client-tools-normalize.js";
 import { NativeToolCallProcessor } from "../../src/api/tools/native-tool-call-processor.js";
@@ -69,7 +67,6 @@ const tool = (name: string, parameters?: Record<string, unknown>): OpenAITool =>
     },
   }) as unknown as OpenAITool;
 
-// outbound (native mode)
 
 describe("desktop alias: outbound advertisement (native)", () => {
   it("maps shell→bash__run and edit→filesystem__fs_edit", () => {
@@ -147,7 +144,6 @@ describe("desktop alias: outbound advertisement (native)", () => {
   });
 });
 
-// outbound (legacy pin)
 
 describe("desktop alias: legacy mode pinned", () => {
   it("advertises shell as shell, NOT bash__run", () => {
@@ -159,7 +155,6 @@ describe("desktop alias: legacy mode pinned", () => {
   });
 });
 
-// reverse map + inbound resolution
 
 describe("desktop alias: reverse map + processor inbound", () => {
   it("buildDesktopAliasReverseMap maps only advertised desktop names", () => {
@@ -359,7 +354,6 @@ describe("desktop alias: reverse map + processor inbound", () => {
   });
 });
 
-// expectedToolNames consistency
 
 describe("desktop alias: expectedToolNames stays internal", () => {
   it("resolves advertised desktop names back to internal names", () => {
@@ -385,7 +379,6 @@ describe("desktop alias: expectedToolNames stays internal", () => {
   });
 });
 
-// roundtrip stability
 
 describe("desktop alias: roundtrip stability", () => {
   it("fromDesktopWireName is idempotent (no double-translation loop)", () => {
@@ -411,7 +404,6 @@ describe("desktop alias: roundtrip stability", () => {
   });
 });
 
-// announce-skip regression (paired ghost-call fix)
 
 describe("desktop alias: announce skip resolves wire names (ghost-call fix)", () => {
   it("an announce under the desktop wire name resolves to the internal name and matches expectedToolNames", async () => {
@@ -442,7 +434,6 @@ describe("desktop alias: announce skip resolves wire names (ghost-call fix)", ()
   });
 });
 
-// config gates (desktop.* toggles)
 
 describe("desktop alias: config gates", () => {
   it("aliases: off — the four renames stay out, fs_search is still synthesized (auto)", () => {
@@ -499,7 +490,6 @@ describe("desktop alias: config gates", () => {
   });
 });
 
-// fs_search routing (desktop unified search → glob/grep by mode)
 
 describe("desktop fs_search routing", () => {
   const proc = () => {

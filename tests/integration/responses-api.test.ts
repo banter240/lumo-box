@@ -207,7 +207,6 @@ describe("/v1/responses", () => {
 
       expect(events.length).toBeGreaterThan(0);
 
-      // Check event sequence
       const eventTypes = events
         .map((e) => (e.data as any)?.type)
         .filter(Boolean);
@@ -276,7 +275,6 @@ describe("/v1/responses", () => {
 
       expect(body.status).toBe("completed");
 
-      // Should have a function_call output item for GetLiveContext (detected from bounce response text)
       const functionCall = body.output.find(
         (o: any) => o.type === "function_call",
       );
@@ -296,7 +294,6 @@ describe("/v1/responses", () => {
       const text = await res.text();
       const events = parseSSEEvents(text);
 
-      // Should have function_call output item added event (from bounce response text detection)
       const functionCallAdded = events.find((e) => {
         const data = e.data as any;
         return (
@@ -307,7 +304,6 @@ describe("/v1/responses", () => {
       expect(functionCallAdded).toBeDefined();
       expect((functionCallAdded!.data as any).item.name).toBe("GetLiveContext");
 
-      // response.completed should be present
       const completed = events.find(
         (e) => (e.data as any)?.type === "response.completed",
       );
@@ -315,7 +311,6 @@ describe("/v1/responses", () => {
     });
 
     it("tracks misrouted tool calls in metrics", async () => {
-      // Make a request to trigger the misrouted tool call
       await postResponses(ts, {
         input: "Hello",
         stream: false,
@@ -337,7 +332,6 @@ describe("/v1/responses", () => {
         const res = await postResponses(ts, { input: "Hello", stream: true });
 
         const text = await res.text();
-        // Should get events even in error case (the stream starts)
         expect(text.length).toBeGreaterThan(0);
       } finally {
         await ts.close();
@@ -351,7 +345,6 @@ describe("/v1/responses", () => {
 
         const text = await res.text();
         const events = parseSSEEvents(text);
-        // Should contain an error event
         const hasError = events.some((e) => {
           const data = e.data as any;
           return data?.type === "error" || data?.error;

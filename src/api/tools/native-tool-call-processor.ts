@@ -34,8 +34,6 @@ const KNOWN_NATIVE_TOOLS = new Set([
   "describe_image",
 ]);
 
-// ── Internal helpers ─────────────────────────────────────────────────
-
 /**
  * Parse a single complete JSON string as a native tool call.
  * Normalizes Lumo's `parameters` key to `arguments` for consistency with ParsedToolCall.
@@ -237,8 +235,6 @@ function isErrorResult(json: string): boolean {
   }
 }
 
-// ── Exported types and class ─────────────────────────────────────────
-
 export interface NativeToolCallResult {
   toolCall: ParsedToolCall | undefined;
   /** Raw tool_result JSON string from SSE (if any) */
@@ -316,7 +312,6 @@ export class NativeToolCallProcessor {
         this.pendingNativeCall = toolCall;
       }
 
-      // Save first for result (used by bounce logic)
       if (!this.firstToolCall) {
         this.firstToolCall = toolCall;
       }
@@ -369,7 +364,6 @@ export class NativeToolCallProcessor {
   feedToolResult(content: string): void {
     for (const json of this.toolResultTracker.feed(content)) {
       logger.debug({ raw: contentForLog(json, 500) }, "Native SSE tool_result");
-      // Store first tool result for persistence
       if (!this.firstToolResult) {
         this.firstToolResult = json;
       }
@@ -414,8 +408,8 @@ export class NativeToolCallProcessor {
    * nesting depth (upstream mergePendingClientToolCalls compares the raw
    * strings; we canonicalize because our arguments are parsed objects).
    * Reuses the project-wide stableStringify shim — same tool as the
-   * repeat-guard, no hand-rolled sorting (nested objects defeated the
-   * previous top-level sort). */
+   * repeat-guard, no hand-rolled sorting (a top-level sort misses nested
+   * key-order differences). */
   private static contentKey(call: ParsedToolCall): string {
     return `${call.name}:${stableStringify(call.arguments) ?? ""}`;
   }

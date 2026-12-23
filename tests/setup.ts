@@ -19,7 +19,6 @@ import {
 } from "../src/app/config.js";
 import { initLogger } from "../src/app/logger.js";
 
-// ── Hermetic test environment ─────────────────────────────────────
 // Every leak vector for a NON-repo config.yaml is neutralized here, in the
 // order the loader consults them (see src/app/paths.ts getDataDir and
 // src/app/config.ts loadMergedConfig):
@@ -29,12 +28,12 @@ import { initLogger } from "../src/app/logger.js";
 //    vault, sessions, skill-cache) lands there — nonexistent = pure defaults.
 //    This also shields tests from a developer dropping a config.yaml into
 //    the checkout root someday: the repo dir is never consulted again.
-// 2. BOX_HOME: exported by ai-core/bin/start_ai.sh via dev-opencode.sh into
-//    every descendant shell, pointing at a production slot's data dir with a
-//    live config.yaml (enabled HA instruction modules, custom filesystem
-//    roots). Strip it BEFORE any config code runs, belt and suspenders —
-//    with (1) pinning the override it is already dead, but deleting keeps
-//    the intent explicit against future precedence changes.
+// 2. BOX_HOME: exported by whoever started the server into every
+//    descendant shell, pointing at a live instance's data dir with a
+//    config.yaml (enabled instruction modules, custom filesystem roots).
+//    Strip it BEFORE any config code runs, belt and suspenders — with (1)
+//    pinning the override it is already dead, but deleting keeps the intent
+//    explicit against future precedence changes.
 // 3. BOX_HOST / BOX_PORT / BOX_VAULT_KEY_FILE: per-instance env overrides
 //    applied inside loadMergedConfig (host/port skew spawn-based tests, the
 //    vault key file redirects auth fixtures).

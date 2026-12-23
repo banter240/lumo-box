@@ -33,7 +33,6 @@ export function createLogsRouter() {
 
     setSSEHeaders(res, true);
 
-    // Send recent entries first
     for (const entry of recentEntries()) {
       if (levelFilter && entry.level !== levelFilter) continue;
       res.write(`data: ${JSON.stringify(entry)}\n\n`);

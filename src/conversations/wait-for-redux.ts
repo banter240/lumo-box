@@ -25,6 +25,5 @@ export async function waitForReduxLoaded(
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 
-  // Proceed anyway - fresh IDB has no data to load
   logger.warn(timeoutMessage ?? "Timeout waiting for Redux to load from IDB");
 }

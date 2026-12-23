@@ -21,16 +21,6 @@ interface RefreshResponse {
   ExpiresIn?: number;
 }
 
-/**
- * Refresh tokens using Proton's /auth/refresh endpoint (JSON body approach).
- *
- * Works with SRP and rclone auth methods since both store a refreshToken.
- * Browser auth should NOT use this - it has its own cookie-based refresh.
- *
- * @param tokens - Current stored tokens (must include refreshToken)
- * @returns Partial token update with new accessToken, refreshToken, uid, and expiresAt
- * @throws Error if no refresh token or refresh fails
- */
 export async function refreshWithRefreshToken(
   tokens: StoredTokens,
 ): Promise<Partial<StoredTokens>> {
@@ -89,9 +79,6 @@ export async function refreshWithRefreshToken(
   };
 }
 
-/**
- * Check if tokens can be refreshed (have a refresh token)
- */
 export function canRefreshWithToken(tokens: StoredTokens): boolean {
   return !!tokens.refreshToken;
 }
@@ -120,7 +107,6 @@ export async function refreshStoredTokens(
   };
 }
 
-/** Shown on /auth after the vault is dropped because refresh can no longer work. */
 export const SESSION_EXPIRED_NOTICE =
   "Proton session expired. Tokens could not be refreshed. Log in again.";
 

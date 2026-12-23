@@ -31,10 +31,9 @@ export const HOST_ONLY_PATHS: ReadonlySet<string> = new Set([
   "server.behindProxy",
   "webapp.upstream",
   "connectors.filesystem.roots",
-  // Connector arming decides what code runs on the host (audit F3): these
-  // were never meant to be set from a web session — /v1/config used to let
-  // them through while the bridge gate refused the same values, leaving a
-  // side door around the save_app_settings gate.
+  // Connector arming decides what code runs on the host: a web session must
+  // not set these — the bridge gate refuses the same values, so letting them
+  // through /v1/config would be a side door around save_app_settings.
   "connectors.filesystem.read",
   "connectors.filesystem.write",
   "connectors.bash.enabled",
@@ -49,7 +48,7 @@ export function isHostOnlyPath(path: string): boolean {
  * save_app_settings (bridge) speaks flat client setting keys, not config
  * dot-paths. This map is the SSOT binding between the two vocabularies:
  * every key listed here writes a HOST_ONLY config path, so the bridge's
- * host-only gate (audit F3) and /v1/config's gate stay in lockstep by
+ * host-only gate and /v1/config's gate stay in lockstep by
  * construction instead of by coincidence. Values are the canonical
  * top-level paths the write eventually lands on (the bridge writes the
  * legacy webapp.connectors.* spellings, which loadMergedConfig lifts into

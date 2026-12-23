@@ -240,7 +240,7 @@ persistence (`persistInboundTurns`), project-space routing, and title-request de
    hash of the session's opening user prompt. OpenCode's internal title-summarize request
    (detected by its template markers via `isAgentInternalTitleRequest`) is routed
    **stateless** — answered but never persisted, preventing junk "New Conversation" chats.
-3. `x-lumo-project` header (sent by the launcher, see §4.2) selects a per-project space via
+3. `x-lumo-project` header (optional, e.g. set as a provider header by the client) selects a per-project space via
    `resolveProjectName` + `ConversationStore.forProject()` + `findOrCreateSpace`
    (`src/conversations/spaces.ts`). Absent header → default space from config
    (`conversations.projectName`).
@@ -270,7 +270,7 @@ persistence (`persistInboundTurns`), project-space routing, and title-request de
 | `lumo.feature_flags` | live Unleash snapshot | **deliberately absent** | §3.5 |
 | `lumo.answer_now` | when invoked | **never** | §3.5 |
 | `x-lumo-resume-token`, `job_id` | resume supported | storage present, chat-path resume not wired | §3.5 |
-| `x-lumo-project` | *does not exist upstream* | our extension | launcher-stamped project name → per-project spaces in Proton; purely additive header the backend ignores |
+| `x-lumo-project` | *does not exist upstream* | our extension | per-request project name → per-project spaces in Proton; purely additive header the backend ignores |
 | SSE consumption | full pipeline incl. smoothing | same chunk parser + decryption; smoothing irrelevant headless | `src/lumo-client/` |
 
 ### 3.4 Why conversations show up in the real web app
@@ -325,7 +325,7 @@ sync failure must never kill the bridge process (see commit `27a5820`).
 ### 4.1 Configuration knobs
 
 ```yaml
-# .local/config.yaml (shared by slots via symlink)
+# config.yaml
 server:
   clientType: "lumo_desktop"     # lumo.client_type in every body
 conversations:
@@ -334,59 +334,45 @@ conversations:
   useFallbackStore: false
 ```
 
-Environment (set by the launcher):
+Environment:
 
 | Var | Default | Purpose |
 |---|---|---|
 | `LUMO_DESKTOP_VERSION` | `0.5.12` (Dockerfile/compose default) | Appended as build metadata to `x-pm-appversion`. Unset/malformed → plain web header. Keep in sync with `DESKTOP_APP_VERSION` (wire-constants.ts). |
-| `LUMO_PROJECT_HEADER` | `1` | `0` disables the launcher's stamping of the project name into the slot's opencode.json. |
-| `BOX_PORT`, `BOX_HOME` | launcher-managed | Slot port (3003+) and slot state dir. |
+| `BOX_PORT`, `BOX_HOME` | – | Optional overrides for the listen port and the data dir (`config.yaml`, vault, sessions, logs). |
 
-### 4.2 Launcher integration (`ai-core/bin/dev-opencode.sh`)
-
-- Allocates a free slot (`slot-<port>`), exports `BOX_PORT`/`BOX_HOME`, and exports
-  `LUMO_DESKTOP_VERSION="${LUMO_DESKTOP_VERSION:-0.5.12}"`.
-- Heals the slot's `opencode.json` on every start (port sed, template regeneration) and —
-  unless `LUMO_PROJECT_HEADER=0` — stamps `provider.options.headers["x-lumo-project"]` with
-  the sanitized `basename` of the project directory OpenCode is started from (trimmed,
-  `[alnum]._ -`, ≤100 chars, fallback `opencode-slot-<port>`). Slots are reused across
-  projects, hence re-stamped every start.
-- Starts the box server from `dist/src/box.js` as a detached child with death-signal linkage.
-
-### 4.3 Verification and debugging recipes
+### 4.2 Verification and debugging recipes
 
 ```bash
 # What appversion is actually being sent?
-grep -o 'web-lumo@[0-9.+]*' <slot>/lumo-tamer.log | sort | uniq -c
-# expect: web-lumo@5.0.0+0.5.12  (desktop parity) on slots started with the new env
+grep -o 'web-lumo@[0-9.+]*' <home>/lumo-box.log | sort | uniq -c
+# expect: web-lumo@5.0.0+0.5.12  (desktop parity) with the desktop env set
 
 # Quota / rate-limit behavior
-grep -iE 'quota|rate_limit|remaining' <slot>/lumo-tamer.log | tail
+grep -iE 'quota|rate_limit|remaining' <home>/lumo-box.log | tail
 
 # Sync / space lifecycle
-grep -E 'Space created|Creating new project space|deleting stale' <slot>/lumo-tamer.log
+grep -E 'Space created|Creating new project space|deleting stale' <home>/lumo-box.log
 
 # Agent-internal title requests (should appear once per new agent session)
-grep 'Agent-internal title request' <slot>/server.stdout.log
+grep 'Agent-internal title request' <home>/lumo-box.log
 
-# Is the slot alive?
+# Is the instance alive?
 ss -tlnp | grep :<port>; curl -sf http://127.0.0.1:<port>/health
 ```
 
-### 4.4 Keeping parity through upstream syncs
+### 4.3 Keeping parity through upstream syncs
 
 - `scripts/upstream/sync.sh` pulls the pinned WebClients revision, re-applies the patch suite
   (`packages/lumo/patches/series`), and **warns when upstream `APP_VERSION` changes** —
   after bumping `packages/lumo/src/config.ts`, re-verify the header recipes above. The
-  desktop metadata version (`LUMO_DESKTOP_VERSION` default in the launcher) should track
+  desktop metadata version (see `LUMO_DESKTOP_VERSION`) should track
   the real lumo-desktop release — the pinned reference clone's `package.json` → `version`
   (`npm run upstream:refs` materialises the pins).
-- After any wire-touching change: `npx tsc --noEmit`, `npm test`, copy changed sources to
-  the production tree (production has its own source copy — no git checkout there),
-  `npm run build` in the production root, restart affected slots with the documented env
-  (`BOX_PORT`, `BOX_HOME`, `LUMO_DESKTOP_VERSION`).
+- After any wire-touching change: `npx tsc --noEmit`, `npm test`, rebuild and restart the
+  server with the documented env (`BOX_PORT`, `BOX_HOME`, `LUMO_DESKTOP_VERSION`).
 
-### 4.5 Adding a new wire element (checklist for AI assistants)
+### 4.4 Adding a new wire element (checklist for AI assistants)
 
 1. Find the upstream implementation in `proton-webclients` (grep for the field/header name).
 2. Decide: mirror file exists in `packages/lumo/src` or `packages/proton/src`?
@@ -441,4 +427,3 @@ ss -tlnp | grep :<port>; curl -sf http://127.0.0.1:<port>/health
 | `src/conversations/` | stores, spaces, reconcile, saga supervision |
 | `scripts/upstream/sync.sh` | upstream sync + patch application + APP_VERSION watch |
 
-**Launcher:** a local wrapper script (slots, env, project header); not part of this repo.

@@ -15,7 +15,7 @@ services:
     volumes:
       # NOTE: config.yaml must exist before first run (touch config.yaml).
       # Docker creates a directory if the file doesn't exist, causing errors.
-      # The container runs as uid 1000 (USER node, audit F1): this file and
+      # The container runs as uid 1000 (USER node): this file and
       # ./sessions must be owned or writable by uid 1000 on the host, or the
       # box can no longer persist settings —
       #   sudo chown 1000:1000 config.yaml && sudo chown -R 1000:1000 sessions
@@ -57,10 +57,9 @@ services:
     profiles: ["webui"]
     image: ghcr.io/open-webui/open-webui:main-slim
     container_name: open-webui
-    # API key comes from .env BOX_API_KEY (audit F8): the old entrypoint
-    # grepped apiKey out of a mounted config.yaml — convenient, but it put
-    # the box credential in every environment listing AND required mounting
-    # the whole config next to a third-party container.
+    # API key comes from .env BOX_API_KEY: reading apiKey out of a mounted
+    # config.yaml would put the box credential in every environment listing
+    # AND require mounting the whole config next to a third-party container.
     ports:
       - "3080:8080"
     environment:

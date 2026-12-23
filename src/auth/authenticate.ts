@@ -71,13 +71,11 @@ export async function runAuthCommand(argv: string[]): Promise<void> {
         throw new Error(`Unknown auth method: ${method}`);
     }
 
-    // Flush logger before showing status (pino is async)
     logger.flush();
     await new Promise(resolve => setTimeout(resolve, 100));
 
     updateAuthConfig({ method: persistedMethod });
 
-    // Show status after extraction - reload from vault
     const provider = await AuthProvider.create();
     const status = provider.getStatus();
     printStatus(status);

@@ -20,20 +20,14 @@ import { errorMessage } from "../app/errors.js";
 export const MAX_CONSECUTIVE_REFRESH_FAILURES = AUTH.MAX_REFRESH_FAILURES;
 
 export interface AuthManagerOptions {
-    /** Auth provider instance */
     provider: IAuthProvider;
-    /** Path to the encrypted vault file */
     vaultPath: string;
-    /** Auto-refresh configuration */
     autoRefresh?: {
-        /** Enable scheduled refresh */
         enabled: boolean;
         /** Refresh interval in hours (YAML default; AUTH.DEFAULT_REFRESH_INTERVAL_HOURS if omitted) */
         intervalHours?: number;
-        /** Enable refresh on 401 errors (default: true) */
         onError?: boolean;
     };
-    /** Called when session becomes invalid (refresh token dead or too many failures) */
     onSessionInvalid?: (reason?: string) => void;
 }
 
@@ -60,16 +54,10 @@ export class AuthManager {
         this.onSessionInvalid = options.onSessionInvalid;
     }
 
-    /**
-     * Get the underlying auth provider
-     */
     getProvider(): IAuthProvider {
         return this.provider;
     }
 
-    /**
-     * Create a ProtonApi with 401 refresh handling wired up
-     */
     createApi(): ProtonApi {
         const onAuthError = this.autoRefreshConfig.onError
             ? async () => this.handleAuthError()
@@ -112,13 +100,9 @@ export class AuthManager {
             }
         }, intervalMs);
 
-        // Don't prevent process exit
         this.refreshTimer.unref();
     }
 
-    /**
-     * Stop scheduled auto-refresh
-     */
     stopAutoRefresh(): void {
         if (this.refreshTimer) {
             clearInterval(this.refreshTimer);
@@ -127,11 +111,6 @@ export class AuthManager {
         }
     }
 
-    /**
-     * Refresh tokens immediately
-     *
-     * All auth methods now use provider.refresh() which calls /auth/refresh endpoint.
-     */
     async refreshNow(): Promise<void> {
         if (this.isRefreshing) {
             logger.debug('Refresh already in progress, skipping');
@@ -148,7 +127,6 @@ export class AuthManager {
                 throw new Error(`No refresh method available for ${this.provider.method}`);
             }
 
-            // Update the API's credentials if we have one
             if (this.protonApi?.updateCredentials) {
                 this.protonApi.updateCredentials(
                     this.provider.getUid(),
@@ -195,9 +173,6 @@ export class AuthManager {
         }
     }
 
-    /**
-     * Handle 401 auth error - attempt refresh and return new credentials
-     */
     private async handleAuthError(): Promise<{ uid: string; accessToken: string } | null> {
         try {
             await this.refreshNow();
@@ -234,22 +209,10 @@ export class AuthManager {
         };
     }
 
-    /**
-     * Get current access token from provider
-     */
     private getAccessToken(): string {
         return this.provider.getAccessToken();
     }
 
-    /**
-     * Perform complete logout
-     *
-     * 1. Stops auto-refresh timer
-     * 2. Revokes session on Proton servers
-     * 3. Deletes local token cache
-     *
-     * @returns Promise that resolves when logout is complete
-     */
     async logout(): Promise<void> {
         logger.info('AuthManager: Starting logout...');
         this.stopAutoRefresh();
@@ -268,9 +231,6 @@ export class AuthManager {
         logger.info('AuthManager: Logout complete');
     }
 
-    /**
-     * Cleanup resources
-     */
     destroy(): void {
         this.stopAutoRefresh();
     }

@@ -103,7 +103,7 @@ describe("web UI access", () => {
     ).toBe(401);
   });
 
-  it("sessions are opaque and not derivable from the API key (audit F5)", async () => {
+  it("sessions are opaque and not derivable from the API key", async () => {
     const session = await unlock(baseUrl);
     const token = session!.split(";")[0]!.split("=")[1]!;
     // Not an HMAC of the key under anything guessable: two unlocks produce

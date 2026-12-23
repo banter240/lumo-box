@@ -50,27 +50,16 @@ export interface ApiFactoryOptions {
     }) => Promise<{ uid: string; accessToken: string } | null>;
 }
 
-/**
- * Create a ProtonApi function for making authenticated API calls
- *
- * @param options - UID, access token, optional cookies, and optional auth error handler
- * @returns ProtonApi function
- */
 export function createProtonApi(options: ApiFactoryOptions): ProtonApi {
     let { uid, accessToken } = options;
     const { cookies, onAuthError } = options;
     const baseUrl = PROTON_URLS.LUMO_API;
 
-    /**
-     * Update credentials after a refresh
-     * Called by AuthManager when tokens are refreshed
-     */
     const updateCredentials = (newUid: string, newAccessToken: string) => {
         uid = newUid;
         accessToken = newAccessToken;
     };
 
-    // Attach updateCredentials to the api function for external access
     const api = async function api(apiOptions: ProtonApiOptions): Promise<ReadableStream<Uint8Array> | unknown> {
         const { url, method, data, signal, output = 'json' } = apiOptions;
         const startTime = Date.now();
@@ -100,12 +89,10 @@ export function createProtonApi(options: ApiFactoryOptions): ProtonApi {
                 'Authorization': `Bearer ${currentAccessToken}`,
             };
 
-            // Add cookies for browser auth
             if (cookies) {
                 headers['Cookie'] = cookies;
             }
 
-            // Add streaming accept header
             if (output === 'stream') {
                 headers['Accept'] = 'text/event-stream';
             }
@@ -125,7 +112,6 @@ export function createProtonApi(options: ApiFactoryOptions): ProtonApi {
 
         let response = await makeRequest(uid, accessToken);
 
-        // Handle 401 with retry if onAuthError callback is provided
         if (response.status === 401 && onAuthError) {
             logger.info({ url }, 'Got 401, attempting token refresh...');
 
@@ -133,11 +119,9 @@ export function createProtonApi(options: ApiFactoryOptions): ProtonApi {
                 const newCredentials = await onAuthError({ uid, accessToken });
 
                 if (newCredentials) {
-                    // Update stored credentials
                     uid = newCredentials.uid;
                     accessToken = newCredentials.accessToken;
 
-                    // Retry the request with new credentials
                     logger.info({ url }, 'Retrying request with refreshed tokens');
                     response = await makeRequest(uid, accessToken);
                 } else {
@@ -145,11 +129,9 @@ export function createProtonApi(options: ApiFactoryOptions): ProtonApi {
                 }
             } catch (refreshError) {
                 logger.error({ error: refreshError }, 'Token refresh failed');
-                // Fall through to throw the original 401 error
             }
         }
 
-        // Record metrics for the final response
         recordMetrics(response.status);
 
         if (!response.ok) {
@@ -209,15 +191,11 @@ export function createProtonApi(options: ApiFactoryOptions): ProtonApi {
         return json;
     } as ProtonApi & { updateCredentials: typeof updateCredentials };
 
-    // Attach updateCredentials method
     api.updateCredentials = updateCredentials;
 
     return api;
 }
 
-/**
- * Type for ProtonApi with updateCredentials method
- */
 export type ProtonApiWithRefresh = ProtonApi & {
     updateCredentials: (uid: string, accessToken: string) => void;
 };

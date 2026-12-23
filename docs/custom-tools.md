@@ -122,8 +122,8 @@ An agent that keeps calling tools without ever wording a status reply leaves a h
 
 1. **3/4 of the limit**: an advisory status notice rides the request (what is done, what is still open, next step) and says a text turn resets the count. Nothing is blocked.
 2. **One round before the limit**: the notice repeats with the stricter wording that the next silent round hits the limit.
-3. **Above the limit**: one round is forwarded with **all tools withdrawn** (`tools: []`) and a status-report instruction, so the model answers in text. That text turn ends the trailing tool tail, so the next request starts fresh with tools.
-4. **Backstop**: only when the tool-free status rounds keep coming back unanswered as tool rounds (two wrap-up rounds) is the request refused, in plain prose that says how to continue.
+3. **Above the limit**: the next requests are forwarded with **all tools withdrawn** (`tools: []`) and a status-report instruction, so the model answers in text. That text turn ends the trailing tool tail, so the next request starts fresh with tools.
+4. **Backstop**: when the tool-free status rounds keep coming back unanswered as tool rounds (at most two wrap-up rounds per streak), the request is refused in plain prose that says how to continue.
 
 A text turn between tool rounds (a progress line written alongside a call) resets the count, so a long working session can run as long as the model talks to the user now and then. `0` disables the cap. Default `40`.
 

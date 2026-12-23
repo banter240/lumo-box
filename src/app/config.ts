@@ -181,8 +181,7 @@ const customToolsConfigSchema = z.object({
     // ("still running") are exempt by classification, not by tool-name regex.
     repeatWarnThreshold: z.number().int().nonnegative().default(3),
     // Consecutive tool rounds without a text turn before the round fuse
-    // warns (3/4 of the limit), then wraps up once with tools disabled, then
-    // refuses. 0 disables the cap.
+    // warns, then wraps up without tools, then refuses. 0 disables the cap.
     toolRoundLimit: z.number().int().nonnegative().default(40),
   }),
   routing: z.object({

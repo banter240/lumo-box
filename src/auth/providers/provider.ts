@@ -81,7 +81,6 @@ export class AuthProvider implements IAuthProvider {
       tokens = await readVault(config.vaultPath, config.keyConfig);
     }
 
-    // Validate required fields
     if (!tokens.uid || !tokens.accessToken) {
       throw new Error(
         "Token file missing uid or accessToken.\n" + "Run: lumo_box auth",
@@ -90,10 +89,8 @@ export class AuthProvider implements IAuthProvider {
 
     const provider = new AuthProvider(tokens, config);
 
-    // Refresh if expired
     await provider.refreshIfNeeded();
 
-    // Log loaded tokens
     logger.debug(
       {
         method: provider.method,
@@ -110,7 +107,6 @@ export class AuthProvider implements IAuthProvider {
     return provider;
   }
 
-  /** Factory for pre-loaded tokens (multi-account active slot). */
   static async createFromTokens(
     tokens: StoredTokens,
     vaultPath: string,
@@ -129,8 +125,6 @@ export class AuthProvider implements IAuthProvider {
     this.config = config;
   }
 
-  // === Status reporting ===
-
   getStatus(): AuthProviderStatus {
     const status: AuthProviderStatus = {
       method: this.method,
@@ -140,12 +134,10 @@ export class AuthProvider implements IAuthProvider {
       warnings: [],
     };
 
-    // Common details
     status.details.uid = this.tokens.uid.slice(0, 12) + "...";
     status.details.extractedAt = this.tokens.extractedAt;
     status.details.hasKeyPassword = !!this.tokens.keyPassword;
 
-    // Expiry status
     if (this.tokens.expiresAt) {
       const expiresAt = new Date(this.tokens.expiresAt);
       const now = new Date();
@@ -169,7 +161,6 @@ export class AuthProvider implements IAuthProvider {
       status.valid = true;
     }
 
-    // keyPassword warning - only if sync is enabled
     const syncEnabled = getConversationsConfig().enableSync;
     if (!this.tokens.keyPassword && syncEnabled) {
       status.warnings.push(
@@ -177,7 +168,6 @@ export class AuthProvider implements IAuthProvider {
       );
     }
 
-    // Encryption keys info
     const userKey = this.tokens.userKeys?.[0];
     if (userKey) {
       status.details.encryptionKeys = userKey.isLocalOnly
@@ -191,8 +181,6 @@ export class AuthProvider implements IAuthProvider {
     return status;
   }
 
-  // === Token validity ===
-
   isValid(): boolean {
     if (!this.tokens.uid || !this.tokens.accessToken) return false;
     return !this.isExpired();
@@ -203,11 +191,6 @@ export class AuthProvider implements IAuthProvider {
     return new Date(this.tokens.expiresAt) <= new Date();
   }
 
-  // === Token refresh ===
-
-  /**
-   * Refresh tokens if expired.
-   */
   protected async refreshIfNeeded(): Promise<void> {
     if (!this.tokens.expiresAt) return;
 
@@ -220,10 +203,6 @@ export class AuthProvider implements IAuthProvider {
     }
   }
 
-  /**
-   * Refresh tokens using /auth/refresh endpoint.
-   * BrowserAuthProvider overrides for cookie-based refresh.
-   */
   async refresh(): Promise<void> {
     if (!canRefreshWithToken(this.tokens)) {
       throw new Error("No refresh token available");
@@ -246,8 +225,6 @@ export class AuthProvider implements IAuthProvider {
     );
   }
 
-  // === Token getters ===
-
   getUid(): string {
     return this.tokens.uid;
   }
@@ -268,16 +245,12 @@ export class AuthProvider implements IAuthProvider {
     return this.tokens.masterKeys;
   }
 
-  // === API creation ===
-
   createApi(): ProtonApi {
     return createProtonApi({
       uid: this.tokens.uid,
       accessToken: this.tokens.accessToken,
     });
   }
-
-  // === Vault I/O ===
 
   protected async saveTokensToVault(): Promise<void> {
     const { vaultPath, keyConfig } = this.config;
@@ -288,13 +261,6 @@ export class AuthProvider implements IAuthProvider {
     return this.config.vaultPath;
   }
 
-  // === Persistence & Sync ===
-
-  /**
-   * Check if local encryption is supported.
-   * Data-driven: returns true if vault contains cached userKeys and masterKeys.
-   * Required for upstream storage to encrypt/decrypt conversations locally.
-   */
   supportsPersistence(): boolean {
     return !!(this.tokens.userKeys?.length && this.tokens.masterKeys?.length);
   }
@@ -308,21 +274,10 @@ export class AuthProvider implements IAuthProvider {
     return hasProtonSyncKeys(this.tokens);
   }
 
-  /**
-   * Get stable user ID for database naming.
-   * Uses userKeys[0].ID which is stable across sessions.
-   * Returns undefined if no userKeys are cached.
-   */
   getUserId(): string | undefined {
     return this.tokens.userKeys?.[0]?.ID;
   }
 
-  // === Persistence warnings ===
-
-  /**
-   * Get warning if ConversationStore is configured but will fall back to FallbackStore.
-   * Returns null if ConversationStore will work or if FallbackStore is explicitly configured.
-   */
   getConversationStoreWarning(): string | null {
     const config = getConversationsConfig();
     if (config.useFallbackStore) {
@@ -340,10 +295,6 @@ export class AuthProvider implements IAuthProvider {
     return null;
   }
 
-  /**
-   * Get warning if sync is configured but won't work.
-   * Returns null if sync will work or if sync is disabled.
-   */
   getSyncWarning(): string | null {
     const config = getConversationsConfig();
     if (!config.enableSync) {

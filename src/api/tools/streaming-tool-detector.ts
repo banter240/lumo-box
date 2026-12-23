@@ -97,8 +97,8 @@ export class StreamingToolDetector {
   private pendingHistoryCall: ParsedToolCall | null = null;
   private sawNamedCall = false;
   /** Unregistered tool names rejected this stream, with how often. Lumo
-   * retries the same unknown name when nothing tells it to stop (live:
-   * 4x one name, then the upstream 503). */
+   * retries the same unknown name when nothing tells it to stop, until the
+   * upstream errors out. */
   private rejectedNames = new Map<string, number>();
   private static readonly REJECT_WARN_THRESHOLD = 2;
 
@@ -211,7 +211,6 @@ export class StreamingToolDetector {
       completedToolCalls: [],
     };
 
-    // Add chunk to pending for processing
     this.pendingText += chunk;
 
     while (this.pendingText.length > 0) {
@@ -336,8 +335,8 @@ export class StreamingToolDetector {
     // No pattern found - emit all but keep the tail that could still turn
     // into an opener across chunk boundaries. The longest lead-ins we match:
     // `[Tool Call: <name>]` (~20 chars incl. punctuation prefix), ```json
-    // and `{"name":` (~12). Holding the previous 64 caused visible
-    // end-of-answer stutter because finalize() only flushed it at stream end.
+    // and `{"name":` (~12). Holding more causes visible end-of-answer
+    // stutter because finalize() only flushes it at stream end.
     const keepChars = 20;
     if (this.pendingText.length > keepChars) {
       result.textToEmit += this.pendingText.slice(0, -keepChars);
@@ -458,7 +457,7 @@ export class StreamingToolDetector {
         // Never leak the raw broken JSON, and never emit a terse note as
         // visible assistant content either: the completion loop bounces the
         // turn back to Lumo (hasMalformedToolCallFence) so the model re-issues
-        // a valid call. The note used to land in the client's message stream.
+        // a valid call.
         logger.warn(
           { snippet: this.buffer.replace(/\n/g, " ").substring(0, 120) },
           "[tools] malformed JSON in tool fence — suppressed (bounced by completion loop)",
@@ -844,7 +843,6 @@ export class StreamingToolDetector {
     // A markdown header still waiting for its block is just text.
     if (this.state === "normal") this.dropHeader(result);
 
-    // Emit any remaining pending text
     if (this.pendingText) {
       result.textToEmit += this.pendingText;
       this.pendingText = "";

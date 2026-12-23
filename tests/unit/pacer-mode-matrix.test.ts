@@ -145,9 +145,7 @@ describe.each(MODES)("pacing invariants [%s]", (mode) => {
       minJitterMs: 0,
       maxJitterMs: 0,
     });
-    // Cold start: zero.
     expect(computePacingDelay(withGap, userPlan, now)).toBe(0);
-    // Second user message: exactly the remaining gap.
     expect(computePacingDelay(withGap, userPlan, now + 100)).toBe(1900);
   });
 });

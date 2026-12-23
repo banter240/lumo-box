@@ -1,11 +1,3 @@
-/**
- * Conversation alignment: prefix matching of an incoming message list
- * against the stored history (dedup append, continuation check,
- * compaction alignment, branch detection).
- *
- * Extracted from deduplication.ts: hashing + semantic ids stay there,
- * the sequence-matching walk lives here.
- */
 
 import type { Message, MessageForStore } from "./types.js";
 import { semanticIdOf } from "./deduplication.js";
@@ -56,10 +48,8 @@ export function findNewMessages(
         const left = remaining.get(key) ?? 0;
         if (left > 0) {
             remaining.set(key, left - 1);
-        // Compute semantic ID for incoming message
             matchedCount++;
         } else {
-            // Divergence found - stop matching
             break;
         }
     }
@@ -214,7 +204,6 @@ export function detectBranching(
         return { isBranching: false };
     }
 
-    // Find the point where they diverge
     let divergePoint = -1;
     const minLength = Math.min(stored.length, incoming.length);
 

@@ -153,7 +153,7 @@ describe("QuotaTracker", () => {
     t.markDepleted("a1", "max");
     // Depleted bucket is stamped; recovery clears the depletion stamp
     // (quota trickles back per-message — there is no single "ready"
-    // moment worth predicting, so no ETA exists anymore).
+    // moment worth predicting, so no ETA exists).
     t.observe("a1", { max: 500 });
     expect(t.isBucketLocked("a1", "max")).toBe(false);
   });
@@ -328,11 +328,10 @@ import { feedPlanCatalogTotals } from "../../src/auth/accounts/quota-tracker.js"
 
 describe("plan constants and inference", () => {
   it("carries the verified live plan matrix", () => {
-    // Verified against payments/v6/plans/entitlements — anonymous dump,
-    // 2026-12-17: basic(lumobasic2026)=100/100/100, plus(lumo2024)=
-    // 200/200/150, ultra(lumoultra2026)=1000/1000/200, visionary=
-    // 1000/1000/200. Chat buckets follow the multiplier chain from
-    // PLAN_BASE_TOTALS; images stay explicit catalog observations.
+    // Verified against payments/v6/plans/entitlements: basic=100/100/100,
+    // plus=200/200/150, ultra=1000/1000/200, visionary=1000/1000/200. Chat
+    // buckets follow the multiplier chain from PLAN_BASE_TOTALS; images
+    // stay explicit catalog observations.
     expect(PLAN_BUCKET_TOTALS.basic).toEqual({
       lite: 100,
       max: 100,

@@ -1,11 +1,8 @@
 /**
- * Audit F6 pins: upstream CSP retargeted instead of stripped.
- *
- * The proxy used to delete the app's CSP wholesale; the proxied Lumo app
- * ran with zero policy. rewriteCsp keeps the upstream directives and
- * retargets proton.me sources at our origin, drops report-uri/report-to
- * (leak browser data to Proton's collectors) and upgrade-insecure-requests
- * (LAN tunnels may legitimately be plain HTTP).
+ * Upstream CSP is retargeted, not stripped: rewriteCsp keeps the upstream
+ * directives and retargets proton.me sources at our origin, drops
+ * report-uri/report-to (leak browser data to Proton's collectors) and
+ * upgrade-insecure-requests (LAN tunnels may legitimately be plain HTTP).
  */
 import { describe, it, expect } from "vitest";
 

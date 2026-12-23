@@ -61,7 +61,7 @@ describe("installUrlClamp (Node URL prototype)", () => {
   const mkWin = (): ClampWin =>
     ({
       __boxUrlClamp: undefined,
-      location: new URL("http://127.0.0.1:3040/u/6/"),
+      location: new URL("http://127.0.0.1:18080/u/6/"),
       URL,
     }) as unknown as ClampWin;
 
@@ -91,21 +91,21 @@ describe("installUrlClamp (Node URL prototype)", () => {
     const win = mkWin();
     installUrlClamp(win);
     // getAppUrlRelativeToOrigin on the guest route: constructs
-    // URL('http://127.0.0.1:3040/guest') then assigns hostname =
+    // URL('http://127.0.0.1:18080/guest') then assigns hostname =
     // 'lumo.0.0.1'. The clamp must hold our host, port and path intact.
-    const u = new URL("http://127.0.0.1:3040/guest");
+    const u = new URL("http://127.0.0.1:18080/guest");
     u.hostname = "lumo.0.0.1";
     expect(u.hostname).toBe("127.0.0.1");
-    expect(u.host).toBe("127.0.0.1:3040");
+    expect(u.host).toBe("127.0.0.1:18080");
     expect(u.pathname).toBe("/guest");
     // Valid URL, no Location.replace throw:
-    expect(u.href).toBe("http://127.0.0.1:3040/guest");
+    expect(u.href).toBe("http://127.0.0.1:18080/guest");
   });
 
   it("keeps an explicitly assigned port from a rewrite-shaped host", () => {
     const win = mkWin();
     installUrlClamp(win);
-    const u = new URL("http://127.0.0.1:3040/");
+    const u = new URL("http://127.0.0.1:18080/");
     u.host = "lumo.0.0.1:9999";
     expect(u.host).toBe("127.0.0.1:9999");
   });
@@ -113,7 +113,7 @@ describe("installUrlClamp (Node URL prototype)", () => {
   it("leaves unrelated assignments untouched", () => {
     const win = mkWin();
     installUrlClamp(win);
-    const u = new URL("http://127.0.0.1:3040/");
+    const u = new URL("http://127.0.0.1:18080/");
     u.hostname = "proton.me";
     expect(u.hostname).toBe("proton.me");
   });
@@ -121,11 +121,11 @@ describe("installUrlClamp (Node URL prototype)", () => {
   it("skips install on single-label hosts (path-prefix mode)", () => {
     const win = {
       __boxUrlClamp: undefined,
-      location: new URL("http://localhost:3040/"),
+      location: new URL("http://localhost:18080/"),
       URL,
     } as unknown as ClampWin;
     installUrlClamp(win);
-    const u = new URL("http://localhost:3040/x");
+    const u = new URL("http://localhost:18080/x");
     u.hostname = "anything.example";
     expect(u.hostname).toBe("anything.example");
   });
@@ -138,7 +138,7 @@ describe("installUrlClamp (Node URL prototype)", () => {
     const desc2 = Object.getOwnPropertyDescriptor(URL.prototype, "hostname");
     expect(desc2).toStrictEqual(desc1);
     // And the clamp still works exactly once (no double-wrapping).
-    const u = new URL("http://127.0.0.1:3040/");
+    const u = new URL("http://127.0.0.1:18080/");
     u.hostname = "lumo.0.0.1";
     expect(u.hostname).toBe("127.0.0.1");
   });

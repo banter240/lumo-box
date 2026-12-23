@@ -537,7 +537,6 @@ export class Application {
       ? await AuthProvider.createFromTokens(tokens, vaultPath)
       : await createAuthProvider();
 
-    // Create AuthManager with auto-refresh configuration
     const autoRefreshConfig = authConfig.autoRefresh;
 
     this.authManager = new AuthManager({
@@ -552,8 +551,8 @@ export class Application {
         const deadAccountId = this.activeAccountId;
         this.clearAuth(reason ?? SESSION_EXPIRED_NOTICE);
         this.onSessionInvalidCb?.();
-        // The vault file is kept (AuthManager.invalidateSession no longer
-        // deletes it): mark the account dead so every routing, failover,
+        // The vault file is kept (AuthManager.invalidateSession does not
+        // delete it): mark the account dead so every routing, failover,
         // balance and polling path ignores it, while the board keeps it
         // visible with a Relogin button. Re-logging in with the same
         // account (id match) clears the tombstone via saveAccount.
@@ -582,7 +581,6 @@ export class Application {
       },
     });
 
-    // Create API with 401 refresh handling
     this.protonApi = this.authManager.createApi();
     this.uid = this.authProvider.getUid();
     // Backfill the Proton UserID for vaults that predate its capture; the
@@ -692,9 +690,8 @@ export class Application {
     // phantom-quota orphans (failover walks, cards, statistics). The
     // sweep runs on EVERY boot, is idempotent and cheap; the reserved
     // single-account pseudo-id survives by design (sweepOrphans).
-    // Manually deleted accounts never leave orphans anymore (the
-    // removeAccount path cleans the ledger), so this catches anything
-    // that slipped through crashes or older versions.
+    // The removeAccount path cleans the ledger itself; this sweep catches
+    // anything that slipped through crashes.
     try {
       const manifest = safeReadManifest(accountStorePaths().manifestPath);
       const dropped = this.quotaTracker.sweepOrphans(

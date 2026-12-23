@@ -618,7 +618,6 @@ export function createAuthRouter(
     res.json({ ok: true });
   });
 
-  // ── Multi-account management (auth.multiAccount.enabled) ────────────
   // The /auth/ paths are open-UI (no API key); the /v1 twins sit behind
   // the API-key middleware. Same handlers, different error envelopes.
 
@@ -933,8 +932,6 @@ export function createAuthRouter(
       })),
     });
   });
-
-  // ── Usage page (quota + reservation floors) ──────────────────────
 
   // Usage merged into the account roster on /auth (single surface: quota
   // bars, floors, failover toggle per account). Old links redirect.

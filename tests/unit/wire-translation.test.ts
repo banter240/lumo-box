@@ -2,9 +2,9 @@
  * Inbound wire translation (wire-translation.ts) — the shared resolver that
  * both the native SSE path and the text-detector emit path go through.
  *
- * Regression: with desktop aliases on, the text detector used to emit the
- * WIRE name straight to the client (`filesystem__fs_read`, `bash__run`),
- * which the client rejected as unknown -> repeat errors -> loop breaker.
+ * With desktop aliases on, the text detector must emit client-side tool
+ * names, not the wire names (`filesystem__fs_read`, `bash__run`) — a client
+ * rejects those as unknown -> repeat errors -> loop breaker.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";

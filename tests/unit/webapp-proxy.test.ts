@@ -56,14 +56,14 @@ describe("isWebappRequestPath", () => {
 
 describe("webapp host gate (same-origin safety)", () => {
   it("allows localhost, *.localhost and IP hosts", () => {
-    expect(isSameOriginSafeHost("localhost:3041")).toBe(true);
-    expect(isSameOriginSafeHost("lumo.localhost:3041")).toBe(true);
-    expect(isSameOriginSafeHost("127.0.0.1:3041")).toBe(true);
+    expect(isSameOriginSafeHost("localhost:18080")).toBe(true);
+    expect(isSameOriginSafeHost("lumo.localhost:18080")).toBe(true);
+    expect(isSameOriginSafeHost("127.0.0.1:18080")).toBe(true);
     expect(isSameOriginSafeHost("192.168.178.69:3003")).toBe(true);
   });
 
   it("refuses foreign hostnames that upstream would rewrite to dead hosts", () => {
-    expect(isSameOriginSafeHost("myhost.example.org:3041")).toBe(false);
+    expect(isSameOriginSafeHost("myhost.example.org:18080")).toBe(false);
     expect(isSameOriginSafeHost("example.org")).toBe(false);
     expect(isSameOriginSafeHost(undefined)).toBe(false);
   });

@@ -68,7 +68,6 @@ describe('FallbackStore', () => {
       store.appendMessages('conv-1', [
         { role: 'user', content: 'Hello' },
       ]);
-      // Send same message again (typical API re-send pattern)
       const added = store.appendMessages('conv-1', [
         { role: 'user', content: 'Hello' },
       ]);
@@ -163,31 +162,27 @@ describe('FallbackStore', () => {
   });
 
   describe('LRU eviction', () => {
-    // Note: MAX_CONVERSATIONS is hardcoded to 100, so eviction tests would need 101+ conversations
-    // These tests verify the LRU tracking mechanism works, not the actual eviction threshold
+    // MAX_CONVERSATIONS is hardcoded to 100, so eviction tests need 101+
+    // conversations; these verify the LRU tracking mechanism, not the threshold.
 
     it('evicts least recently used when max exceeded', () => {
-      // Create 100 conversations (at max)
       for (let i = 0; i < 100; i++) {
         const state = store.getOrCreate(`conv-${i}`);
-        store.markSynced(`conv-${i}`);  // Mark clean so they can be evicted
+        store.markSynced(`conv-${i}`);
         state.dirty = false;
       }
 
-      // Access conv-0 to make it most recent
       store.get('conv-0');
 
-      // Add 101st conversation, should evict conv-1 (oldest non-recently-used)
       store.getOrCreate('conv-100');
       store.markSynced('conv-100');
 
-      expect(store.has('conv-0')).toBe(true);   // accessed recently
-      expect(store.has('conv-1')).toBe(false);   // evicted (LRU)
-      expect(store.has('conv-100')).toBe(true);  // just created
+      expect(store.has('conv-0')).toBe(true);
+      expect(store.has('conv-1')).toBe(false);
+      expect(store.has('conv-100')).toBe(true);
     });
 
     it('skips dirty conversations during eviction', () => {
-      // Create 100 conversations, all clean except conv-1
       for (let i = 0; i < 100; i++) {
         store.getOrCreate(`conv-${i}`);
         if (i !== 1) {
@@ -196,11 +191,9 @@ describe('FallbackStore', () => {
         }
       }
 
-      // Add 101st: conv-0 is LRU but let's check dirty skipping
-      // conv-0 should be evicted since it's clean
       store.getOrCreate('conv-100');
 
-      expect(store.has('conv-1')).toBe(true);  // dirty, not evicted
+      expect(store.has('conv-1')).toBe(true);
     });
   });
 

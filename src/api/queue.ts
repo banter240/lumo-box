@@ -1,6 +1,6 @@
 import PQueue from "p-queue";
 
-/** Typed rejection when the queue is saturated (audit F10). */
+/** Typed rejection when the queue is saturated. */
 export class QueueFullError extends Error {
   constructor(readonly queued: number) {
     super(`Request queue is full (${queued} waiting). Try again shortly.`);
@@ -54,8 +54,7 @@ class Semaphore {
  *   lanes. The proxy already overlaps message + title completions on one
  *   account, and several box slots share an account; the pacing layer
  *   (pacer.ts) keeps the dispatch rate unchanged, this cap only bounds how
- *   many streams overlap. concurrency 1 reproduces the former single
- *   serial queue.
+ *   many streams overlap. concurrency 1 is fully serial.
  */
 export class RequestQueue {
   private lanes = new Map<string, PQueue>();
@@ -66,7 +65,7 @@ export class RequestQueue {
     concurrency: number = 1,
     private maxLanes = 64,
     /** Hard cap on tasks waiting to run. Unbounded waiting was a memory
-     * DoS surface (audit F10): clients could park requests without limit.
+     * DoS surface: clients could park requests without limit.
      * Rejection carries QueueFullError; route layers map it to 503. */
     private maxQueued = 256,
   ) {

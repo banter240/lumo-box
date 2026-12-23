@@ -31,7 +31,6 @@ describe('console shim', () => {
   beforeEach(() => {
     mockLogger = createMockLogger();
     installConsoleShim(mockLogger);
-    // Reset to default state (errors not suppressed)
     suppressFullApiErrors(false);
   });
 

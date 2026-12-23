@@ -190,7 +190,6 @@ export class QuotaTracker {
     if (this.loaded) return;
     this.loaded = true;
     try {
-      // Tolerant read: drop unknown shapes rather than crash the box.
       const raw = readJsonFile<QuotaLedger | null>(this.filePath, null);
       if (raw && typeof raw === "object" && raw.accounts) {
         this.ledger = raw;

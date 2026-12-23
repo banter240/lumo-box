@@ -55,8 +55,6 @@ import {
   QUOTA_EXHAUSTED_MESSAGE,
 } from "../../../lumo-client/wire-constants.js";
 
-// ── Output building ────────────────────────────────────────────────
-
 interface ToolCall {
   name: string;
   arguments: string | object;
@@ -128,8 +126,6 @@ function buildOutputItems(options: BuildOutputOptions): OutputItem[] {
   return output;
 }
 
-// ── Response factory ───────────────────────────────────────────────
-
 function createCompletedResponse(
   responseId: string,
   createdAt: number,
@@ -192,8 +188,6 @@ function createCompletedResponse(
     metadata: request.metadata || {},
   };
 }
-
-// ── Unified handler ────────────────────────────────────────────────
 
 export async function handleRequest(
   req: Request,
@@ -265,7 +259,6 @@ export async function handleRequest(
   let cachedTokens: number | undefined;
   let reasoningTokens: number | undefined;
 
-  // Check for command before calling Lumo
   const commandResult = await tryExecuteCommand(turns, ctx.commandContext);
   if (commandResult) {
     accumulatedText = commandResult.response;
@@ -448,8 +441,8 @@ export async function handleRequest(
           return FINISH_STATE_LIMIT_REACHED;
         },
         isQuotaWall: (fs) => fs === FINISH_STATE_LIMIT_REACHED,
-        // Preserved from the inlined loop: a retry only proceeds while the
-        // streaming emitter is live and nothing has been emitted yet.
+        // A retry only proceeds while the streaming emitter is live and
+        // nothing has been emitted yet.
         canRetry: () =>
           !!emitter &&
           !accumulatedText &&

@@ -15,8 +15,6 @@ import { interpolateTemplate } from "../app/template.js";
 import { applyToolPrefix, applyToolNamePrefix } from "./tools/prefix.js";
 import type { OpenAITool } from "./types.js";
 
-// ── Template validation ───────────────────────────────────────────────
-
 /**
  * Important template variables that should be present for full functionality.
  * Each has a warning message explaining the consequence of omission.
@@ -39,7 +37,6 @@ export function validateTemplateOnce(template: string): void {
   templateValidated = true;
 
   for (const [varName, warning] of Object.entries(TEMPLATE_VARIABLE_WARNINGS)) {
-    // Check for {{varName}}
     const pattern = new RegExp(`\\{\\{${varName}\\}\\}`);
     if (!pattern.test(template)) {
       logger.warn(`Template missing {{${varName}}}. ${warning}`);
@@ -49,8 +46,6 @@ export function validateTemplateOnce(template: string): void {
   // Also validate replace patterns (only used in server mode)
   validateReplacePatternsOnce();
 }
-
-// ── Replace patterns ──────────────────────────────────────────────────
 
 export interface ReplacePattern {
   pattern: string;
@@ -82,8 +77,6 @@ export function applyReplacePatterns(
     .trim();
 }
 
-// ── Replace patterns validation ───────────────────────────────────────
-
 let replacePatternsValidated = false;
 
 /**
@@ -106,8 +99,6 @@ function validateReplacePatternsOnce(): void {
     }
   }
 }
-
-// ── Instruction building ─────────────────────────────────────────────
 
 /**
  * Extract tool names from tool definitions (handles both nested and flat formats).
@@ -163,7 +154,6 @@ export function buildInstructions(
   const { replacePatterns } = instructionsConfig;
   const compact = options.compact === true;
 
-  // Determine if we should include tools
   const includeTools = toolsConfig.enabled && tools && tools.length > 0;
 
   // Full protocol on the first user turn; a short reminder after that.
@@ -188,7 +178,6 @@ export function buildInstructions(
     toolsJson = JSON.stringify(applyToolPrefix(tools, prefix), null, 2);
   }
 
-  // Clean and prefix client instructions
   let cleanedClientInstructions: string | undefined;
   if (clientInstructions) {
     cleanedClientInstructions = applyReplacePatterns(
@@ -205,7 +194,6 @@ export function buildInstructions(
     }
   }
 
-  // Interpolate main template with all variables
   const result = interpolateTemplate(instructionsConfig.template, {
     prefix,
     tools: toolsJson,

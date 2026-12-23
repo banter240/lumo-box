@@ -5,10 +5,6 @@ import type {
 } from "express";
 import { logger } from "../app/logger.js";
 
-// ============================================
-// OpenAI-compatible error response helpers
-// ============================================
-
 interface OpenAIErrorBody {
   error: {
     message: string;
@@ -65,10 +61,6 @@ export function sendServerError(
     },
   });
 }
-
-// ============================================
-// Express error handler middleware
-// ============================================
 
 function isPayloadTooLarge(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -140,7 +132,7 @@ export function isAuthError(err: unknown): boolean {
   return candidate.status === 401 || candidate.Code === 401;
 }
 
-/** Queue saturation (audit F10): the server is overloaded, not broken. */
+/** Queue saturation: the server is overloaded, not broken. */
 export function isQueueFullError(
   err: unknown,
 ): err is Error & { message: string } {

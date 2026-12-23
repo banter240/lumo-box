@@ -6,7 +6,6 @@
 
 import Handlebars from 'handlebars';
 
-// ── Template interpolation ────────────────────────────────────────────
 /**
  * Interpolate a Handlebars template with variables.
  *
@@ -23,6 +22,5 @@ export function interpolateTemplate(
   const compiled = Handlebars.compile(template, { noEscape: true });
   const result = compiled(vars);
 
-  // Clean up excessive blank lines left by removed blocks
   return result.replace(/\n{3,}/g, '\n\n').trim();
 }

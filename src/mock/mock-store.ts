@@ -57,7 +57,6 @@ export async function initializeMockStore(
     "Initializing mock store with fake-indexeddb",
   );
 
-  // Create DbApi (uses fake-indexeddb via globals)
   const dbApi = new DbApi(userId);
   await dbApi.initialize();
 
@@ -80,7 +79,6 @@ export async function initializeMockStore(
     },
   });
 
-  // Create space with spaceKey (enables encryption in sagas)
   const now = new Date().toISOString();
   const mockSpace: Space = {
     id: spaceId,
@@ -92,7 +90,6 @@ export async function initializeMockStore(
   };
   store.dispatch(addSpace(mockSpace));
 
-  // Create ConversationStore adapter
   const conversationStore = new ConversationStore(store, spaceId);
 
   // Cleanup function to cancel sagas

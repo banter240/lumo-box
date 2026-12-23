@@ -300,9 +300,8 @@ function buildBounceInstruction(toolCall: ParsedToolCall): string {
  */
 const stuckEscalation = new Map<string, number>();
 
-/** Consecutive tool-free wrap-up rounds sent per conversation (round fuse):
- * bounds hosts that ignore the wrap-up reply and keep appending tool
- * rounds. Reset as soon as the trailing tool streak ends (a text turn). */
+/** Wrap-up rounds sent per conversation (round fuse); reset when the
+ * trailing tool streak ends. */
 const roundFuseWrapups = new BoundedMap<string, number>(2_000);
 
 /** Gap after which the backend's prompt cache is assumed cold, so shrinking
@@ -1410,27 +1409,19 @@ export class LumoClient {
     const repeatThreshold =
       serverConfig?.customTools.recovery.repeatWarnThreshold ?? 3;
 
-    // Round fuse: a history ending in too many consecutive (tool_call,
-    // tool_result) rounds with no text turn is either a runaway loop or a
-    // very long silent tool chain. It reacts in stages instead of cutting:
-    // advisory ramp at 3/4 of the limit, then one or more tool-free wrap-up
-    // rounds (tools withdrawn, text answer requested), and only a refusal
-    // when the wrap-up reply is ignored and tool rounds keep being appended.
-    // The count only covers tool rounds WITHOUT a text turn, so a single
-    // progress line from the model resets it — a long working session can
-    // run indefinitely as long as the model talks to the user now and then.
-    // Bounces are safe by construction: bounceOnce appends assistant+user
-    // text turns, so a bounced roundtrip's history never ends in tool pairs.
+    // Round fuse: staged escalation on a trailing tool tail without a text
+    // turn (advisory ramp, then tool-free wrap-up rounds, then a refusal). A
+    // progress line from the model resets the count. Bounces are safe by
+    // construction: bounceOnce appends assistant+user text turns, so a
+    // bounced roundtrip's history never ends in tool pairs.
     const toolRoundLimit =
       serverConfig?.customTools.recovery.toolRoundLimit ?? ROUND_FUSE_LIMIT;
     const fuseCount = isBounce ? 0 : countTrailingToolRounds(turns);
     const fuseStage = isBounce
       ? null
       : roundFuseStage(fuseCount, toolRoundLimit);
-    // Without a conversationId there is no stable streak identity: two
-    // unrelated stateless requests sharing a key could refuse each other, so
-    // the wrap-up cap applies only to keyed conversations (the ramp still
-    // fires everywhere).
+    // No conversationId: no stable streak identity, so the wrap-up cap
+    // applies only to keyed conversations (the ramp still fires everywhere).
     const fuseKey = conversationId;
     const roundFuseWrapUp = fuseStage === "wrapup";
     // The wrap-up round has no tools: a "misrouted" tool-call bounce has

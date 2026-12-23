@@ -97,7 +97,6 @@ export class JsonBraceTracker {
     return { results, remainder };
   }
 
-  /** The in-progress buffer (incomplete JSON being accumulated). */
   getBuffer(): string {
     return this.buffer;
   }
@@ -107,7 +106,6 @@ export class JsonBraceTracker {
     return this.braceDepth > 0;
   }
 
-  /** Reset all state for reuse. */
   reset(): void {
     this.buffer = "";
     this.braceDepth = 0;

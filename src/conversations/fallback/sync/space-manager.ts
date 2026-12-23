@@ -49,14 +49,12 @@ export class SpaceManager {
   private keyManager: KeyManager;
   private spaceName: string;
 
-  // Current space state
   private _spaceId?: SpaceId;
   private _spaceRemoteId?: RemoteId;
   private spaceKey?: CryptoKey;
   private dataEncryptionKey?: CryptoKey;
   private _codec?: EncryptionCodec;
 
-  // ID mappings for conversations (messages handled by SyncService)
   private conversationIdMap = new Map<string, RemoteId>();
   private existingConversationsLoaded = false;
 
@@ -66,7 +64,6 @@ export class SpaceManager {
     this.spaceName = config.spaceName;
   }
 
-  // --- Accessors ---
 
   get spaceId(): SpaceId | undefined {
     return this._spaceId;
@@ -88,7 +85,6 @@ export class SpaceManager {
     this.conversationIdMap.set(localId, remoteId);
   }
 
-  // --- Space Lifecycle ---
 
   /**
    * Ensure a space exists, creating one if needed
@@ -97,7 +93,6 @@ export class SpaceManager {
    * Finds space by projectName, creates if not found.
    */
   async getOrCreateSpace(): Promise<SpaceContext> {
-    // Already have a space
     if (this._spaceId && this._spaceRemoteId && this.spaceKey) {
       return { spaceId: this._spaceId, remoteId: this._spaceRemoteId };
     }
@@ -195,7 +190,6 @@ export class SpaceManager {
       }
     }
 
-    // No matching space found, create a new one
     if (!this.spaceName) {
       throw new Error("Cannot create project: no projectName configured");
     }
@@ -203,9 +197,6 @@ export class SpaceManager {
     return this.createSpace();
   }
 
-  /**
-   * Create a new space on the server
-   */
   private async createSpace(): Promise<SpaceContext> {
     const localId = randomUUID();
 
@@ -235,7 +226,6 @@ export class SpaceManager {
       throw new Error("Failed to create project - no remote ID returned");
     }
 
-    // Cache state
     this.adoptSpace({
       spaceId: localId,
       remoteId,
@@ -272,9 +262,6 @@ export class SpaceManager {
     this._codec = params.codec;
   }
 
-  /**
-   * Derive data encryption key from space key using HKDF
-   */
   private async deriveDataEncryptionKey(
     spaceKey: CryptoKey,
   ): Promise<CryptoKey> {
@@ -282,7 +269,6 @@ export class SpaceManager {
     return deriveKey(keyBytes, SPACE_KDF_SALT_BYTES, SPACE_KDF_INFO_BYTES);
   }
 
-  // --- Conversation ID Loading ---
 
   /**
    * Ensure existing conversations are loaded from server (lazy, called once)
@@ -337,7 +323,6 @@ export class SpaceManager {
     }
   }
 
-  // --- Cleanup ---
 
   /**
    * Delete ALL spaces from the server
@@ -362,7 +347,6 @@ export class SpaceManager {
       }
     }
 
-    // Clear local state
     this._spaceId = undefined;
     this._spaceRemoteId = undefined;
     this.spaceKey = undefined;
@@ -377,9 +361,6 @@ export class SpaceManager {
     return deleted;
   }
 
-  /**
-   * Reset state (for testing)
-   */
   reset(): void {
     this._spaceId = undefined;
     this._spaceRemoteId = undefined;

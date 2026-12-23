@@ -281,9 +281,7 @@ describe("request pacing (computePacingDelay)", () => {
       minJitterMs: 0,
       maxJitterMs: 0,
     });
-    // Cold start: the very first prompt goes out immediately.
     expect(computePacingDelay(withGap, userPlan(), now)).toBe(0);
-    // A queued message right after waits the remaining user gap.
     expect(computePacingDelay(withGap, userPlan(), now + 100)).toBe(1900);
   });
 

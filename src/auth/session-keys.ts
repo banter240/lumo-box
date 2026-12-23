@@ -12,29 +12,14 @@ import type {
   DecryptedSessionBlob,
 } from "../lumo-client/types.js";
 
-/**
- * Decode base64 to Uint8Array
- */
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   return new Uint8Array(Buffer.from(b64, "base64")) as Uint8Array<ArrayBuffer>;
 }
 
-/**
- * Encode string to UTF-8 bytes
- */
 function stringToBytes(str: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(str) as Uint8Array<ArrayBuffer>;
 }
 
-/**
- * Decrypt the persisted session blob using the ClientKey
- *
- * The blob contains the encrypted mailbox password (keyPassword) which
- * is needed to decrypt the user's PGP private keys.
- *
- * @param session - Persisted session data including blob and clientKey
- * @returns Decrypted session blob with keyPassword
- */
 export async function decryptPersistedSession(
   session: PersistedSessionData,
 ): Promise<DecryptedSessionBlob> {
@@ -46,7 +31,6 @@ export async function decryptPersistedSession(
   }
 
   try {
-    // Import the ClientKey
     const clientKeyBytes = base64ToBytes(session.clientKey);
     logger.debug(
       { clientKeyLength: clientKeyBytes.length },
@@ -54,7 +38,6 @@ export async function decryptPersistedSession(
     );
     const cryptoKey = await importKey(clientKeyBytes);
 
-    // Decode the blob
     const blobBytes = base64ToBytes(session.blob);
     logger.debug(
       {
@@ -94,7 +77,6 @@ export async function decryptPersistedSession(
             with16ByteIV,
           );
         } catch {
-          // Re-throw original error
           throw firstError;
         }
       } else {
@@ -105,7 +87,6 @@ export async function decryptPersistedSession(
     const decryptedJson = new TextDecoder().decode(decryptedBytes);
     const decryptedBlob = JSON.parse(decryptedJson) as DecryptedSessionBlob;
 
-    // Validate
     if (!decryptedBlob.keyPassword) {
       throw new Error("Decrypted blob missing keyPassword");
     }

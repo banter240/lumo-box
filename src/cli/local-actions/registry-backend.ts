@@ -148,8 +148,7 @@ export async function runReadViaRegistry(
         continue;
       }
 
-      // Guard: binary detection (engine's flag replaces the old local
-      // 8KB null-byte heuristic — same verdict, computed at the source).
+      // Engine's binary flag computes the same verdict at the source.
       if (r.binary) {
         allSuccess = false;
         sections.push(

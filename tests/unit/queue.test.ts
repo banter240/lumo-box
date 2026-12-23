@@ -28,14 +28,12 @@ describe("RequestQueue", () => {
 
     expect(r1).toBe("first");
     expect(r2).toBe("second");
-    // Second task should not start until first completes
     expect(order).toEqual([1, 2, 3]);
   });
 
   it("reports correct size and pending", async () => {
     const queue = new RequestQueue(1);
 
-    // Add a blocking task
     let resolve!: () => void;
     const blocker = new Promise<void>((r) => {
       resolve = r;
@@ -44,11 +42,10 @@ describe("RequestQueue", () => {
     queue.add(() => blocker);
     queue.add(async () => {});
 
-    // Give the queue a moment to start processing
     await new Promise((r) => setTimeout(r, 10));
 
-    expect(queue.getPending()).toBe(1); // blocker is running
-    expect(queue.getSize()).toBe(1); // second task is queued
+    expect(queue.getPending()).toBe(1);
+    expect(queue.getSize()).toBe(1);
 
     resolve();
     await queue.waitForIdle();

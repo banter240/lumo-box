@@ -80,7 +80,6 @@ describe('JsonBraceTracker', () => {
 
   it('handles real Lumo concatenated tool calls arriving in chunks', () => {
     const tracker = new JsonBraceTracker();
-    // Simulate chunked delivery
     expect(tracker.feed('{"name":"GetLi')).toEqual([]);
     expect(tracker.feed('veContext","arguments":{')).toEqual([]);
     const results = tracker.feed('}}{"name":"GetLiveContext"}');
@@ -166,7 +165,6 @@ describe('JsonBraceTracker', () => {
       tracker.reset();
       expect(tracker.isActive()).toBe(false);
       expect(tracker.getBuffer()).toBe('');
-      // Can track a new object after reset
       const results = tracker.feed('{"new":1}');
       expect(results).toEqual(['{"new":1}']);
     });

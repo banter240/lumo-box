@@ -441,7 +441,6 @@ describe("persistAssistantTurn", () => {
 
     persistAssistantTurn(deps, "conv-123", { content: "Some text" }, toolCalls);
 
-    // Should NOT persist anything - client will send it back
     expect(deps.persistedMessages).toEqual([]);
   });
 

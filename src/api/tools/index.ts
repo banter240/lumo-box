@@ -4,7 +4,6 @@
  * Re-exports for clean imports from other modules.
  */
 
-// Prefix helpers
 export {
   applyToolPrefix,
   stripToolPrefix,
@@ -12,19 +11,15 @@ export {
   extractClientToolNames,
 } from "./prefix.js";
 
-// Tool call types
 export { isToolCallJson, type ParsedToolCall } from "./types.js";
 
-// Streaming detection
 export {
   StreamingToolDetector,
   type ProcessResult,
 } from "./streaming-tool-detector.js";
 
-// JSON brace tracking
 export { JsonBraceTracker } from "./json-brace-tracker.js";
 
-// Call ID utilities
 export {
   generateCallId,
   isSyntheticCallId,
@@ -36,7 +31,6 @@ export {
   addToolNameToFunctionOutput,
 } from "./call-id.js";
 
-// Streaming processor
 export {
   createStreamingToolProcessor,
   createAccumulatingToolProcessor,
@@ -45,7 +39,6 @@ export {
   type AccumulatingToolProcessor,
 } from "./streaming-processor.js";
 
-// Native tool call processing (Lumo SSE tool_call/tool_result)
 export {
   NativeToolCallProcessor,
   type NativeToolCallResult,

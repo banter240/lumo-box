@@ -37,7 +37,6 @@ async function createTestServerWithMetrics(): Promise<TestServer> {
     syncInitialized: false,
   };
 
-  // Create metrics service with test prefix and set as singleton
   const metrics = new MetricsService({
     enabled: true,
     collectDefaultMetrics: false,
@@ -87,10 +86,8 @@ describe('GET /metrics', () => {
   });
 
   it('tracks HTTP requests after API calls', async () => {
-    // Make a health check request
     await fetch(`${ts.baseUrl}/health`);
 
-    // Check metrics
     const res = await fetch(`${ts.baseUrl}/metrics`);
     const body = await res.text();
 
@@ -101,10 +98,8 @@ describe('GET /metrics', () => {
   });
 
   it('tracks request duration', async () => {
-    // Make a request
     await fetch(`${ts.baseUrl}/health`);
 
-    // Check metrics
     const res = await fetch(`${ts.baseUrl}/metrics`);
     const body = await res.text();
 
@@ -115,14 +110,12 @@ describe('GET /metrics', () => {
   });
 
   it('tracks message counts for responses endpoint', async () => {
-    // Make a responses request
     await fetch(`${ts.baseUrl}/v1/responses`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ input: 'Hello world' }),
     });
 
-    // Check metrics
     const res = await fetch(`${ts.baseUrl}/metrics`);
     const body = await res.text();
 
@@ -132,27 +125,22 @@ describe('GET /metrics', () => {
   });
 
   it('tracks streaming flag in request metrics', async () => {
-    // Create a fresh server for this test to avoid metric contamination
     const freshServer = await createTestServerWithMetrics();
 
     try {
-      // Make a non-streaming request
       await fetch(`${freshServer.baseUrl}/v1/responses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ input: 'Hello', stream: false }),
       });
 
-      // Make a streaming request and consume the response
       const streamRes = await fetch(`${freshServer.baseUrl}/v1/responses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ input: 'Hello', stream: true }),
       });
-      // Consume the stream to ensure the response completes
       await streamRes.text();
 
-      // Check metrics
       const res = await fetch(`${freshServer.baseUrl}/metrics`);
       const body = await res.text();
 
@@ -168,7 +156,6 @@ describe('GET /metrics', () => {
     const res = await fetch(`${ts.baseUrl}/metrics`);
     const body = await res.text();
 
-    // Check that all our custom metrics are present
     expect(body).toContain('lumo_http_requests_total');
     expect(body).toContain('lumo_http_request_duration_seconds');
     expect(body).toContain('lumo_messages_total');

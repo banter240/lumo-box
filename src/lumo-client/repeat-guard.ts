@@ -511,14 +511,11 @@ export function buildNearRepeatWarning(call: NearRepeatedCall): string {
  * progress message the model writes) ends the streak and resets the count. */
 export const ROUND_FUSE_LIMIT = 40;
 
-/** Advisory window start, as a fraction of the limit. */
 export const ROUND_FUSE_WARN_RATIO = 0.75;
 
 /** Tool-free wrap-up rounds allowed per over-limit streak before the fuse
- * refuses the request outright. The wrap-up reply is text, so a host that
- * persists it leaves the history ending in a text turn and the next request
- * starts fresh; the cap only bounds hosts that ignore the reply and keep
- * appending tool rounds. */
+ * refuses; bounds hosts that ignore the wrap-up reply and keep appending
+ * tool rounds. */
 export const ROUND_FUSE_MAX_WRAPUPS = 2;
 
 /** Escalation stage for a trailing tool-round count against a limit:

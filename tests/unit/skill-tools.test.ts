@@ -15,7 +15,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-// ── config harness ────────────────────────────────────────────────────
 
 const cfgMocks = vi.hoisted(() => ({
   getSkillsConfig: vi.fn<() => unknown>(),
@@ -34,7 +33,6 @@ vi.mock("../../src/app/config.js", async (importOriginal) => {
   };
 });
 
-// ── imports (after the mock so they bind to it) ───────────────────────
 
 import { Role } from "../../src/lumo-client/types.js";
 import type { FunctionTool } from "../../src/proton/chat-completions-body.js";
@@ -68,7 +66,6 @@ import {
   isSyntheticCallId,
 } from "../../src/api/tools/call-id.js";
 
-// ── helpers ───────────────────────────────────────────────────────────
 
 const skillsCfg = (over: Record<string, unknown> = {}) => ({
   enabled: true,
@@ -112,7 +109,6 @@ const runtimeStub = (
     stop: () => {},
   }) as unknown as SkillRuntime;
 
-// ── schema family ─────────────────────────────────────────────────────
 
 describe("skillFunctionTools (upstream trio)", () => {
   beforeEach(() => {
@@ -144,7 +140,6 @@ describe("skillFunctionTools (upstream trio)", () => {
   });
 });
 
-// ── catalogue (formatSkillCatalogue, upstream skillInvocation port) ────
 
 describe("formatSkillCatalogue", () => {
   it("lists enabled skills by name and trimmed description", () => {
@@ -177,8 +172,8 @@ describe("formatSkillCatalogue", () => {
 
   it("does not forbid the agent-host skill channel (regression: memory)", () => {
     // The "ONLY skills" exact-name guidance must stay scoped to the Proton
-    // family: OpenCode's own skills (e.g. memory) load via a DIFFERENT
-    // host tool, and the earlier blanket ban made the model refuse them.
+    // family: agent-host skills (e.g. memory) load via a DIFFERENT host
+    // tool, and a blanket ban makes the model refuse them.
     const out = formatSkillCatalogue([mkSkill()]) ?? "";
     expect(out).toContain(`${USE_SKILL_TOOL} skills`);
     expect(out).toContain("separate agent-host skill tool");
@@ -192,7 +187,6 @@ describe("formatSkillCatalogue", () => {
   });
 });
 
-// ── augmentWithSkillTools (catalogue into instructions) ───────────────
 
 describe("augmentWithSkillTools", () => {
   beforeEach(() => {
@@ -282,7 +276,6 @@ describe("augmentWithSkillTools", () => {
   });
 });
 
-// ── executeSkillTool over a real SkillCache ───────────────────────────
 
 describe("executeSkillTool", () => {
   let root: string;
@@ -443,7 +436,6 @@ describe("executeSkillTool", () => {
   });
 });
 
-// ── skillResultTurns (wire frame parity) ───────────────────────────────
 
 describe("skillResultTurns", () => {
   it("builds ToolCall + ToolResult wire turns with the id frame", () => {
@@ -474,7 +466,6 @@ describe("skillResultTurns", () => {
   });
 });
 
-// ── skill loop ────────────────────────────────────────────────────────
 
 describe("partitionSkillCalls + runSkillCalls", () => {
   beforeEach(() => {

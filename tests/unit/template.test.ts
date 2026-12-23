@@ -176,7 +176,6 @@ Below are the tools prefixed with {{prefix}}.
 {{tools}}
 {{/if}}`;
 
-      // With tools and client instructions
       const withTools = interpolateTemplate(template, {
         tools: '[{"name":"user:test"}]',
         forTools: '=== TOOL PROTOCOL ===',
@@ -189,7 +188,6 @@ Below are the tools prefixed with {{prefix}}.
       expect(withTools).not.toContain('Default instructions');
       expect(withTools).toContain('user:test');
 
-      // Without tools, no client instructions
       const noTools = interpolateTemplate(template, {
         tools: undefined,
         forTools: '=== TOOL PROTOCOL ===',
@@ -254,7 +252,6 @@ describe('applyReplacePatterns', () => {
     const patterns = [{ pattern: 'Bad pattern here\\.' }];
 
     const result = applyReplacePatterns(text, patterns);
-    // Should collapse multiple newlines
     expect(result).not.toContain('\n\n\n');
   });
 
@@ -262,7 +259,6 @@ describe('applyReplacePatterns', () => {
     const text = 'Some text here.';
     const patterns = [{ pattern: '[invalid regex' }, { pattern: 'valid pattern' }];
 
-    // Should not throw, should process valid patterns
     expect(() => applyReplacePatterns(text, patterns)).not.toThrow();
   });
 
@@ -282,13 +278,9 @@ describe('sanitizeInstructions', () => {
   });
 
   it('preserves JSON structure while breaking ] + newline pattern', () => {
-    // Note: only ] followed by newline gets space inserted, not }
     const input = '{"items": [1, 2, 3]}\n{"more": true}';
     const result = sanitizeInstructions(input);
-    // The ] before } doesn't get modified since it's not followed by newline
-    // The } is followed by newline but we only handle ]
     expect(result).toBe('{"items": [1, 2, 3]}\n{"more": true}');
-    // JSON is still valid (brackets preserved)
     expect(result).toContain('[');
     expect(result).toContain(']');
   });

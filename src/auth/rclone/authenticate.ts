@@ -69,24 +69,18 @@ export async function runRcloneAuthentication(): Promise<void> {
     throw new Error("No input provided");
   }
 
-  // Parse the pasted content
   const rcloneTokens = parseRcloneSection(content);
 
   const { vaultPath, keyConfig } = configuredVault();
 
-  // Try to load existing vault to preserve sync data
   let existingTokens: Partial<StoredTokens> = {};
   try {
     existingTokens = await readVault(vaultPath, keyConfig);
   } catch {
-    // No existing vault, start fresh
   }
 
   const extractedAt = new Date().toISOString();
 
-  // Convert to unified StoredTokens format
-  // Preserve sync data (userKeys, masterKeys) from existing vault if present
-  // (UID is a session id that changes each login, not a user id)
   const tokens: StoredTokens = {
     method: "rclone",
     uid: rcloneTokens.uid,
@@ -98,7 +92,6 @@ export async function runRcloneAuthentication(): Promise<void> {
     masterKeys: existingTokens.masterKeys,
   };
 
-  // Shared finalization: default-expiry stamp + local-key fallback.
   await finalizeAuthTokens(tokens, tokens.keyPassword);
 
   const multiAccount = getMultiAccountConfig();
@@ -141,7 +134,6 @@ export async function runRcloneAuthentication(): Promise<void> {
   });
 }
 
-// Only run when invoked directly (not when imported)
 const isDirectInvocation = import.meta.url === `file://${process.argv[1]}`;
 if (isDirectInvocation) {
   runRcloneAuthentication().catch((error) => {

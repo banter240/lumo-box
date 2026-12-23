@@ -6,8 +6,6 @@
 
 import type { OpenAITool } from '../types.js';
 
-// ── Prefix helpers ───────────────────────────────────────────────────
-
 /**
  * Apply prefix to tool names in tool definitions.
  * Returns a new array with prefixed tool names.
@@ -113,8 +111,6 @@ export function inferToolFromArguments(
   return top.length === 1 ? top[0].name : null;
 }
 
-// ── Regex helpers ────────────────────────────────────────────────────
-
 /**
  * Escape special regex characters in a string.
  */
@@ -144,5 +140,3 @@ export function applyToolNamePrefix(
   }
   return result;
 }
-
-

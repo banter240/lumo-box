@@ -5,8 +5,7 @@
  * primary account preferred. Null when failover does not apply.
  * 
  * Account routing is always sequential — the per-bucket `strategies`
- * only apply to bucket routing, so this decision no longer reads a
- * strategy field.
+ * only apply to bucket routing.
  */
 
 import type { AccountMeta } from "./manifest.js";
@@ -49,7 +48,6 @@ export function decideFailover(
   const at = ids.indexOf(decision.currentId);
   if (at === -1) return null;
   const candidates = new Map((decision.candidates ?? []).map((c) => [c.id, c]));
-  // Opted-out accounts never serve as a failover target.
   const optedOut = new Set(
     decision.accounts.filter((a) => a.failover === false).map((a) => a.id),
   );
@@ -65,7 +63,6 @@ export function decideFailover(
   // the default as soon as it is viable again.
   const primary = decision.accounts.find((a) => a.primary)?.id;
   if (primary && viable.includes(primary)) return primary;
-  // Sequential: roster order after the active one.
   for (let step = 1; step < ids.length; step++) {
     const candidate = ids[(at + step) % ids.length];
     if (viable.includes(candidate)) return candidate;

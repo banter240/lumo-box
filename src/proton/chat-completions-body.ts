@@ -3,11 +3,8 @@
  *
  * The request BODY itself is built exclusively by the synced upstream
  * builder (packages/lumo lumo-api-client core/chat-completions.ts,
- * toChatCompletionsBody) — the local dialect builder that used to live
- * here was dead code (never called in production, superseded by the
- * upstream builder) and carried a misleading hardcoded
- * `client_type: "frontend"`; it was removed. What remains are the
- * type/constant exports the rest of the tree imports.
+ * toChatCompletionsBody). What lives here are the type/constant exports the
+ * rest of the tree imports.
  */
 
 import { Role, type LumoModelTier } from "../lumo-client/types.js";

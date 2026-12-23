@@ -1,11 +1,11 @@
 /**
- * Audit F10 pins: pre-auth body gate and queue backpressure.
+ * Pre-auth body gate and queue backpressure.
  *
  * 1. setupPreAuthBodyGate rejects an unauthenticated non-local API POST
- *    before the body parsers buffer anything (the old order buffered up to
- *    bodyLimit for callers with no credentials). Bearer, local, session-
- *    carrying and HTML-navigation requests pass through to the real auth
- *    middleware untouched.
+ *    before the body parsers buffer anything (otherwise callers with no
+ *    credentials could force buffering up to bodyLimit). Bearer, local,
+ *    session-carrying and HTML-navigation requests pass through to the real
+ *    auth middleware untouched.
  * 2. RequestQueue bounds waiting tasks and rejects with QueueFullError;
  *    the error-helper maps it to a 503 with Retry-After.
  */

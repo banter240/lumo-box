@@ -145,7 +145,6 @@ describe("compactTurns", () => {
   });
 });
 
-// ── Native wire mode: Role.ToolResult turns must be stubbable too ─────
 describe("compactTurns (native wire turns)", () => {
   const nativeResult = (chars: number): Turn => ({
     role: Role.ToolResult,

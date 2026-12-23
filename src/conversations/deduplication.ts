@@ -1,17 +1,8 @@
-/**
- * Message deduplication utilities
- *
- * OpenAI API sends full conversation history with each request.
- * We need to deduplicate to avoid storing duplicate messages.
- */
 
 import { createHash } from 'crypto';
 import { Role } from '@lumo/types.js';
 import type { Message, MessageForStore } from './types.js';
 
-/**
- * Compute hash for a message (role + content)
- */
 export function hashMessage(role: Role, content: string): string {
     const data = `${role}:${content}`;
     return createHash('sha256').update(data, 'utf8').digest('hex');

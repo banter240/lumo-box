@@ -5,7 +5,6 @@ import { installConsoleShim } from "../shims/console.js";
 import { redactLogArgs } from "./log-redact.js";
 import { broadcastEntry, levelNumToName } from "./log-broadcast.js";
 
-// Determine transport based on config
 function getTransport(
   config: LogConfig,
 ): pino.TransportSingleOptions | pino.TransportMultiOptions {
@@ -48,7 +47,6 @@ function getTransport(
   };
 }
 
-// Create logger instance with given config
 export function createLogger(config: LogConfig): pino.Logger {
   return pino({
     level: config.level,
@@ -73,18 +71,15 @@ export function createLogger(config: LogConfig): pino.Logger {
   });
 }
 
-// Module-level logger instance
 // Must be initialized via initLogger() before use
 let _logger: pino.Logger;
 
-// Initialize the global logger with mode-specific config
 // Must be called early in entry point, before other modules use logger
 export function initLogger(config: LogConfig): void {
   _logger = createLogger(config);
   installConsoleShim(_logger);
 }
 
-// Get the global logger instance
 export function getLogger(): pino.Logger {
   if (!_logger) {
     throw new Error("Logger not initialized. Call initLogger() first.");
@@ -92,7 +87,6 @@ export function getLogger(): pino.Logger {
   return _logger;
 }
 
-// Export logger as a getter for convenience
 // Will throw if accessed before initLogger()
 export const logger = new Proxy({} as pino.Logger, {
   get(_target, prop) {

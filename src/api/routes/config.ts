@@ -1020,7 +1020,6 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       putConfig({ changes: Object.fromEntries(dirty), resets: [...resets] });
     });
 
-    // --- Export / Import -----------------------------------------------------
     const ioDialog = document.getElementById('ioDialog');
     const ioTitle = document.getElementById('ioTitle');
     const ioHint = document.getElementById('ioHint');
@@ -1211,7 +1210,6 @@ export function createConfigRouter(
     }
     return true;
   }
-
 
   router.get("/config", (req: Request, res: Response) => {
     const isAuthenticated = app.isAuthenticated();

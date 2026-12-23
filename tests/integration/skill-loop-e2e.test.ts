@@ -20,7 +20,6 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// ── config harness ────────────────────────────────────────────────────
 const cfgMocks = vi.hoisted(() => ({
   getSkillsConfig: vi.fn(),
 }));
@@ -34,7 +33,6 @@ vi.mock("../../src/app/config.js", async (importOriginal) => {
   };
 });
 
-// ── imports (after the mock so they bind to it) ───────────────────────
 import { createTestServer, type TestServer } from "../helpers/test-server.js";
 import { SkillCache } from "../../src/skills/skill-cache.js";
 import { SkillSyncService } from "../../src/skills/skill-sync.js";

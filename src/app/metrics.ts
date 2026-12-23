@@ -1,5 +1,3 @@
-// Metrics service using prom-client
-// Provides Prometheus-compatible metrics for monitoring
 import {
   Registry,
   Counter,
@@ -31,8 +29,8 @@ export class MetricsService {
   readonly toolCallsTotal: Counter;
 
   // Legacy-mode bounce funnel: fired, recovered (call came back) or
-  // exhausted (depth cap reached, honest give-up). result=recovered used to
-  // be invisible — a second misroute ended the turn silently.
+  // exhausted (depth cap reached, honest give-up). result=recovered is
+  // otherwise invisible — a second misroute ends the turn silently.
   readonly toolBouncesTotal: Counter;
 
   // Error/warning metrics
@@ -96,9 +94,8 @@ export class MetricsService {
   readonly repeatStreaksTotal: Counter;
   readonly repeatStreakTurns: Counter;
 
-  // Round fuse: trailing tool-round streaks by stage reached (warn/final
-  // ramp, wrapup = one tool-free status round forwarded, refusal = the
-  // hard backstop after ROUND_FUSE_MAX_WRAPUPS unanswered status rounds).
+  // Round fuse stages reached: warn/final (ramp), wrapup (tool-free round
+  // forwarded), refusal (backstop).
   readonly roundFuseTotal: Counter;
 
   // Compaction observation: how many tool results got stubbed per request
@@ -154,8 +151,8 @@ export class MetricsService {
     });
 
     // Legacy-mode bounce funnel: fired, recovered (call came back) or
-    // exhausted (depth cap reached, honest give-up). result=recovered used to
-    // be invisible — a second misroute ended the turn silently.
+    // exhausted (depth cap reached, honest give-up). result=recovered is
+    // otherwise invisible — a second misroute ends the turn silently.
     this.toolBouncesTotal = new Counter({
       name: `${prefix}tool_bounces_total`,
       help: "Corrective bounces by kind and outcome",
@@ -336,7 +333,6 @@ export class MetricsService {
   }
 }
 
-// Singleton instance
 let metricsInstance: MetricsService | null = null;
 
 export function initMetrics(config: MetricsConfig): MetricsService {

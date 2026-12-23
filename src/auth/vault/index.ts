@@ -1,6 +1,3 @@
-/**
- * Vault module exports
- */
 
 export {
   readVault,

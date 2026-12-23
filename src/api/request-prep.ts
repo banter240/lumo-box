@@ -327,8 +327,8 @@ export function terseInstruction(
 /** Append the server-executed skill tool schemas to a native-mode prepared
  * request. Gating (getSkillsConfig): enabled only — when a catalogue
  * exists, every native-mode request with tools[] gets the skill family
- * (the old intent heuristic starved skill-driven research; same call as
- * web search). Nothing
+ * (an intent heuristic starves skill-driven research; same call as web
+ * search). Nothing
  * is injected into the instructions: the schemas ARE the protocol.
  *
  * Prepared mid-pipeline by the routes AFTER tryPrepareTools so it can also

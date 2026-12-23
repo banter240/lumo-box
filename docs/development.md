@@ -5,7 +5,7 @@
 ```bash
 npm install
 npm run build
-../.venv/bin/pre-commit install   # commit gate: tsc + unit + integration + e2e + cargo + clippy
+pre-commit install   # commit gate: tsc + unit + integration + e2e + cargo + clippy
 ```
 
 **Install the git hooks.** Fresh clones have no `.git/hooks/pre-commit` —
@@ -223,7 +223,7 @@ npm test              # All tests (unit + integration + e2e)
 npm run test:unit     # Unit tests only
 npm run test:integration  # Integration tests only
 npm run test:ci       # Same as GitHub: tsc + unit + integration (no e2e)
-../.venv/bin/pre-commit install   # run test:ci on every commit
+pre-commit install   # run test:ci on every commit
 ```
 
 ### Test Structure

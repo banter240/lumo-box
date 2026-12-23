@@ -10,8 +10,6 @@
 
 import { UPSTREAM_WRITE_MARGIN } from "../../lumo-client/wire-constants.js";
 
-// Plans
-
 /** The Proton Lumo tiers we model. `visionary` shares Ultra's usage
  * buckets — it is the Visionary bundle (Lumo seats inside the full
  * Proton suite); only the monthly API credit differs (5 vs 50, see
@@ -27,7 +25,6 @@ export const PLAN_NAMES: readonly PlanName[] = [
   "visionary",
 ];
 
-// Quota buckets
 
 /** Quota buckets tracked per account. Order matters for display:
  * chat buckets first, the weekly image allowance last. */
@@ -47,7 +44,6 @@ export const MESSAGE_BUCKETS = [
 
 export type MessageBucketName = (typeof MESSAGE_BUCKETS)[number];
 
-// Upstream entitlement names (core/v5/entitlements)
 
 /** Upstream entitlement → our bucket. The NAME encodes the reset window
  * (`daily` / `weekly`) — the payload carries no timestamps. */
@@ -57,7 +53,6 @@ export const ENTITLEMENT_FOR_BUCKET: Record<QuotaBucketName, string> = {
   images: "lumo-weekly-images",
 };
 
-// Reservation floors
 
 /**
  * Does this bucket count as DEPLETED for the box, given a reservation
@@ -259,7 +254,7 @@ export function isBucketAdmissible(
  * mode attemptQuotaFailover, bucket mode wall route) so candidate
  * escalation behaves IDENTICALLY — only the scope differs (whole
  * account vs. one bucket pool). Rounds, AS IMPLEMENTED (matches the
- * body below — the header previously suggested the reverse order):
+ * body below):
  *   0 — plain policy only (locked and trickle candidates refused);
  *   1 — adds locked-with-reserve candidates AND near-floor trickle
  *       recovering buckets (protected while an alternative existed;
@@ -421,8 +416,6 @@ export const BUNDLE_SIGNATURE_ENTITLEMENTS: readonly string[] = [
   "flags-wallet",
 ] as const;
 
-// Official plan matrix (per-bucket totals per plan)
-
 /**
  * The largest plan whose per-plan total (via `extractor`) still fits
  * `value` (>=). Observed maxima / held quantities may sit AT the plan
@@ -445,7 +438,7 @@ export function largestFittingPlan<P extends string>(
 /**
  * Base totals for the multiplier chain: Basic's (lumobasic2026) catalog
  * quantities, fetched ANONYMOUSLY (pre-login pricing data) from
- * payments/v6/plans/entitlements on 2026-12-17: lite/max/images =
+ * payments/v6/plans/entitlements: lite/max/images =
  * 100/100/100. Both chat buckets scale identically up the tiers
  * (plus 200, ultra 1000 — confirmed in the same dump), so one base and
  * the multipliers below cover lite and max. Images do NOT follow the
@@ -457,8 +450,8 @@ export function largestFittingPlan<P extends string>(
  * back to before the first successful catalog fetch (cold start) or
  * when the catalog endpoint is unreachable. Re-dump when Proton
  * rescales, so detection never degrades silently further than this
- * snapshot. Separate live-limits observation (ai/v1/limits,
- * 2026-12-17): ultra/visionary lite reports ~2000 there while the
+ * snapshot. Separate live-limits observation (ai/v1/limits):
+ * ultra/visionary lite reports ~2000 there while the
  * catalog grants 1000 — the catalog feed wins when live; this chain is
  * the offline fallback.
  */
@@ -494,17 +487,14 @@ export const PLAN_BUCKET_TOTALS: Record<
       images:
         // Images do NOT follow the chat-multiplier chain — explicit
         // catalog observations (anonymous payments/v6/plans/entitlements
-        // dump, 2026-12-17): basic 100, plus (lumo2024) 150, ultra/
-        // visionary 200.
+        // dump): basic 100, plus (lumo2024) 150, ultra/visionary 200.
         tier === "basic" ? 100 : tier === "plus" ? 150 : 200,
     } as Record<QuotaBucketName, number>,
   ]),
 ) as Record<Exclude<PlanName, "free">, Record<QuotaBucketName, number>>;
 
-// Live plan catalog (payments/v6/plans/entitlements)
-
 /** Upstream catalog plan names (packages/shared/lib/payments/constants
- * PLANS enum, verified 2026-12-17) → our marketing tier names. The NAMES
+ * PLANS enum) → our marketing tier names. The NAMES
  * are stable identifiers Proton ships in code; the QUANTITIES come live
  * from the catalog endpoint, so a rescale flows through without a code
  * change. lumoultra2026 and visionary2022 share identical chat buckets
@@ -561,7 +551,6 @@ export function extractCatalogTotals(catalog: {
   return out;
 }
 
-// Proton endpoints (all read-only GETs, upstream parity)
 
 /** Remaining quota per bucket, no completion needed. Upstream:
  * fetchUsageLimits() in packages/lumo-api-client/core/network.ts. */
@@ -581,7 +570,6 @@ export const ENDPOINT_PLAN_CATALOG = "payments/v6/plans/entitlements";
  * account ids (those start with "x-"). */
 export const SINGLE_ACCOUNT_LEDGER_ID = "active-single";
 
-// Session-scoped API helpers
 
 /** Upstream Api shape: a callable request-config → response.
  * createProtonApi() produces exactly this, so these helpers stay

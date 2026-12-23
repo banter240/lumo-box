@@ -31,7 +31,7 @@ describe("GET /health", () => {
     });
   });
 
-  // Audit F7 pin: box-owned pages must refuse framing and plugin embedding.
+  // Box-owned pages must refuse framing and plugin embedding.
   it("sets X-Frame-Options DENY and a frame-ancestors CSP", async () => {
     const res = await fetch(`${ts.baseUrl}/health`);
     expect(res.headers.get("x-frame-options")).toBe("DENY");
@@ -57,7 +57,6 @@ describe("GET /v1/models", () => {
     const res = await fetch(`${ts.baseUrl}/v1/models`);
     const body = await res.json();
     const ids = body.data.map((m: { id: string }) => m.id);
-    // Built-ins from config.defaults.yaml come first (in order).
     expect(ids.slice(0, 4)).toEqual([
       "lumo",
       "lumo-lite",

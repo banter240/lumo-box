@@ -75,7 +75,6 @@ describe('ConversationStore', () => {
             ctx.conversationStore.appendMessages('conv-1', [
                 { role: 'user', content: 'Hello' },
             ]);
-            // Send same message again (typical API re-send pattern)
             const added = ctx.conversationStore.appendMessages('conv-1', [
                 { role: 'user', content: 'Hello' },
             ]);
@@ -354,17 +353,14 @@ describe('ConversationStore', () => {
         });
 
         it('uses semanticId for deduplication', () => {
-            // Add with explicit ID
             ctx.conversationStore.appendMessages('conv-1', [
                 { role: 'user', content: 'Hello', id: 'my-id' },
             ]);
 
-            // Try to add same semantic ID with different content
             const added = ctx.conversationStore.appendMessages('conv-1', [
                 { role: 'user', content: 'Different content', id: 'my-id' },
             ]);
 
-            // Should be deduplicated based on semanticId
             expect(added).toHaveLength(0);
         });
     });

@@ -9,7 +9,6 @@ describe("MetricsService", () => {
   let metrics: MetricsService;
 
   beforeEach(() => {
-    // Create fresh instance for each test (no default metrics to keep output clean)
     metrics = new MetricsService({
       enabled: true,
       collectDefaultMetrics: false,
@@ -309,7 +308,6 @@ describe("MetricsService", () => {
 
       const output = await metrics.getMetrics();
 
-      // Should have HELP and TYPE comments
       expect(output).toContain("# HELP");
       expect(output).toContain("# TYPE");
       expect(output).toContain("counter");

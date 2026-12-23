@@ -8,14 +8,12 @@
  * Use the primary ConversationStore when possible.
  */
 
-// Store
 export {
   FallbackStore,
   getFallbackStore,
   resetFallbackStore,
 } from "./store.js";
 
-// Sync services
 export {
   SyncService,
   getSyncService,

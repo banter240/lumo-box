@@ -25,7 +25,6 @@ function createStoredMessage(
         role: role as Message['role'],
         status: 'completed',
         content,
-        // Use provided semanticId or compute hash substring (matching store.ts behavior)
         semanticId: semanticId ?? hashMessage(role, content).slice(0, 16),
     };
 }
@@ -186,16 +185,14 @@ describe('isValidContinuation', () => {
 
 describe('ID-based deduplication', () => {
     it('should deduplicate tool messages by call_id even when content changes', () => {
-        // This is the core fix for issue #52 - Home Assistant modifies tool output content
+        // Home Assistant modifies tool output content between turns.
         const callId = 'tool-call-123';
 
-        // Stored message has original content
         const stored: Message[] = [
             createStoredMessage('user', 'Turn on the light', 0),
             createStoredMessage('user', '```json\n{"type":"function_call_output","call_id":"tool-call-123","output":{"speech":{}}}\n```', 1, callId),
         ];
 
-        // Incoming message has modified content (Home Assistant added speech.plain)
         const incoming: MessageForStore[] = [
             { role: 'user', content: 'Turn on the light' },
             {
