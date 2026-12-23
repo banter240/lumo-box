@@ -75,6 +75,8 @@ import {
 } from "../skills/skill-tools.js";
 import type { SkillRuntime } from "../skills/runtime.js";
 import { errorMessage } from "../app/errors.js";
+import { resolveClientSession, type ClientSession } from "./client-session.js";
+import { BoundedMap } from "../app/bounded-map.js";
 
 export function conversationIdFromUser(user: string): ConversationId {
   return deterministicUUID(`user:${user}`);
@@ -545,7 +547,29 @@ export function resolveRouteConversation(
   if (conversationId && isAgentInternalTitleRequest(firstUserContent)) {
     return undefined; // agent-internal title request: stateless
   }
+  const clientSession = resolveClientSession(req);
+  logClientSession(conversationId, clientSession);
   return conversationId;
+}
+
+const loggedClientSeen = new BoundedMap<string, string>(2_000);
+
+/** One info line per conversation and client session, so every later log
+ * referencing the conversation id can be traced back to the client session
+ * (and not repeated on every request of that session). */
+function logClientSession(
+  conversationId: ConversationId | undefined,
+  clientSession: ClientSession,
+): void {
+  if (!conversationId) return;
+  if (!clientSession.harness && !clientSession.sessionId) return;
+  const key = `${clientSession.harness ?? ""}:${clientSession.sessionId ?? ""}`;
+  if (loggedClientSeen.get(conversationId) === key) return;
+  loggedClientSeen.set(conversationId, key);
+  logger.info(
+    { conversationId, ...clientSession },
+    "Client session mapped to conversation",
+  );
 }
 
 /** Conversation persistence store for a request: the global default, or
