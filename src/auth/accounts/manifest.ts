@@ -23,6 +23,9 @@ export interface AccountMeta {
   /** Detected Proton plan; powers the percent denominator in the quota
    * UI. Pure metadata — never auth-relevant. */
   plan?: PlanName;
+  /** Proton UserID (User.ID): the webapp's session identity. Distinct from
+   * userId below, which is the PGP key id userKeys[0].ID. */
+  protonUserId?: string;
   /** Per-bucket reservation floors: quota at or below these counts as
    * depleted for the box, reserving it for other clients. Zero is the
    * default; entries may be partial. Pure metadata — never auth-relevant. */

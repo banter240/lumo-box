@@ -24,8 +24,8 @@ export function broadcastAccountSwitched(accountId: string): void {
     broadcaster?.(accountId);
   } catch (error) {
     // Broadcast must never take down the caller (activation already
-    // succeeded at this point); a dead SSE client is the bridge's issue.
-    broadcaster = undefined;
+    // succeeded at this point). Keep the broadcaster wired: one dead
+    // SSE client must not silence every later switch.
     void error;
   }
 }

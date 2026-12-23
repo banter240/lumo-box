@@ -151,6 +151,7 @@ export class Application {
     }
   }
   private sessionNotice: string | null = null;
+  private pendingProtonUserId?: Promise<void>;
   private activeAccountId?: string | null = null;
   private pendingAccountId?: string;
   private inactiveRefreshTimer?: NodeJS.Timeout;
@@ -215,6 +216,33 @@ export class Application {
       );
     }
     return this.accountStore;
+  }
+
+  /** Wait for the boot-time Proton UserID backfill. */
+  async ensureProtonUserId(): Promise<void> {
+    await this.pendingProtonUserId;
+    this.pendingProtonUserId = undefined;
+  }
+
+  /** Record the Proton UserID for a booted account once (best-effort). */
+  private async backfillProtonUserId(
+    accountId: string,
+    api: ProtonApi,
+  ): Promise<void> {
+    try {
+      const user = (await api({ url: "core/v4/users", method: "get" })) as {
+        User?: { ID?: unknown };
+      };
+      const id = user?.User?.ID;
+      if (typeof id !== "string" || !id) return;
+      await this.multiAccountStore().setAccountProtonUserId(accountId, id);
+      logger.info({ accountId }, "Proton user id recorded for account");
+    } catch (error) {
+      logger.debug(
+        { accountId, error: String(error) },
+        "Proton user id backfill failed",
+      );
+    }
   }
 
   /**
@@ -444,6 +472,7 @@ export class Application {
     const multiAccount = getMultiAccountConfig();
     let vaultPath = resolveDataPath(authConfig.vault.path);
     let tokens;
+    let bootedSlotId: string | undefined;
 
     // Both modes read through the AccountStore (single-account mode:
     // sign-ins write slots, so the manifest's active entry IS the
@@ -477,6 +506,7 @@ export class Application {
         tokens = await store.readVaultFor(targetId);
         vaultPath = store.vaultPathFor(targetId);
         this.activeAccountId = targetId;
+        bootedSlotId = targetId;
       }
     }
 
@@ -526,6 +556,14 @@ export class Application {
     // Create API with 401 refresh handling
     this.protonApi = this.authManager.createApi();
     this.uid = this.authProvider.getUid();
+    // Backfill the Proton UserID for vaults that predate its capture; the
+    // webapp switch reconciler compares on it. Best-effort, never blocks boot.
+    if (bootedSlotId && tokens && !tokens.protonUserId) {
+      this.pendingProtonUserId = this.backfillProtonUserId(
+        bootedSlotId,
+        this.protonApi,
+      );
+    }
     // Frozen per boot: a hot-swapped-away session may still stream
     // completions on the old transport; crediting those to the NEW
     // active account corrupts its ledger with the wrong account's usage.

@@ -243,7 +243,13 @@ export class APIServer {
   }
 
   private listBridgeAccounts():
-    { id: string; label: string; isActive: boolean }[] | undefined {
+    | {
+        id: string;
+        label: string;
+        isActive: boolean;
+        protonUserId?: string;
+      }[]
+    | undefined {
     if (!safeConfig(() => getMultiAccountConfig().enabled, false)) {
       return undefined;
     }
@@ -254,6 +260,7 @@ export class APIServer {
           id: a.id,
           label: a.label,
           isActive: a.id === activeId,
+          protonUserId: a.protonUserId,
         }),
       ) ?? []
     );
@@ -456,7 +463,10 @@ export class APIServer {
         if (!provider || !provider.isValid()) return undefined;
         const keyPassword = provider.getKeyPassword();
         if (!keyPassword) return undefined;
-        return { api: provider.createApi(), keyPassword };
+        return {
+          api: provider.createApi(),
+          keyPassword,
+        };
       }),
     );
 
@@ -1463,6 +1473,7 @@ export class APIServer {
     const { broadcast = true } = opts;
     await this.app.getAccountStore().activate(id);
     await this.app.applyVaultAuth(id);
+    await this.app.ensureProtonUserId?.();
     this.refreshAuthBindings();
     if (broadcast) broadcastAccountSwitched(id);
   }

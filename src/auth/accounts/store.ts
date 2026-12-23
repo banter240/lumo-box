@@ -356,6 +356,7 @@ export class AccountStore {
       id,
       label: defaultLabelFor(id),
       userId: tokens.userKeys?.[0]?.ID ?? tokens.uid,
+      protonUserId: tokens.protonUserId,
       method: tokens.method,
       createdAt: tokens.extractedAt,
       lastRefreshAt: tokens.extractedAt,
@@ -429,6 +430,7 @@ export class AccountStore {
       } else {
         existing.method = tokens.method;
         existing.lastRefreshAt = tokens.extractedAt;
+        if (tokens.protonUserId) existing.protonUserId = tokens.protonUserId;
         delete existing.lastRefreshFailure;
         // Re-login (upsert path): fresh tokens prove the vault is alive.
         // The dead-vault breaker resets IMMEDIATELY — the counter must
@@ -565,6 +567,17 @@ export class AccountStore {
         return label;
       },
       (label) => ({ message: "Account renamed", fields: { label } }),
+    );
+  }
+
+  /** Set the Proton UserID on an account (manifest metadata only). */
+  async setAccountProtonUserId(id: string, protonUserId: string): Promise<void> {
+    await this.withManifestEntry(
+      id,
+      (entry) => {
+        entry.protonUserId = protonUserId;
+      },
+      () => ({ message: "Account Proton user id recorded", fields: {} }),
     );
   }
 

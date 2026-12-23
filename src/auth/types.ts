@@ -13,6 +13,9 @@ export type AuthMethod = 'login' | 'rclone';
 export interface StoredTokens {
     method: AuthMethod;
     uid: string;
+    /** Proton UserID (User.ID) when known: the webapp's session identity.
+     * Distinct from userKeys[0].ID (a PGP key id). */
+    protonUserId?: string;
     accessToken: string;
     refreshToken?: string;
     keyPassword?: string;

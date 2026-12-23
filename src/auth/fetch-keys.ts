@@ -9,6 +9,9 @@ import type { ProtonApi, CachedUserKey, CachedMasterKey } from './types.js';
 export interface FetchedKeys {
     userKeys?: CachedUserKey[];
     masterKeys?: CachedMasterKey[];
+    /** Proton UserID (User.ID): the webapp's session identity. Distinct
+     * from userKeys[0].ID, which is a PGP key id. */
+    userId?: string;
 }
 
 /**
@@ -22,6 +25,7 @@ export async function fetchKeys(protonApi: ProtonApi): Promise<FetchedKeys> {
     try {
         const userResponse = await protonApi({ url: 'core/v4/users', method: 'get' }) as {
             User: {
+                ID?: string;
                 Keys: Array<{
                     ID: string;
                     PrivateKey: string;
@@ -30,6 +34,9 @@ export async function fetchKeys(protonApi: ProtonApi): Promise<FetchedKeys> {
                 }>;
             };
         };
+        if (typeof userResponse.User?.ID === 'string' && userResponse.User.ID) {
+            result.userId = userResponse.User.ID;
+        }
         result.userKeys = userResponse.User.Keys.map((k) => ({
             ID: k.ID,
             PrivateKey: k.PrivateKey,

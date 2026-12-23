@@ -164,7 +164,14 @@ class Bridge {
   }
 
   broadcast(event: string, data: unknown): void {
-    for (const client of this.clients) client.send(event, data);
+    for (const client of this.clients) {
+      try {
+        client.send(event, data);
+      } catch {
+        // Dead SSE connection: drop it, keep broadcasting to the rest.
+        this.clients.delete(client);
+      }
+    }
   }
 }
 

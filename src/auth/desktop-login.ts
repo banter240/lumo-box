@@ -204,6 +204,7 @@ export async function forkTokens(
   const tokens: StoredTokens = {
     method: "login",
     uid,
+    protonUserId: fetched.userId,
     accessToken,
     refreshToken,
     keyPassword,
