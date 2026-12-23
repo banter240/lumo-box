@@ -30,10 +30,12 @@ import { Role } from "@lumo/types-api.js";
 import {
   isSkillTool,
   executeSkillTool,
+  errorResult,
   skillResultTurns,
 } from "../../skills/skill-tools.js";
 import type { SkillRuntime } from "../../skills/runtime.js";
 import { isSyntheticCallId } from "./call-id.js";
+import { errorMessage } from "../../app/errors.js";
 
 /** Skill tool calls parsed out of a ChatResult's native clientToolCalls. */
 export interface PendingSkillCall {
@@ -173,22 +175,18 @@ export async function runSkillCalls(
         return skillResultTurns(
           call.name,
           call.arguments,
-          JSON.stringify({
-            ok: false,
-            error:
-              'unsupported_skill_channel: this environment has no native skill picker; call use_skill with {"name": "<skill name>"} instead',
-          }),
+          errorResult(
+            'unsupported_skill_channel: this environment has no native skill picker; call use_skill with {"name": "<skill name>"} instead',
+          ),
         );
       }
       if (isEmptyIdSkillCall(call)) {
         return skillResultTurns(
           call.name,
           call.arguments,
-          JSON.stringify({
-            ok: false,
-            error:
-              'missing_skill_id: call the skill tool with {"id": "<skill id>"}',
-          }),
+          errorResult(
+            'missing_skill_id: call the skill tool with {"id": "<skill id>"}',
+          ),
         );
       }
       return skillResultTurns(
@@ -212,11 +210,9 @@ export async function runSkillCalls(
     // advertised use_skill family instead — it complies within the same
     // loop.
     if (isCloudNativePickerCall(call)) {
-      const declined = JSON.stringify({
-        ok: false,
-        error:
-          'unsupported_skill_channel: this environment has no native skill picker; call use_skill with {"name": "<skill name>"} instead',
-      });
+      const declined = errorResult(
+        'unsupported_skill_channel: this environment has no native skill picker; call use_skill with {"name": "<skill name>"} instead',
+      );
       logger.info(
         { tool: call.name },
         "skill-loop: declined cloud-native picker call (headless host)",
@@ -233,11 +229,9 @@ export async function runSkillCalls(
     // targeted error so the model retries WITH the id in the same loop
     // instead of bouncing a doomed call through the agent host.
     if (isEmptyIdSkillCall(call)) {
-      const declined = JSON.stringify({
-        ok: false,
-        error:
-          'missing_skill_id: call the skill tool with {"id": "<skill id>"}',
-      });
+      const declined = errorResult(
+        'missing_skill_id: call the skill tool with {"id": "<skill id>"}',
+      );
       logger.info(
         { tool: call.name },
         "skill-loop: declined empty-id skill call (picker-style first attempt)",
@@ -265,7 +259,7 @@ export async function runSkillCalls(
         reasoning: "false",
       } as never);
     } catch (error) {
-      result = `Skill tool failed: ${error instanceof Error ? error.message : String(error)}`;
+      result = `Skill tool failed: ${errorMessage(error)}`;
       logger.warn(
         { tool: call.name, error: result },
         "skill-loop: execution error surfaced as tool result",

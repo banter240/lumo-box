@@ -20,6 +20,7 @@ import { dirname } from "path";
 import { randomBytes } from "crypto";
 import { logger } from "../../app/logger.js";
 import { authConfig } from "../../app/config.js";
+import { errorMessage } from "../../app/errors.js";
 
 // Lazy-load keytar to handle environments where native deps aren't available
 let keytar: typeof import("keytar") | null = null;
@@ -169,7 +170,7 @@ export async function getVaultKey(
       );
       return cachedKey;
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
+      const reason = errorMessage(err);
       logger.debug({ err }, `Failed to read key file ${config.keyFilePath}`);
       throw new Error(
         `Vault key file ${config.keyFilePath} could not be used: ${reason}`,

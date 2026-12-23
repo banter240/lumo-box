@@ -19,6 +19,7 @@ import {
   selfContainerName,
 } from "./docker-update.js";
 import { compareVersions, parseVersion } from "./semver.js";
+import { errorMessage } from "./errors.js";
 
 export { compareVersions, parseVersion };
 
@@ -358,7 +359,7 @@ export async function checkForUpdate(
     };
     return cached;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     cached = {
       ...base,
       checkedAt: new Date().toISOString(),

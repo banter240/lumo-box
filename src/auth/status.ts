@@ -5,6 +5,7 @@
 import { print } from '../app/terminal.js';
 import { createAuthProvider, type AuthProviderStatus, AuthProvider } from './index.js';
 import { authConfig, getConversationsConfig } from '../app/config.js';
+import { errorMessage } from "../app/errors.js";
 
 export function printStatus(status: AuthProviderStatus): void {
     const statusIcon = status.valid ? '\x1b[32m✓\x1b[0m' : '\x1b[31m✗\x1b[0m';
@@ -91,7 +92,7 @@ export async function runStatus(): Promise<void> {
         print('');
         process.exit(status.valid ? 0 : 1);
     } catch (err) {
-        const errorMsg = err instanceof Error ? err.message : String(err);
+        const errorMsg = errorMessage(err);
         print(`\n\x1b[31m✗\x1b[0m Failed to initialize auth provider`);
         print(`  Error: ${errorMsg}`);
         print('\n--- Summary ---');

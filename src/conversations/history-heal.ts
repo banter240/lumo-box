@@ -31,7 +31,7 @@
 import { Role } from "@lumo/types.js";
 import type { ConversationId, Message, MessageForStore } from "./types.js";
 import { persistableRole } from "./role-mapping.js";
-import { semanticIdOf, hashMessage } from "./deduplication.js";
+import { semanticIdOf, semanticIdFor } from "./deduplication.js";
 import { logger } from "../app/logger.js";
 import { getMetrics } from "../app/metrics.js";
 import { BoundedMap } from "../app/bounded-map.js";
@@ -57,7 +57,7 @@ function viewSid(msg: { id?: string; role: Role; content?: string }): string {
 /** Stored messages always carry a semanticId (append path sets it); the
  * fallback keeps the type honest without changing behaviour. */
 function hashOfStored(m: Message): string {
-  return m.semanticId ?? hashMessage(m.role, m.content ?? "").slice(0, 16);
+  return m.semanticId ?? semanticIdFor(m.role, m.content ?? "");
 }
 
 export interface ContinuationDiagnosis {

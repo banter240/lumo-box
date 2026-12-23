@@ -24,6 +24,8 @@ export const APP_GITHUB_URL = `https://github.com/${APP.GITHUB_REPO}`;
 /** Compose-published ports. YAML `server.port` is the runtime listen port. */
 export const PORTS = {
   BOX: 3003,
+  /** Plain-HTTP API listener, published permanently by docker-compose. */
+  PLAIN_API: 3004,
 } as const;
 
 
@@ -107,6 +109,19 @@ export const ENUMS = {
     "imageGeneration",
   ],
   REASONING: ["none", "high"],
+  // Single source for zod schemas (config.ts) AND /config editor choices
+  // (config-editor-copy.ts) — add a value here, never in both places.
+  CUSTOM_TOOL_MODES: ["native", "legacy"],
+  ON_OFF: ["on", "off"],
+  TLS_MODES: ["auto", "on", "off"],
+  NATIVE_TOOLS: ["auto", "always", "never"],
+  CLIENT_TYPES: ["frontend", "lumo_desktop", "lumo_mail"],
+  ROUTING_STRATEGIES: ["sequential", "balanced"],
+  ROUTING_MODES: ["account", "bucket"],
+  TOOL_POLICIES: ["auto_approve", "ask", "disable"],
+  CONCURRENCY: ["staggered", "parallel"],
+  TERSE_APPLIES_TO: ["agentic", "no-system", "always"],
+  UPDATE_CHANNELS: ["stable", "dev"],
 } as const;
 
 /** Advertised model metadata for the OpenAI-compatible /v1/models endpoints. */

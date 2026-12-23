@@ -198,7 +198,8 @@ function readPersistedImage(path: string, id: string): string | undefined {
   return undefined;
 }
 
-function imagesDir(): string {
+/** Directory for generated-image temp files (shared with app/generated-images). */
+export function imagesDir(): string {
   return join(tmpdir(), "lumo-box-images");
 }
 

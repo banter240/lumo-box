@@ -27,11 +27,11 @@ import {
   appendUserMessageImpl,
   createFromTurnsImpl,
   effectiveSaveTitle,
-  semanticIdFor,
   serializeToolCall,
   turnsFromMessages,
 } from "./append-helpers.js";
 import { findOrCreateSpace } from "./spaces.js";
+import { semanticIdFor } from "./deduplication.js";
 import { NEW_CONVERSATION_TITLE } from "./types.js";
 import type {
   ConversationId,
@@ -267,38 +267,17 @@ export class ConversationStore {
         store: this,
         conversationId: id,
         messages: convState.messages,
-        persist: (message) => {
-          this.semanticIdMap.set(message.id, message.semanticId!);
-
-          this.store.dispatch(
-            addMessage({
-              id: message.id,
-              conversationId: id,
-              createdAt: message.createdAt,
-              role: message.role,
-              parentId: message.parentId,
-              status: "succeeded",
-            }),
-          );
-
-          if (message.content) {
-            this.store.dispatch(
-              finishMessage({
-                messageId: message.id,
-                conversationId: id,
-                spaceId: this.spaceId,
-                content: message.content,
-                status: "succeeded",
-                role: message.role,
-              }),
-            );
-          }
-
-          this.store.dispatch(pushMessageRequest({ id: message.id }));
-
-          this.notifyDirty();
-          return message.id;
-        },
+        persist: (message) =>
+          this.dispatchPersistedMessage({
+            id,
+            messageId: message.id,
+            createdAt: message.createdAt,
+            role: message.role,
+            parentId: message.parentId,
+            status: "succeeded",
+            semanticId: message.semanticId,
+            content: message.content || undefined,
+          }),
       },
       incoming,
     );
@@ -320,38 +299,18 @@ export class ConversationStore {
         store: this,
         conversationId: id,
         messages: this.storedMessages(id),
-        persist: (msg) => {
-          this.semanticIdMap.set(messageId, msg.semanticId!);
-          this.store.dispatch(
-            addMessage({
-              id: messageId,
-              conversationId: id,
-              createdAt: msg.createdAt,
-              role: Role.Assistant,
-              parentId: msg.parentId,
-              status,
-            }),
-          );
-          this.store.dispatch(
-            finishMessage({
-              messageId,
-              conversationId: id,
-              spaceId: this.spaceId,
-              content: messageData.content,
-              status,
-              role: Role.Assistant,
-            }),
-          );
-          this.store.dispatch(pushMessageRequest({ id: messageId }));
-          this.notifyDirty();
-          this.store.dispatch(
-            updateConversationStatus({
-              id,
-              status: ConversationStatus.COMPLETED,
-            }),
-          );
-          return messageId;
-        },
+        persist: (msg) =>
+          this.dispatchPersistedMessage({
+            id,
+            messageId,
+            createdAt: msg.createdAt,
+            role: Role.Assistant,
+            parentId: msg.parentId,
+            status,
+            semanticId: msg.semanticId,
+            content: messageData.content,
+            completeConversation: true,
+          }),
       },
       messageData,
       status,
@@ -382,32 +341,17 @@ export class ConversationStore {
         store: this,
         conversationId: id,
         messages: this.storedMessages(id),
-        persist: (msg) => {
-          this.semanticIdMap.set(messageId, msg.semanticId!);
-          this.store.dispatch(
-            addMessage({
-              id: messageId,
-              conversationId: id,
-              createdAt: msg.createdAt,
-              role: Role.User,
-              parentId: msg.parentId,
-              status: "succeeded",
-            }),
-          );
-          this.store.dispatch(
-            finishMessage({
-              messageId,
-              conversationId: id,
-              spaceId: this.spaceId,
-              content,
-              status: "succeeded",
-              role: Role.User,
-            }),
-          );
-          this.store.dispatch(pushMessageRequest({ id: messageId }));
-          this.notifyDirty();
-          return messageId;
-        },
+        persist: (msg) =>
+          this.dispatchPersistedMessage({
+            id,
+            messageId,
+            createdAt: msg.createdAt,
+            role: Role.User,
+            parentId: msg.parentId,
+            status: "succeeded",
+            semanticId: msg.semanticId,
+            content,
+          }),
       },
       content,
     );
@@ -568,6 +512,58 @@ export class ConversationStore {
   }
 
   // Private methods
+
+  /** Shared persist closure of the append helpers: record the semantic id,
+   * dispatch the Redux message lifecycle (add -> finish -> push request),
+   * notify dirty listeners and optionally mark the conversation completed. */
+  private dispatchPersistedMessage(params: {
+    id: ConversationId;
+    messageId: MessageId;
+    createdAt: string;
+    role: Role;
+    parentId?: string;
+    status: "succeeded" | "failed";
+    semanticId?: string;
+    /** Content for finishMessage; omitted -> no finish dispatch. */
+    content?: string;
+    completeConversation?: boolean;
+  }): MessageId {
+    const { id, messageId, role, status, content } = params;
+    this.semanticIdMap.set(messageId, params.semanticId!);
+    this.store.dispatch(
+      addMessage({
+        id: messageId,
+        conversationId: id,
+        createdAt: params.createdAt,
+        role,
+        parentId: params.parentId,
+        status,
+      }),
+    );
+    if (content !== undefined) {
+      this.store.dispatch(
+        finishMessage({
+          messageId,
+          conversationId: id,
+          spaceId: this.spaceId,
+          content,
+          status,
+          role,
+        }),
+      );
+    }
+    this.store.dispatch(pushMessageRequest({ id: messageId }));
+    this.notifyDirty();
+    if (params.completeConversation) {
+      this.store.dispatch(
+        updateConversationStatus({
+          id,
+          status: ConversationStatus.COMPLETED,
+        }),
+      );
+    }
+    return messageId;
+  }
 
   private notifyDirty(): void {
     this.onDirtyCallback?.();

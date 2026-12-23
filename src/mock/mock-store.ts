@@ -12,18 +12,17 @@
 // Polyfill IndexedDB globals BEFORE any other imports
 import "fake-indexeddb/auto";
 
-import createSagaMiddleware from "redux-saga";
-
 import { logger } from "../app/logger.js";
 import { ConversationStore } from "../conversations/store.js";
-import { waitForReduxLoaded } from "../conversations/wait-for-redux.js";
+import {
+  bootstrapConversationStack,
+  stopConversationStack,
+} from "../conversations/bootstrap.js";
 
 import { DbApi } from "@lumo/indexedDb/db.js";
 import { LumoApi } from "@lumo/remote/api.js";
 import { generateSpaceKeyBase64 } from "@lumo/crypto/index.js";
-import { setupStore, type LumoStore } from "@lumo/redux/store.js";
-import { rootSaga } from "@lumo/redux/sagas/index.js";
-import { addMasterKey } from "@lumo/redux/slices/core/credentials.js";
+import type { LumoStore } from "@lumo/redux/store.js";
 import { addSpace } from "@lumo/redux/slices/core/spaces.js";
 import { SpaceType, type Space } from "@lumo/types.js";
 
@@ -65,35 +64,20 @@ export async function initializeMockStore(
   // Create LumoApi (won't make real API calls - sagas handle errors gracefully)
   const lumoApi = new LumoApi("mock-session-uid");
 
-  // Setup saga middleware with context
-  const sagaMiddleware = createSagaMiddleware({
-    context: { dbApi, lumoApi },
-  });
-
-  // Create Redux store
-  const store = setupStore({ sagaMiddleware });
-
-  // Start sagas
-  const sagaTask = sagaMiddleware.run(rootSaga);
-
-  // Add master key (triggers initAppSaga which loads from IDB)
   // Use a valid 32-byte key for AES-256
   const mockMasterKey = Buffer.from(
     "mock-master-key-32bytes!12345678",
   ).toString("base64");
-  store.dispatch(
-    addMasterKey({
-      primaryMasterKeyId: "mock-primary",
-      primaryMasterKey: mockMasterKey,
-      masterKeys: { "mock-primary": mockMasterKey },
-    }),
-  );
-
-  // Wait for Redux to load from IDB
-  await waitForReduxLoaded(store, {
-    timeoutMs: 3000,
-    pollMs: 50,
-    timeoutMessage: "Redux IDB load timeout (fresh database)",
+  const { store, tasks } = await bootstrapConversationStack({
+    dbApi,
+    lumoApi,
+    masterKeyId: "mock-primary",
+    masterKey: mockMasterKey,
+    waitOptions: {
+      timeoutMs: 3000,
+      pollMs: 50,
+      timeoutMessage: "Redux IDB load timeout (fresh database)",
+    },
   });
 
   // Create space with spaceKey (enables encryption in sagas)
@@ -113,8 +97,9 @@ export async function initializeMockStore(
 
   // Cleanup function to cancel sagas
   const cleanup = async () => {
-    sagaTask.cancel();
-    await sagaTask.toPromise().catch(() => {});
+    const running = [...tasks];
+    stopConversationStack(tasks);
+    await Promise.all(running.map((t) => t.toPromise().catch(() => {})));
   };
 
   logger.info(

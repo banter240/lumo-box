@@ -4,6 +4,10 @@
  * longer emits these footers — an exhausted bounce ends the turn silently
  * and is logged/metriced instead. */
 
+/** Prefix of box-authored corrective notes ("[System] …") injected into
+ * conversation content by the lumo-client producers. */
+export const SYSTEM_NOTE_PREFIX = "[System]";
+
 /** Observed server-side completion cap (16384 completion tokens per turn,
  * reasoning included). Neither the wire nor any upstream client sends
  * max_tokens, so a request cannot raise it. */
@@ -12,12 +16,16 @@ export const OUTPUT_TOKEN_CAP = 16384;
 /** Legacy exhausted-bounce footers: no longer emitted, kept only so
  * stripBoxVoice still cleans them out of existing histories. */
 export const MISROUTE_EXHAUSTED_FOOTER =
-  "\n\n[System] The tool call above was routed through the built-in " +
+  "\n\n" +
+    SYSTEM_NOTE_PREFIX +
+    " The tool call above was routed through the built-in " +
   "pipeline again despite the correction request; giving up on this " +
   "turn so the caller can see what happened.";
 
 export const MALFORMED_EXHAUSTED_FOOTER =
-  "\n\n[System] The tool call above still contained invalid JSON after " +
+  "\n\n" +
+    SYSTEM_NOTE_PREFIX +
+    " The tool call above still contained invalid JSON after " +
   "the correction request; giving up on this turn so the caller can see what happened.";
 
 export function buildOutputCapFooter(reasoningTokens: number | undefined): string {
@@ -26,14 +34,14 @@ export function buildOutputCapFooter(reasoningTokens: number | undefined): strin
     reasoningTokens >= OUTPUT_TOKEN_CAP / 2
   ) {
     return (
-      `\n\n[System] Your thinking block consumed the entire output budget for this ` +
+      `\n\n${SYSTEM_NOTE_PREFIX} Your thinking block consumed the entire output budget for this ` +
       `reply (server cap: ${OUTPUT_TOKEN_CAP} completion tokens per turn), so the answer was cut ` +
       "before it started. Answer again, drastically shorter: skip or condense the " +
       "reasoning and give the final response directly."
     );
   }
   return (
-    `\n\n[System] This reply hit the server's output-token cap (${OUTPUT_TOKEN_CAP} completion ` +
+    `\n\n${SYSTEM_NOTE_PREFIX} This reply hit the server's output-token cap (${OUTPUT_TOKEN_CAP} completion ` +
     "tokens per turn) and was cut off. Answer again, drastically shorter: give the " +
     "essential result directly, drop elaboration."
   );
@@ -43,7 +51,7 @@ export function buildOutputCapFooter(reasoningTokens: number | undefined): strin
  * by shape, not exact string, so wording tweaks don't silently break the
  * checks. */
 const BOX_VOICE_RES = [
-  /^\[System\]\s/,
+  new RegExp(`^${SYSTEM_NOTE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s`),
   /^Note: your previous tool call went through your built-in function-calling/i,
   /^Note: your last message ended without emitting a tool call/i,
   /^Note: your last message announced a tool action/i,

@@ -21,6 +21,7 @@ import {
 import { listen, closeServer } from "../helpers/listen.js";
 import type { AccountMeta } from "../../src/auth/accounts/index.js";
 import { testAccount } from "../helpers/account-meta.js";
+import { createScratchEnv } from "../helpers/scratch-dir.js";
 
 /**
  * Config flip: getMultiAccountConfig() reads the merged config; tests
@@ -44,17 +45,11 @@ vi.mock("../../src/auth/desktop-login.js", () => ({
 }));
 import { checkDesktopLogin } from "../../src/auth/desktop-login.js";
 
-const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+const scratchEnv = createScratchEnv("lumo-ma-routes-");
+afterEach(() => scratchEnv.dispose());
 
 function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "lumo-ma-routes-"));
-  dirs.push(dir);
-  setDataDir(dir);
+  const dir = scratchEnv.dir();
   writeFileSync(
     join(dir, "config.yaml"),
     "auth:\n  multiAccount:\n    enabled: true\n",

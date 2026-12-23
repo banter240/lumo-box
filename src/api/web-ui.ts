@@ -5,6 +5,8 @@
  */
 
 import { NAV_MOUNT_JS, renderNavHost } from "../webapp/nav-shell.js";
+import { BRIDGE_INVOKE_PATH } from "../webapp/bridge-constants.js";
+import { WEB_TOAST_HELPERS_JS } from "../webapp/toast-inline.js";
 import { getWebappConfig } from "../app/config.js";
 import {
   BUILD_COMMIT,
@@ -17,7 +19,10 @@ const THEME_BOOT = `(function(){try{var m=localStorage.getItem('lumo-box-mode');
 const LOGOUT_BIND = `(function(){var btn=document.getElementById('logout');if(!btn)return;btn.addEventListener('click',function(){btn.disabled=true;btn.textContent='Signing out…';fetch('/auth/logout',{method:'POST'}).catch(function(){}).then(function(){location.href='/auth';});});})();`;
 
 // Shared browser helpers: one toast implementation for all BIND scripts.
-const WEB_HELPERS = `(function(){window.__ltToast=function(msg,ok){var c=document.getElementById('toast-container');if(!c)return;var el=document.createElement('div');el.className='toast '+(ok?'ok':'err');el.textContent=msg;el.title='Click to copy, then close';var gone=false;function bye(){if(gone)return;gone=true;el.style.opacity='0';el.style.transform='translateX(100%)';setTimeout(function(){el.remove();},300);}el.addEventListener('click',function(){try{navigator.clipboard.writeText(msg);}catch(e){}bye();});c.appendChild(el);if(ok)setTimeout(bye,4500);};})();`;
+// Shared browser helpers: the toast implementation lives in the shared
+// inline-JS fragment (webapp/toast-inline.ts) so the nav shell and the
+// page scripts can never drift apart.
+const WEB_HELPERS = WEB_TOAST_HELPERS_JS;
 
 export const protonUiCss = `
 :root {
@@ -252,7 +257,7 @@ export function htmlPage(options: {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${options.title}</title>
   <script>${THEME_BOOT}</script>
-  <script>fetch('/lumo-bridge/invoke',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'get_server_theme',args:{}})}).then(function(r){return r.ok?r.json():null}).then(function(d){var m=d&&d.mode;if(m!=='light'&&m!=='dark'&&m!=='auto')return;var t=m==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):m;var prev=null;try{prev=localStorage.getItem('lumo-box-mode');}catch(e){}if(prev!==t){try{localStorage.setItem('lumo-box-mode',t);}catch(e){}document.documentElement.setAttribute('data-theme',t);}}).catch(function(){});</script>
+  <script>fetch('${BRIDGE_INVOKE_PATH}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'get_server_theme',args:{}})}).then(function(r){return r.ok?r.json():null}).then(function(d){var m=d&&d.mode;if(m!=='light'&&m!=='dark'&&m!=='auto')return;var t=m==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):m;var prev=null;try{prev=localStorage.getItem('lumo-box-mode');}catch(e){}if(prev!==t){try{localStorage.setItem('lumo-box-mode',t);}catch(e){}document.documentElement.setAttribute('data-theme',t);}}).catch(function(){});</script>
   <style>:root { --page-width: ${width}; }${protonUiCss}${verCss}${NAV_HOST_CSS}${options.extraCss ?? ""}</style>
 </head>
 <body>

@@ -21,6 +21,7 @@ import { getSkillsConfig } from "../app/config.js";
 import { logger } from "../app/logger.js";
 import { resolveDataPath } from "../app/paths.js";
 import { SkillCache } from "./skill-cache.js";
+import { skillAccountScope } from "./account-scope.js";
 import { SkillSyncService } from "./skill-sync.js";
 import type {
   CachedUserKey,
@@ -45,20 +46,15 @@ interface SkillRuntimeDeps {
   activeAccountId?: () => string | undefined;
 }
 
-const accountFor = (deps: SkillRuntimeDeps): string | null => {
-  if (!deps.isAuthenticated()) return null;
-  // Multi-account: scope plaintext skill bundles per account so they
-  // never cross account boundaries. Disabled servers keep the exact
-  // legacy scope string ("vault") — byte-identical behavior.
-  return deps.activeAccountId?.() ?? "vault";
-};
+const accountFor = (deps: SkillRuntimeDeps): string | null =>
+  skillAccountScope(deps.isAuthenticated, deps.activeAccountId);
 
 let currentDeps: SkillRuntimeDeps | undefined;
 
 /** SSOT account scope for every skill consumer (cache, sync, loop executor).
  * Mirrors the runtime's own auth binding: "vault" while the session is
  * alive — including mock mode, where isAuthenticated() is stubbed true. */
-export const SKILL_ACCOUNT = (): string | null =>
+const SKILL_ACCOUNT = (): string | null =>
   currentDeps ? accountFor(currentDeps) : null;
 
 export interface SkillRuntime {

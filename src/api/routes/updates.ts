@@ -12,6 +12,7 @@ import {
   checkForUpdate,
   getCachedUpdateStatus,
 } from "../../app/updates.js";
+import { errorMessage } from "../../app/errors.js";
 
 const allowApply = createAttemptGate(AUTH.UPDATE_APPLY_MAX_ATTEMPTS);
 
@@ -28,7 +29,7 @@ export function createUpdatesRouter(): Router {
     } catch (error) {
       logger.warn({ error }, "GET /v1/update failed");
       res.status(500).json({
-        error: error instanceof Error ? error.message : "Update check failed",
+        error: errorMessage(error, "Update check failed"),
       });
     }
   });
@@ -47,7 +48,7 @@ export function createUpdatesRouter(): Router {
     } catch (error) {
       logger.error({ error }, "POST /v1/update failed");
       res.status(502).json({
-        error: error instanceof Error ? error.message : "Update apply failed",
+        error: errorMessage(error, "Update apply failed"),
       });
     }
   });

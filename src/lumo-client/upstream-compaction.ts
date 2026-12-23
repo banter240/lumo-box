@@ -15,10 +15,7 @@
 
 import { CLEARED_TOOL_RESULT_PLACEHOLDER } from "@lumo/llm/compaction/constants.js";
 import { estimateChainTokens } from "@lumo/llm/compaction/tokens.js";
-import {
-  collapseCompactedChain,
-  compactConversation,
-} from "@lumo/llm/compaction/index.js";
+import { compactConversation } from "@lumo/llm/compaction/index.js";
 import type { CompactionResult } from "@lumo/llm/compaction/engine.js";
 import type { Message, MessageId, Role as UpstreamRole } from "@lumo/types.js";
 import { Role, type Turn } from "./types.js";
@@ -59,23 +56,6 @@ const toBlockMessage = (turn: Turn, index: number): Message => {
 /** Turn[] -> upstream Message[]; one message per turn, ids turn-<index>. */
 export function turnsToMessages(turns: Turn[]): Message[] {
     return turns.map(toBlockMessage);
-}
-
-/** Collapse a chain that already carries a summary boundary (no-op without one). */
-export function collapseTurns(turns: Turn[]): Turn[] {
-    const messages = turnsToMessages(turns);
-    const collapsed = collapseCompactedChain(messages);
-    if (!collapsed.summaryTurn) return turns;
-    const summaryTurn: Turn = {
-        role: Role.System,
-        content: collapsed.summaryTurn.content,
-    };
-    const kept = new Set(collapsed.chain.map((m) => m.id));
-    const keptTurns = messages
-        .map((m, i) => ({ m, i }))
-        .filter(({ m }) => kept.has(m.id))
-        .map(({ i }) => turns[i]);
-    return [summaryTurn, ...keptTurns];
 }
 
 export type TurnCompactionOutcome = {

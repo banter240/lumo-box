@@ -1,4 +1,4 @@
-import { Router, type Request, type RequestHandler } from "express";
+import { Router, type Request, type Response, type RequestHandler } from "express";
 import { logger } from "../app/logger.js";
 import { getMetrics, type MetricsService } from "../app/metrics.js";
 import { AUTH } from "../app/const.js";
@@ -106,6 +106,24 @@ export function setupPreAuthBodyGate(
  * carries its own Proton session, but the tunnel must not be open to the
  * network. The path predicate is injectable for tests.
  */
+/** UI gate refusal shared by the webapp-surface and open-UI-path branches
+ * (identical policy: count the auth failure, send browsers to the login
+ * page with a ?next= return, answer everything else with the local-only
+ * hint). */
+function denyUiAccess(req: Request, res: Response): void {
+  getMetrics()?.authFailuresTotal.inc();
+  if (wantsHtml(req)) {
+    res.redirect(
+      302,
+      `${UI_LOGIN_PATH}?next=${encodeURIComponent(req.originalUrl)}`,
+    );
+    return;
+  }
+  res.status(401).json({
+    error: `This page only opens from this machine. From another device, unlock it with the API key at ${UI_LOGIN_PATH}.`,
+  });
+}
+
 export function setupAuthMiddleware(
   apiKey: string,
   webappPath: (path: string) => boolean = isWebappSurfacePath,
@@ -125,16 +143,7 @@ export function setupAuthMiddleware(
       if (isLocalRequest(req) || hasValidUiSession(req)) {
         return next();
       }
-      getMetrics()?.authFailuresTotal.inc();
-      if (wantsHtml(req)) {
-        return res.redirect(
-          302,
-          `${UI_LOGIN_PATH}?next=${encodeURIComponent(req.originalUrl)}`,
-        );
-      }
-      return res.status(401).json({
-        error: `This page only opens from this machine. From another device, unlock it with the API key at ${UI_LOGIN_PATH}.`,
-      });
+      return denyUiAccess(req, res);
     }
 
     if (hasValidBearer(req, apiKey)) {
@@ -152,16 +161,7 @@ export function setupAuthMiddleware(
         }
         return next();
       }
-      getMetrics()?.authFailuresTotal.inc();
-      if (wantsHtml(req)) {
-        return res.redirect(
-          302,
-          `${UI_LOGIN_PATH}?next=${encodeURIComponent(req.originalUrl)}`,
-        );
-      }
-      return res.status(401).json({
-        error: `This page only opens from this machine. From another device, unlock it with the API key at ${UI_LOGIN_PATH}.`,
-      });
+      return denyUiAccess(req, res);
     }
 
     getMetrics()?.authFailuresTotal.inc();

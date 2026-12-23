@@ -7,6 +7,7 @@ import { initLogger, logger } from './app/logger.js';
 import { print, printAuthHelp, printHelp, printServerHelp, printUpdateHelp } from './app/terminal.js';
 import { setDataDir } from './app/paths.js';
 import './shims/uint8array-base64-polyfill.js';
+import { errorMessage } from "./app/errors.js";
 
 // stopAtPositional ensures --help after a subcommand is passed to the subcommand
 const args = arg({
@@ -93,7 +94,7 @@ if (args._[0] === 'auth') {
     else if (status.applyHint) print(status.applyHint);
     process.exit(0);
   } catch (error) {
-    print(`Update failed: ${error instanceof Error ? error.message : String(error)}`);
+    print(`Update failed: ${errorMessage(error)}`);
     process.exit(1);
   }
 } else if (args._[0] === 'server') {

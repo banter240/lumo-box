@@ -8,10 +8,9 @@ import {
   bucketStrategy,
 } from "../../src/app/config.js";
 import { parseServerUserConfig } from "../../src/app/config.js";
-import { setDataDir } from "../../src/app/paths.js";
+import { createScratchEnv } from "../helpers/scratch-dir.js";
 import { writeVault, readVault } from "../../src/auth/vault/vault.js";
 import { forkTokens } from "../../src/auth/desktop-login.js";
-import { clearKeyCache } from "../../src/auth/vault/key-provider.js";
 
 /**
  * Multi-account config contract (tranche 1):
@@ -20,33 +19,10 @@ import { clearKeyCache } from "../../src/auth/vault/key-provider.js";
  *   forkTokens writes authConfig.vault.path, not the accounts dir.
  */
 
-const dirs: string[] = [];
-
-afterEach(() => {
-  clearKeyCache();
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "lumo-ma-config-"));
-  dirs.push(dir);
-  setDataDir(dir);
-  return dir;
-}
-
-function keyConfigFor(dir: string) {
-  const keyFile = join(dir, "vault-key");
-  writeFileSync(keyFile, Buffer.alloc(32, 1), { mode: 0o600 });
-  return {
-    keychain: {
-      service: "lumo-box-test-no-such-service",
-      account: "vault-key",
-    },
-    keyFilePath: keyFile,
-  };
-}
+const scratchEnv = createScratchEnv("lumo-ma-config-");
+const scratch = (): string => scratchEnv.dir();
+const keyConfigFor = (dir: string) => scratchEnv.keyConfigFor(dir);
+afterEach(() => scratchEnv.dispose());
 
 describe("multiAccount config schema", () => {
   it("defaults when the block is absent (old config files validate)", () => {

@@ -9,6 +9,7 @@ import {
   type ConnectorManifest,
   type ConnectorTool,
 } from "./types.js";
+import { errorMessage } from "../app/errors.js";
 
 const TOOL_DEFS: ConnectorTool[] = [
   {
@@ -144,7 +145,7 @@ export class BrowserConnector {
       });
     } catch (error) {
       throw new ConnectorError(
-        `Fetch failed: ${error instanceof Error ? error.message : String(error)}`,
+        `Fetch failed: ${errorMessage(error)}`,
         "execution",
       );
     }

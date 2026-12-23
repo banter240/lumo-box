@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import express from 'express';
 import type { Server } from 'http';
+import { listen } from '../helpers/listen.js';
 import { createConfigRouter } from '../../src/api/routes/config.js';
 
 /**
@@ -23,12 +24,10 @@ describe('/config inline scripts', () => {
     const app = express();
     app.use(express.json());
     app.use('/', createConfigRouter({ isAuthenticated: () => true } as never, {}));
-    const server = app.listen(0) as Server;
+    const { server, baseUrl } = await listen(app);
     servers.push(server);
-    const addr = server.address();
-    if (!addr || typeof addr === 'string') throw new Error('no port');
 
-    const res = await fetch(`http://127.0.0.1:${addr.port}/config`);
+    const res = await fetch(`${baseUrl}/config`);
     const html = await res.text();
     const blocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
     expect(blocks.length).toBeGreaterThan(0);

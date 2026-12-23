@@ -22,9 +22,8 @@ import {
   sanitizeAccountId,
 } from "../../src/auth/accounts/store.js";
 import { writeVault, readVault } from "../../src/auth/vault/vault.js";
-import { clearKeyCache } from "../../src/auth/vault/key-provider.js";
 import { authConfig } from "../../src/app/config.js";
-import { setDataDir } from "../../src/app/paths.js";
+import { createScratchEnv } from "../helpers/scratch-dir.js";
 import type { StoredTokens } from "../../src/auth/types.js";
 
 /**
@@ -33,39 +32,16 @@ import type { StoredTokens } from "../../src/auth/types.js";
  * accountStorePaths() (derived from authConfig.vault.path) is hermetic.
  */
 
-const dirs: string[] = [];
+const scratchEnv = createScratchEnv("lumo-accounts-");
+const scratch = (): string => scratchEnv.dir();
+const keyConfigFor = (dir: string) => scratchEnv.keyConfigFor(dir);
+afterEach(() => scratchEnv.dispose());
 
 // Hermetic: the store derives its vault key from the global config when
 // none is injected — on a keychain-less CI runner that path tries to
 // create /run/secrets and dies. Every store here gets the scratch key.
 function storeFor(maxAccounts: number): AccountStore {
-  return new AccountStore(maxAccounts, keyConfigFor(dirs[dirs.length - 1]));
-}
-
-afterEach(() => {
-  clearKeyCache();
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "lumo-accounts-"));
-  dirs.push(dir);
-  setDataDir(dir);
-  return dir;
-}
-
-function keyConfigFor(dir: string) {
-  const keyFile = join(dir, "vault-key");
-  writeFileSync(keyFile, Buffer.alloc(32, 1), { mode: 0o600 });
-  return {
-    keychain: {
-      service: "lumo-box-test-no-such-service",
-      account: "vault-key",
-    },
-    keyFilePath: keyFile,
-  };
+  return new AccountStore(maxAccounts, keyConfigFor(scratchEnv.last()));
 }
 
 function tokensFor(
@@ -84,13 +60,13 @@ function tokensFor(
 }
 
 function sessionsDir(): string {
-  return join(dirs[dirs.length - 1], "sessions");
+  return join(scratchEnv.last(), "sessions");
 }
 
 function legacyVaultPath(): string {
   // mirrors resolveDataPath(authConfig.vault.path)
   const rel = authConfig.vault.path;
-  return join(dirs[dirs.length - 1], rel);
+  return join(scratchEnv.last(), rel);
 }
 
 function manifestPath(): string {

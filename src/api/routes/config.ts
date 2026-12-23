@@ -53,6 +53,7 @@ import { VERSION } from "../../app/version.js";
 import { clientIp, createAttemptGate } from "../attempt-limit.js";
 import { AUTH } from "../../app/const.js";
 import type { Application } from "../../app/index.js";
+import { errorMessage } from "../../app/errors.js";
 
 const allowSave = createAttemptGate(AUTH.CONFIG_SAVE_MAX_ATTEMPTS);
 
@@ -1186,6 +1187,27 @@ export function createConfigRouter(
   hooks: ConfigRouterHooks = {},
 ): Router {
   const router = Router();
+  /** Config-save rate limit + config.yaml health gate for the mutating
+   * /v1/config routes (4x preamble before this helper existed). */
+  function guardConfigSave(req: Request, res: Response): boolean {
+    if (!allowSave.allow(clientIp(req))) {
+      res
+        .status(429)
+        .json({ error: "Too many config saves. Wait a few minutes." });
+      return false;
+    }
+    return guardConfigFile(res);
+  }
+
+  function guardConfigFile(res: Response): boolean {
+    const status = checkConfigFile();
+    if (status.error) {
+      res.status(500).json({ error: status.error });
+      return false;
+    }
+    return true;
+  }
+
 
   router.get("/config", (req: Request, res: Response) => {
     const isAuthenticated = app.isAuthenticated();
@@ -1195,11 +1217,7 @@ export function createConfigRouter(
   });
 
   router.get("/v1/config", (_req: Request, res: Response) => {
-    const status = checkConfigFile();
-    if (status.error) {
-      res.status(500).json({ error: status.error });
-      return;
-    }
+    if (!guardConfigFile(res)) return;
     const defaults = loadDefaultsYaml();
     const user = loadConfigYaml();
     const fields = walkConfigFields(defaults, user);
@@ -1210,11 +1228,7 @@ export function createConfigRouter(
   });
 
   router.get("/v1/config/export", (req: Request, res: Response) => {
-    const status = checkConfigFile();
-    if (status.error) {
-      res.status(500).json({ error: status.error });
-      return;
-    }
+    if (!guardConfigFile(res)) return;
     const includeSecrets = req.query.secrets === "true";
     if (includeSecrets && !isLocalRequest(req) && !hooks.hasBearerAuth?.(req)) {
       res.status(403).json({
@@ -1286,17 +1300,8 @@ export function createConfigRouter(
   };
 
   router.post("/v1/config/import", (req: Request, res: Response) => {
-    if (!allowSave.allow(clientIp(req))) {
-      res
-        .status(429)
-        .json({ error: "Too many config saves. Wait a few minutes." });
-      return;
-    }
-    const status = checkConfigFile();
-    if (status.error) {
-      res.status(500).json({ error: status.error });
-      return;
-    }
+    if (!guardConfigSave(req, res)) return;
+    if (!guardConfigFile(res)) return;
     const body = req.body ?? {};
     const raw =
       typeof body.snapshot === "string"
@@ -1337,25 +1342,16 @@ export function createConfigRouter(
         res.status(400).json(formatZodIssues(error));
         return;
       }
-      const message = error instanceof Error ? error.message : "Import failed";
+      const message = errorMessage(error, "Import failed");
       logger.error({ error }, "Can't import config via /config");
       res.status(400).json({ error: message });
     }
   });
 
   router.put("/v1/config", (req: Request, res: Response) => {
-    if (!allowSave.allow(clientIp(req))) {
-      res
-        .status(429)
-        .json({ error: "Too many config saves. Wait a few minutes." });
-      return;
-    }
+    if (!guardConfigSave(req, res)) return;
 
-    const status = checkConfigFile();
-    if (status.error) {
-      res.status(500).json({ error: status.error });
-      return;
-    }
+    if (!guardConfigFile(res)) return;
 
     const body = req.body ?? {};
 
@@ -1403,7 +1399,7 @@ export function createConfigRouter(
         res.status(400).json(formatZodIssues(error));
         return;
       }
-      const message = error instanceof Error ? error.message : "Save failed";
+      const message = errorMessage(error, "Save failed");
       logger.error({ error }, "Can't save config via /config");
       res.status(400).json({ error: message });
     }

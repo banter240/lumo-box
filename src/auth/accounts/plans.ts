@@ -351,7 +351,7 @@ export function isBucketTargetableForBox(
 export function isAccountUsableNow(
   limits: { max?: number | null; lite?: number | null },
   opts: {
-    isLocked?: (bucket: "max" | "lite") => boolean;
+    isLocked?: (bucket: MessageBucketName) => boolean;
     floors?: { max?: number; lite?: number };
     /** Skip the resume-lock veto (floors/depleted checks stay active).
      * For quota-failover locked-with-reserve candidates, admitted by the

@@ -24,6 +24,7 @@ import type { AccountMeta } from "../../auth/accounts/manifest.js";
 import type { PlanName, QuotaBucketName } from "../../auth/accounts/plans.js";
 import { QUOTA_BUCKETS, MESSAGE_BUCKETS } from "../../auth/accounts/plans.js";
 import type { TrackerSnapshotView } from "../../auth/accounts/quota-tracker.js";
+import { errorMessage } from "../../app/errors.js";
 
 /**
  * Aggregate effective remaining at/below which a tier is NOT recommended
@@ -42,7 +43,7 @@ export type StatsQuotaSnapshot = Pick<
 
 /** Subset of TrackerBucketView the payload reads (buckets keyed loosely
  * so partial fixture maps stay assignable). */
-export interface TrackerBucketLoose {
+interface TrackerBucketLoose {
   remaining: number | null;
   updatedAt?: number;
   percent?: number | null;
@@ -298,7 +299,7 @@ export function createStatsRouter(hooks: StatsRouterHooks): Router {
       logger.error({ error }, "GET /v1/stats failed");
       res.status(500).json({
         error: {
-          message: error instanceof Error ? error.message : "Stats failed",
+          message: errorMessage(error, "Stats failed"),
           type: "server_error",
         },
       });

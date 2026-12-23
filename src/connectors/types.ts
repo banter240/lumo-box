@@ -60,6 +60,25 @@ export interface ApprovalResponder {
 /** Blocked-manifest remedies shared by engine and registry so the wording
  * cannot drift between the blocked card, the load error and the CLI hint.
  * Shown to container operators; keep them plain and actionable. */
+/** Separator between connector id and tool name in namespaced tool names
+ * (`{connector_id}__{tool_name}`). One source for the producer in
+ * registry.namespacedTools() and the CLI's split helper. */
+export const NAMESPACE_SEP = "__";
+
+/** Split a namespaced tool name into connector id and tool name; returns
+ * empty strings when the name lacks the separator. */
+export function splitNamespacedTool(name: string): {
+  connectorId: string;
+  toolName: string;
+} {
+  const at = name.indexOf(NAMESPACE_SEP);
+  if (at === -1) return { connectorId: "", toolName: "" };
+  return {
+    connectorId: name.slice(0, at),
+    toolName: name.slice(at + NAMESPACE_SEP.length),
+  };
+}
+
 export const BASH_ENABLE_HINT = "Enable shell access in the settings";
 export const BUILD_ADDON_COMMAND = "npm run build:addon";
 export const ADDON_MISSING_DETAIL = `Native addon missing — run ${BUILD_ADDON_COMMAND}`;

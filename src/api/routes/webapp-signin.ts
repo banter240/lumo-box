@@ -13,7 +13,8 @@
 
 import { Router } from "express";
 import { randomBytes } from "crypto";
-import { getWebappConfig, getMultiAccountConfig } from "../../app/config.js";
+import { getWebappConfig } from "../../app/config.js";
+import { getMultiAccountConfigSafe } from "../../app/multi-account-guards.js";
 import { logger } from "../../app/logger.js";
 import { reserveFork, forkTokens } from "../../auth/desktop-login.js";
 import {
@@ -160,7 +161,7 @@ export function observeForkRedemption(
   pending.delete(selector);
   void forkTokens(json, entry.key)
     .then(async (tokens) => {
-      if (getMultiAccountConfig().enabled) {
+      if (getMultiAccountConfigSafe()?.enabled) {
         // Multi-account: forkTokens already routed the harvest into the
         // account's OWN slot. When the webapp redeemed a fork for a
         // DIFFERENT account than the box's active one, the box FOLLOWS the

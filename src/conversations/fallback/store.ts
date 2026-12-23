@@ -147,12 +147,7 @@ export class FallbackStore {
         store: this,
         conversationId: id,
         messages: state.messages,
-        persist: (message) => {
-          state.messages.push(message);
-          this.markDirty(state);
-          state.metadata.updatedAt = message.createdAt;
-          return message.id;
-        },
+        persist: (message) => this.persistMessage(state, message),
       },
       incoming,
     );
@@ -180,13 +175,8 @@ export class FallbackStore {
         store: this,
         conversationId: id,
         messages: state.messages,
-        persist: (msg) => {
-          state.messages.push(msg);
-          this.markDirty(state);
-          state.metadata.updatedAt = msg.createdAt;
-          state.status = ConversationStatus.COMPLETED;
-          return msg.id;
-        },
+        persist: (msg) =>
+          this.persistMessage(state, msg, { complete: true }),
       },
       messageData,
       status,
@@ -223,12 +213,7 @@ export class FallbackStore {
         store: this,
         conversationId: id,
         messages: state.messages,
-        persist: (msg) => {
-          state.messages.push(msg);
-          this.markDirty(state);
-          state.metadata.updatedAt = msg.createdAt;
-          return msg.id;
-        },
+        persist: (msg) => this.persistMessage(state, msg),
       },
       content,
     );
@@ -382,6 +367,20 @@ export class FallbackStore {
   /**
    * Mark a conversation as dirty and notify callback
    */
+  /** Shared persist closure for the append helpers: push, mark dirty,
+   * bump the conversation timestamp; optionally mark the turn complete. */
+  private persistMessage(
+    state: ConversationState,
+    message: Message,
+    opts?: { complete?: boolean },
+  ): MessageId {
+    state.messages.push(message);
+    this.markDirty(state);
+    state.metadata.updatedAt = message.createdAt;
+    if (opts?.complete) state.status = ConversationStatus.COMPLETED;
+    return message.id;
+  }
+
   private markDirty(state: ConversationState): void {
     if (state.private) {
       return;

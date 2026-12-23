@@ -10,7 +10,7 @@
 
 import readline from "readline";
 import { ConnectorRegistry } from "../connectors/registry.js";
-import { ConnectorError } from "../connectors/types.js";
+import { ConnectorError, splitNamespacedTool } from "../connectors/types.js";
 import { getConnectorsConfig } from "../app/config.js";
 import { logger } from "../app/logger.js";
 import {
@@ -68,9 +68,7 @@ export async function runCliToolCalls(
 ): Promise<MessageForStore[]> {
   const results: MessageForStore[] = [];
   for (const call of calls) {
-    const splitAt = call.name.indexOf("__");
-    const connectorId = splitAt === -1 ? "" : call.name.slice(0, splitAt);
-    const toolName = splitAt === -1 ? "" : call.name.slice(splitAt + 2);
+    const { connectorId, toolName } = splitNamespacedTool(call.name);
     let output: string;
     if (!connectorId || !toolName) {
       output = `Error: tool name "${call.name}" does not use the connector__tool namespace`;

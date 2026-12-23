@@ -5,7 +5,7 @@ import {
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { writeVault } from '../../src/auth/vault/vault.js';
-import { clearKeyCache } from '../../src/auth/vault/key-provider.js';
+import { createScratchEnv } from '../helpers/scratch-dir.js';
 
 /**
  * Shared-vault regression: slot homes commonly symlink sessions/vault.enc to
@@ -14,29 +14,10 @@ import { clearKeyCache } from '../../src/auth/vault/key-provider.js';
  * every restart loses the session.
  */
 describe('writeVault across symlinks', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    clearKeyCache();
-    for (const dir of dirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  function scratch(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'lumo-vault-symlink-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function keyConfigFor(dir: string) {
-    const keyFile = join(dir, 'vault-key');
-    writeFileSync(keyFile, Buffer.alloc(32, 1), { mode: 0o600 });
-    return {
-      keychain: { service: 'lumo-box-test-no-such-service', account: 'vault-key' },
-      keyFilePath: keyFile,
-    };
-  }
+  const scratchEnv = createScratchEnv('lumo-vault-symlink-');
+  const scratch = (): string => scratchEnv.dir();
+  const keyConfigFor = (dir: string) => scratchEnv.keyConfigFor(dir);
+  afterEach(() => scratchEnv.dispose());
 
   it('follows a symlink instead of replacing it (shared vault)', async () => {
     const dir = scratch();

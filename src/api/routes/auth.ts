@@ -15,15 +15,13 @@ import { EndpointDependencies } from "../types.js";
 import { peekAutoSyncService } from "../../conversations/index.js";
 import { logger } from "../../app/logger.js";
 import { updateAuthConfig } from "../../auth/update-config.js";
-import { isCaptchaAuthError } from "../../auth/sync-capability.js";
 import { deleteTokenCache } from "../../auth/logout.js";
 import {
   beginDesktopLogin,
   checkDesktopLogin,
   cancelDesktopLogin,
-  isDesktopLoginNeededError,
 } from "../../auth/desktop-login.js";
-import { sendAuthRequired, safeConfig } from "../error-handler.js";
+import { safeConfig } from "../error-handler.js";
 import { htmlPage, escapeHtml } from "../web-ui.js";
 import { isLocalRequest } from "../access.js";
 import { VERSION } from "../../app/version.js";
@@ -32,6 +30,11 @@ import {
   getWebappConfig,
 } from "../../app/config.js";
 import {
+  getMultiAccountConfigSafe,
+  isMultiAccountEnabled,
+  isBucketRouting,
+} from "../../app/multi-account-guards.js";
+import {
   renderAccountBoard,
   boardMiniBars,
   boardBucketBar,
@@ -39,23 +42,18 @@ import {
   accountErrorState,
   ACCOUNT_BOARD_CSS,
   ACCOUNT_BOARD_BIND,
-  type BoardSnapshot,
 } from "./auth-board.js";
-import { APP, PORTS } from "../../app/const.js";
 import {
   broadcastAccountSwitched,
   aliveAccounts,
   isDeadAccount,
   type AccountMeta,
 } from "../../auth/accounts/index.js";
-import { revokeSession } from "../../auth/logout.js";
-import { createProtonApi } from "../../auth/api-factory.js";
-import type { PlanName, QuotaBucketName } from "../../auth/accounts/plans.js";
-import { QUOTA_BUCKETS, MESSAGE_BUCKETS } from "../../auth/accounts/plans.js";
-import type {
-  TrackerBucketView,
-  TrackerSnapshotView,
-} from "../../auth/accounts/quota-tracker.js";
+import type { QuotaBucketName } from "../../auth/accounts/plans.js";
+import { QUOTA_BUCKETS } from "../../auth/accounts/plans.js";
+import type { TrackerBucketView } from "../../auth/accounts/quota-tracker.js";
+import { errorMessage } from "../../app/errors.js";
+import { createAuthV1Router } from "./auth-v1.js";
 export interface AuthRouterHooks {
   onAuthenticated?: (accountId?: string) => Promise<void>;
   onLoggedOut?: () => void | Promise<void>;
@@ -123,8 +121,6 @@ export interface QuotaSnapLoose {
   checkError?: string | null;
   buckets: Partial<Record<string, TrackerBucketView>>;
 }
-
-type QuotaSnap = QuotaSnapLoose;
 
 function renderAuthPage(state: {
   loggedIn: boolean;
@@ -309,10 +305,6 @@ const SIGNIN_BIND = `
     })();
 `;
 
-function multiAccountEnabled(): boolean {
-  return safeConfig(() => getMultiAccountConfig().enabled, false);
-}
-
 /** Roster + active id in ONE hook call so activate/roster views cannot
  * diverge between two fetches. */
 async function rosterOnce(hooks: AuthRouterHooks): Promise<{
@@ -367,7 +359,7 @@ async function activateAccount(
     return { ok: true };
   } catch (error) {
     const message =
-      error instanceof Error ? error.message : "Account activation failed";
+      errorMessage(error, "Account activation failed");
     logger.error({ error, accountId: id, via }, "Account activation failed");
     return { ok: false, status: 500, error: message };
   }
@@ -409,7 +401,7 @@ async function removeAccount(
     return { ok: true, status: 200, activeId: next };
   } catch (error) {
     const message =
-      error instanceof Error ? error.message : "Account removal failed";
+      errorMessage(error, "Account removal failed");
     logger.error({ error, accountId: id, via }, "Account removal failed");
     return { ok: false, status: 500, error: message };
   }
@@ -615,7 +607,7 @@ export function createAuthRouter(
     } catch (error) {
       logger.error({ error }, "GET /auth/sign-in/status failed");
       res.status(502).json({
-        error: error instanceof Error ? error.message : "Sign-in poll failed",
+        error: errorMessage(error, "Sign-in poll failed"),
       });
     }
   });
@@ -634,7 +626,7 @@ export function createAuthRouter(
   const gatedOnMultiAccount =
     (handler: (req: Request, res: Response) => Promise<void>) =>
     async (req: Request, res: Response): Promise<void> => {
-      if (!multiAccountEnabled()) {
+      if (!isMultiAccountEnabled()) {
         res
           .status(404)
           .json({ error: "Multi-account is disabled on this server" });
@@ -795,8 +787,8 @@ export function createAuthRouter(
   // so a serve call is a mode error with a clear message (400, not 500).
   registerAccountAction("serve", {}, async (req, res, via, shaper) =>
     runAccountAction(req, res, "serve", via, shaper, async (id, fail) => {
-      const multiAccount = safeConfig(() => getMultiAccountConfig(), null);
-      if (!multiAccount?.enabled || multiAccount.routing !== "bucket") {
+      const multiAccount = getMultiAccountConfigSafe();
+      if (!isBucketRouting(multiAccount)) {
         fail(400, "serve requires bucket routing");
         return undefined;
       }
@@ -843,7 +835,6 @@ export function createAuthRouter(
   router.post(
     "/auth/accounts/:id/floors",
     async (req: Request, res: Response) => {
-      const id = String(req.params.id ?? "");
       const body = req.body?.floors;
       if (!body || typeof body !== "object") {
         res.status(400).json({ error: "floors must be an object" });
@@ -908,141 +899,15 @@ export function createAuthRouter(
     },
   );
 
-  router.get(
-    "/v1/auth/accounts",
-    gatedOnMultiAccount(async (_req, res) => {
-      try {
-        const accounts = await listKnownAccounts(hooks);
-        const activeId = await currentActiveId(hooks);
-        // Live quota per account rides along (null when no tracker yet).
-        const quota: Record<
-          string,
-          ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>>
-        > = {};
-        if (hooks.accountQuota) {
-          for (const a of accounts) {
-            quota[a.id] = hooks.accountQuota(a.id);
-          }
-        }
-        res.json({
-          accounts,
-          activeId,
-          quota: Object.keys(quota).length ? quota : undefined,
-        });
-      } catch (error) {
-        logger.error({ error }, "GET /v1/auth/accounts failed");
-        res.status(500).json({
-          error: {
-            message: error instanceof Error ? error.message : "Listing failed",
-            type: "server_error",
-          },
-        });
-      }
+  router.use(
+    createAuthV1Router({
+      deps,
+      hooks,
+      gatedOnMultiAccount,
+      listKnownAccounts,
+      currentActiveId,
     }),
   );
-
-  // POST /v1/auth/logout: revoke the session, delete tokens, exit the process.
-  router.post("/v1/auth/logout", async (req: Request, res: Response) => {
-    try {
-      if (!deps.authManager || !deps.vaultPath) {
-        res.status(500).json({
-          error: {
-            message: "Auth manager not available",
-            type: "server_error",
-          },
-        });
-        return;
-      }
-
-      // Stop auto-sync if running
-      const autoSync = peekAutoSyncService();
-      autoSync?.stop();
-
-      await deps.authManager.logout();
-
-      logger.info("Logout via API successful");
-
-      // Exit only after the response is fully sent
-      res.on("finish", () => {
-        logger.info("Shutting down after logout...");
-        process.exit(0);
-      });
-
-      res.json({
-        success: true,
-        message:
-          "Logged out successfully. Session revoked and tokens deleted. Server shutting down...",
-      });
-    } catch (error) {
-      logger.error({ error }, "Logout API failed");
-      res.status(500).json({
-        error: {
-          message: error instanceof Error ? error.message : "Logout failed",
-          type: "server_error",
-        },
-      });
-    }
-  });
-
-  // POST /v1/auth/refresh: manually trigger a token refresh.
-  router.post("/v1/auth/refresh", async (req: Request, res: Response) => {
-    try {
-      if (!deps.authManager) {
-        res.status(500).json({
-          error: {
-            message: "Auth manager not available",
-            type: "server_error",
-          },
-        });
-        return;
-      }
-
-      await deps.authManager.refreshNow();
-
-      logger.info("Token refresh via API successful");
-
-      res.json({
-        success: true,
-        message: "Tokens refreshed successfully.",
-      });
-    } catch (error) {
-      logger.error({ error }, "Token refresh API failed");
-      if (!deps.authManager) {
-        sendAuthRequired(req, res);
-        return;
-      }
-      res.status(500).json({
-        error: {
-          message: error instanceof Error ? error.message : "Refresh failed",
-          type: "server_error",
-        },
-      });
-    }
-  });
-
-  // GET /v1/auth/status: current authentication status.
-  router.get("/v1/auth/status", (req: Request, res: Response) => {
-    if (!deps.authManager) {
-      res.status(500).json({
-        error: {
-          message: "Auth manager not available",
-          type: "server_error",
-        },
-      });
-      return;
-    }
-
-    const provider = deps.authManager.getProvider();
-    const status = provider.getStatus();
-
-    res.json({
-      method: status.method,
-      valid: status.valid,
-      source: status.source,
-      details: status.details,
-      warnings: status.warnings,
-    });
-  });
 
   router.get("/auth/quota-live", async (req: Request, res: Response) => {
     if (!deps.authManager?.getProvider().isValid()) {

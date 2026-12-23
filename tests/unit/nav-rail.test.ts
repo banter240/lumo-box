@@ -13,7 +13,7 @@
 import { describe, it, expect } from "vitest";
 
 import express from "express";
-import type { Server } from "http";
+import { listen } from "../helpers/listen.js";
 import { createLumoBridgeRouter } from "../../src/api/routes/lumo-bridge.js";
 import {
   BRIDGE_PREFIX,
@@ -39,13 +39,9 @@ describe("nav mount delivery", () => {
     const app = express();
     app.use(express.json());
     app.use(`/${BRIDGE_PREFIX}`, createLumoBridgeRouter());
-    const server = app.listen(0) as Server;
+    const { server, baseUrl } = await listen(app);
     try {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") throw new Error("no port");
-      const res = await fetch(
-        `http://127.0.0.1:${addr.port}${BRIDGE_NAV_PATH}`,
-      );
+      const res = await fetch(`${baseUrl}${BRIDGE_NAV_PATH}`);
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toContain(
         "application/javascript",

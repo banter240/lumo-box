@@ -149,6 +149,31 @@ export interface ToolWireTranslation {
  * covers desktop-trained reflex names whose client tool is present under
  * its internal name.
  */
+/** Internal client-space names a request advertises: the wire names map back
+ * through the agent-skill and desktop alias chains to the names misroute
+ * detection expects. Shared by the completion path (expectedToolNames) and
+ * any caller that needs the same vocabulary. */
+export function buildExpectedToolNames(
+  wireTools: readonly ClientToolLike[] | undefined,
+): Set<string> {
+  const reverseMap = buildDesktopAliasReverseMap(wireTools);
+  // Client-space names actually offered on this request: gate for the
+  // static desktop fallback so a client tool that legitimately bears a
+  // desktop wire name (aliases off / generic client) is never hijacked.
+  const offeredNames = new Set(
+    (wireTools ?? []).map((t) => fromWireToolName(t.function?.name ?? t.name ?? "")),
+  );
+  return new Set(
+    (wireTools ?? []).map((t) =>
+      fromDesktopWireName(
+        fromWireToolName(t.function?.name ?? t.name ?? ""),
+        reverseMap,
+        offeredNames,
+      ),
+    ),
+  );
+}
+
 export function createToolWireTranslation(
   wireTools: readonly ClientToolLike[] | undefined,
 ): ToolWireTranslation {

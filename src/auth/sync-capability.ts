@@ -1,4 +1,5 @@
 import type { StoredTokens } from './types.js';
+import { errorMessage } from "../app/errors.js";
 
 /**
  * Real Proton user+master keys (not generateLocalKeys).
@@ -18,12 +19,12 @@ export function hasProtonSyncKeys(
 }
 
 export function isCaptchaAuthError(error: unknown): boolean {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     return /captcha|human.?verif|\bhv\b|HV_REQUIRED|HUMAN_VERIFICATION/i.test(message);
 }
 
 /** Proton Code 2028: password SRP is blocked. Retrying /auth/v4 will not help; use the browser. */
 export function isAbuseAuthError(error: unknown): boolean {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     return /Code\s*=\s*2028|appeal-abuse|unusual activity targeting your account/i.test(message);
 }

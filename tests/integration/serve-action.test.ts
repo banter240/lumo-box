@@ -16,23 +16,18 @@ import {
 import { listen, closeServer } from "../helpers/listen.js";
 import type { AccountMeta } from "../../src/auth/accounts/index.js";
 import { testAccount } from "../helpers/account-meta.js";
+import { createScratchEnv } from "../helpers/scratch-dir.js";
 import { setDataDir, getDataDir } from "../../src/app/paths.js";
 import { reloadConfig, parseServerUserConfig } from "../../src/app/config.js";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
-const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+const scratchEnv = createScratchEnv("lumo-routing-dep-");
+afterEach(() => scratchEnv.dispose());
 
 function scratch(extraYaml: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "lumo-routing-dep-"));
-  dirs.push(dir);
-  setDataDir(dir);
+  const dir = scratchEnv.dir();
   writeFileSync(join(dir, "config.yaml"), extraYaml);
   reloadConfig();
   return dir;

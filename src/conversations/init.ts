@@ -12,37 +12,23 @@
  * 5. Waiting for IDB data to load into Redux
  */
 
-import createSagaMiddleware from "redux-saga";
-
 import { logger } from "../app/logger.js";
 import type { SpaceId } from "./types.js";
 
 import { DbApi } from "@lumo/indexedDb/db.js";
-import { generateSpaceKeyBase64 } from "@lumo/crypto/index.js";
-import { addMasterKey } from "@lumo/redux/slices/core/credentials.js";
 import { selectMasterKeysBundle } from "@lumo/redux/selectors.js";
 import type { MasterKeysBundle } from "@lumo/types.js";
-import {
-  addSpace,
-  pushSpaceRequest,
-  pullSpacesSuccess,
-  pullSpacesFailure,
-} from "@lumo/redux/slices/core/spaces.js";
-import {
-  setupStore,
-  type LumoSagaContext,
-  type LumoStore,
-} from "@lumo/redux/store.js";
+import { pullSpacesSuccess, pullSpacesFailure } from "@lumo/redux/slices/core/spaces.js";
+import type { LumoStore } from "@lumo/redux/store.js";
 import { LumoApi } from "@lumo/remote/api.js";
-import { SpaceType, type Space } from "@lumo/types.js";
 
 import { ConversationStore } from "./store.js";
-import {
-  pullSpacesRequest,
-  locallyDeleteSpaceFromRemoteRequest,
-} from "@lumo/redux/slices/core/spaces.js";
+import { pullSpacesRequest, locallyDeleteSpaceFromRemoteRequest } from "@lumo/redux/slices/core/spaces.js";
 import { registerSpaceReconcile } from "./space-reconcile.js";
-import { waitForReduxLoaded } from "./wait-for-redux.js";
+import {
+  bootstrapConversationStack,
+  stopConversationStack,
+} from "./bootstrap.js";
 
 /** Periodic space pull: repairs spaces deleted remotely while the
  * bridge runs headless. The webapp reconciles on every app open; an
@@ -115,71 +101,18 @@ export async function initializeStore(
   // Note: fetch adapter is installed at Application level (app/index.ts)
   const lumoApi = new LumoApi(sessionUid);
 
-  // 4. Create saga middleware with context
-  const sagaContext: LumoSagaContext = {
+  // 4-8. Create saga middleware + Redux store, start the root saga,
+  // dispatch the master key and wait for the IndexedDB load.
+  const { store, tasks } = await bootstrapConversationStack({
     dbApi,
     lumoApi,
-  };
-
-  const sagaMiddleware = createSagaMiddleware({
-    context: sagaContext,
-    // Saga errors must never kill the process: without onError,
-    // redux-saga's default lets the error surface as an unhandled
-    // rejection, which src/box.ts routes into handleFatalError →
-    // process.exit(1).
-    onError: (error, { sagaStack }) => {
-      logger.error(
-        { error, sagaStack: String(sagaStack).slice(0, 2000) },
-        "Root saga crashed — logging and continuing (bridge must survive)",
-      );
+    masterKeyId: `primary-${userId}`,
+    masterKey,
+    supervise: true,
+    onMasterKeyDispatched: (s) => {
+      masterKeys.get = () => selectMasterKeysBundle(s.getState());
     },
   });
-
-  // 5. Setup Redux store
-  const store = setupStore({
-    sagaMiddleware,
-  });
-
-  logger.debug("Redux store created");
-
-  // 6. Start root saga, supervised: restarting it on abnormal exit keeps
-  // sync alive instead of a zombie store dropping all pushes/pulls.
-  // Watchers re-arm on restart via takeEvery.
-  const { rootSaga } = await import("@lumo/redux/sagas/index.js");
-
-  let sagaDead = false; // set by dispose: crash-restarts stop, permanently
-  const superviseRootSaga = (): void => {
-    if (sagaDead) return;
-    const task = sagaMiddleware.run(rootSaga);
-    sagaTasks.add(task);
-    task.toPromise().catch((error: unknown) => {
-      sagaTasks.delete(task);
-      if (sagaDead) return; // disposed: no zombie restarts
-      logger.error(
-        { error },
-        "Root saga task ended with error — restarting in 5s",
-      );
-      setTimeout(() => superviseRootSaga(), 5000).unref?.();
-    });
-  };
-  superviseRootSaga();
-  logger.debug("Root saga started (supervised)");
-
-  // 7. Dispatch master key to Redux (triggers initAppSaga which loads from IDB)
-  // lumo-box has a single primary master key, so the bundle is trivial: the key is its
-  // own primary, with no legacy envelopes.
-  store.dispatch(
-    addMasterKey({
-      primaryMasterKeyId: `primary-${userId}`,
-      primaryMasterKey: masterKey,
-      masterKeys: { [`primary-${userId}`]: masterKey },
-    }),
-  );
-  masterKeys.get = () => selectMasterKeysBundle(store.getState());
-
-  // 8. Wait for Redux to load from IndexedDB
-  // The initAppSaga (triggered by addMasterKey) handles loading from IDB
-  await waitForReduxLoaded(store);
 
   // 9. Wait for remote spaces to be fetched (or fail/timeout)
   // This ensures we don't create a space locally if it already exists remotely
@@ -241,17 +174,11 @@ export async function initializeStore(
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    sagaDead = true;
     clearInterval(reconcileTimer);
     registerSpaceReconcile(undefined);
-    sagaTasks.forEach((task) => task.cancel());
-    sagaTasks.clear();
+    stopConversationStack(tasks);
     logger.info({ spaceId }, "Conversation store disposed");
   };
-  // Supervise every (re)started root saga so dispose reaches them all. The
-  // task type is inferred; redux-saga's Task is structurally compatible.
-  type SagaTask = { cancel: () => void; toPromise: () => Promise<unknown> };
-  const sagaTasks = new Set<SagaTask>();
 
   return {
     store,

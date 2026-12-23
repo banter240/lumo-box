@@ -6,6 +6,7 @@
 
 import type { Interface as ReadlineInterface } from 'readline';
 import { print } from '../../app/terminal.js';
+import { errorMessage } from "../../app/errors.js";
 
 export type ConfirmResult = 'yes' | 'no' | 'skip_all';
 
@@ -60,7 +61,7 @@ export async function confirmAndApply<T>(
     }
     return result;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     print(`[${options.errorLabel}: ${msg}]\n`);
     return 'skipped';
   }

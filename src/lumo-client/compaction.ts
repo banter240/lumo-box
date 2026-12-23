@@ -60,13 +60,15 @@ function emitCompactionMetrics(
   });
 }
 
+/** Box compaction stub wording — one source for the writer and the
+ * recognizer (stubToolResult / isStubbed). */
+export const STUB_PREFIX = "[output of ";
+export const STUB_SUFFIX = "chars omitted by compaction]";
+
 /** Stubbed by a previous request: cache stability keeps it a stub. */
 const isStubbed = (turn: Turn): boolean => {
   const content = (turn.content ?? "").trimEnd();
-  return (
-    content.includes("[output of ") &&
-    content.endsWith("chars omitted by compaction]")
-  );
+  return content.includes(STUB_PREFIX) && content.endsWith(STUB_SUFFIX);
 };
 
 /** Replace a tool-result body with a one-line stub, keeping the header. */
@@ -76,7 +78,7 @@ const stubToolResult = (turn: Turn): Turn => {
   const header = newline >= 0 ? content.slice(0, newline) : content;
   return {
     ...turn,
-    content: `${header}\n[output of ${content.length} chars omitted by compaction]`,
+    content: `${header}\n${STUB_PREFIX}${content.length} ${STUB_SUFFIX}`,
   };
 };
 

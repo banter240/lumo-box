@@ -13,8 +13,6 @@ export const BRIDGE_CLIENT_LOG_PATH = `/${BRIDGE_PREFIX}/client-log`;
 /** Route as registered inside the mounted bridge router. */
 export const BRIDGE_INJECT_ROUTE = "/inject.js";
 export const BRIDGE_NAV_ROUTE = "/nav.js";
-export const BRIDGE_SETTINGS_ROUTE = "/settings/";
-export const BRIDGE_CLIENT_LOG_ROUTE = "/client-log";
 
 /** Desktop IPC event names crossing the server/browser boundary; a typo
  * on either side silently breaks the flow, hence the shared constants. */

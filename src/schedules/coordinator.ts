@@ -8,6 +8,7 @@ import { logger } from "../app/logger.js";
 import { nextOccurrence } from "./occurrences.js";
 import type { ScheduleStore } from "./store.js";
 import type { StoredSchedule, ScheduleRun } from "./types.js";
+import { errorMessage } from "../app/errors.js";
 
 export type ScheduleRunner = (
   schedule: StoredSchedule,
@@ -140,7 +141,7 @@ export class ScheduleCoordinator {
         this.store.setStatus(run.runId, "succeeded", { result });
       } catch (error) {
         this.store.setStatus(run.runId, "failed", {
-          error: error instanceof Error ? error.message : String(error),
+          error: errorMessage(error),
         });
         logger.warn(
           { scheduleId: def.id, runId: run.runId, error: String(error) },

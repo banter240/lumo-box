@@ -19,6 +19,7 @@ import { print } from '../app/terminal.js';
 import { openInSystemBrowser } from '../app/open-url.js';
 import { getServerConfig } from '../app/config.js';
 import { PORTS } from '../app/const.js';
+import { errorMessage } from "../app/errors.js";
 
 function localAuthUrl(): string {
   return `http://127.0.0.1:${getServerConfig().port || PORTS.BOX}/auth`;
@@ -84,7 +85,7 @@ export async function runAuthCommand(argv: string[]): Promise<void> {
 
     print('\nYou can now run: lumo_box or lumo_box server');
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     logger.error({ err: error }, `Authentication failed: ${message}`);
     process.exit(1);
   }

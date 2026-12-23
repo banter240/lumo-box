@@ -35,6 +35,7 @@ import {
   type VaultKeyConfig,
 } from "./key-provider.js";
 import type { StoredTokens } from "../types.js";
+import { errorMessage } from "../../app/errors.js";
 
 const ALGORITHM = "aes-256-gcm";
 const NONCE_LENGTH = 12;
@@ -198,7 +199,7 @@ export async function ensureVaultKey(
     // error through — masking it as "invalid" hides permission and
     // mount problems behind a misleading regenerate hint.
     if (isKeyFileAvailable(keyConfig)) {
-      const reason = err instanceof Error ? err.message : String(err);
+      const reason = errorMessage(err);
       throw new Error(`Vault key file could not be used: ${reason}`);
     }
     // No key material anywhere yet — fall through to generation below.
@@ -215,7 +216,7 @@ export async function ensureVaultKey(
   try {
     return writeNewKeyFile(keyConfig);
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
+    const reason = errorMessage(err);
     throw new Error(
       `Cannot generate vault key: no keychain, and could not write ${keyConfig?.keyFilePath ?? "key file"} (${reason}).\n` +
         "- Desktop: Install system keychain (gnome-keyring, macOS Keychain, Windows Credential Manager)\n" +

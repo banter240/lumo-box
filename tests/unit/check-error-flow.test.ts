@@ -11,25 +11,13 @@
  */
 
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
-import { tmpdir } from "os";
 import { QuotaTracker } from "../../src/auth/accounts/quota-tracker.js";
-import { setDataDir } from "../../src/app/paths.js";
+import { createScratchEnv } from "../helpers/scratch-dir.js";
 
-const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), "lumo-checkerr-"));
-  dirs.push(dir);
-  setDataDir(dir);
-  return dir;
-}
+const scratchEnv = createScratchEnv("lumo-checkerr-");
+const scratch = (): string => scratchEnv.dir();
+afterEach(() => scratchEnv.dispose());
 
 function makeTracker(dir: string): QuotaTracker {
   return new QuotaTracker({

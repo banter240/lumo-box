@@ -14,6 +14,7 @@ import { createProtonApi, type ProtonApiWithRefresh } from './api-factory.js';
 import { logout as performLogout, deleteTokenCache } from './logout.js';
 import { isPermanentRefreshFailure, SESSION_EXPIRED_NOTICE } from './token-refresh.js';
 import type { IAuthProvider, ProtonApi } from './types.js';
+import { errorMessage } from "../app/errors.js";
 
 /** Transient refresh errors (5xx, network) may recover; this many in a row still drop the session. */
 export const MAX_CONSECUTIVE_REFRESH_FAILURES = AUTH.MAX_REFRESH_FAILURES;
@@ -159,7 +160,7 @@ export class AuthManager {
             this.lastRefreshFailure = null;
             this.consecutiveFailures = 0;
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = errorMessage(error);
             this.lastRefreshFailure = { at: new Date().toISOString(), error: message };
             this.consecutiveFailures++;
             await this.maybeInvalidateAfterRefreshFailure(error);

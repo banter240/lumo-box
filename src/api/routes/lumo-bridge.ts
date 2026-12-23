@@ -28,6 +28,7 @@ import { NAV_MOUNT_JS } from "../../webapp/nav-shell.js";
 import { setSSEHeaders } from "./shared.js";
 import { ConnectorRegistry } from "../../connectors/registry.js";
 import { SkillCache } from "../../skills/skill-cache.js";
+import { skillAccountScope } from "../../skills/account-scope.js";
 import type {
   ApprovalRequest,
   ConnectorManifest,
@@ -51,6 +52,7 @@ import {
   EVT_WEB_THEME_CHANGED,
   EVT_WORK_AVAILABLE,
 } from "../../webapp/bridge-constants.js";
+import { errorMessage } from "../../app/errors.js";
 
 const SCHEDULE_STORE_FILE = "schedules.json";
 
@@ -381,10 +383,11 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
   // Skill cache scope: "vault" while authenticated (single-account servers
   // and mock mode), the active account id when multi-account is on so
   // plaintext bundles never cross account boundaries.
-  const skillAccount = () => {
-    if (!options.isAuthenticated?.()) return null;
-    return options.skillAccountId?.() ?? "vault";
-  };
+  const skillAccount = () =>
+    skillAccountScope(
+      options.isAuthenticated ?? (() => false),
+      options.skillAccountId,
+    );
   // Auth can flip after router construction (login via /auth while the
   // server is already running). The cache lifetime must follow: activate()
   // is a no-op while the account is unchanged and re-binds (clearing the
@@ -697,7 +700,7 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
         dirents = readdirSync(abs, { withFileTypes: true });
       } catch (error) {
         throw new Error(
-          `Cannot read ${abs}: ${error instanceof Error ? error.message : String(error)}`,
+          `Cannot read ${abs}: ${errorMessage(error)}`,
         );
       }
       const entries = dirents
@@ -1008,7 +1011,7 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       (error: unknown) => {
         // Rust commands return Err(String); the vendored bridges surface
         // the message to the web app as-is.
-        const message = error instanceof Error ? error.message : String(error);
+        const message = errorMessage(error);
         logger.warn({ cmd: body.cmd, error: message }, "bridge command failed");
         res.status(400).type("text/plain").send(message);
       },

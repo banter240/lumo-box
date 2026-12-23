@@ -32,8 +32,6 @@ export { initializeStore, type StoreConfig, type StoreResult } from "./init.js";
 // Deduplication utilities
 export {
   hashMessage,
-  createFingerprint,
-  fingerprintMessages,
   findNewMessages,
   isValidContinuation,
   detectBranching,
@@ -93,6 +91,7 @@ import {
 } from "./fallback/index.js";
 import { ConversationStore } from "./store.js";
 import { initializeStore, type StoreResult } from "./init.js";
+import { errorMessage } from "../app/errors.js";
 
 // ============================================================================
 // Conversation Store Initialization
@@ -174,7 +173,7 @@ export async function initializeConversationStore(
       return { isPrimary: true, storeResult: result };
     }
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
+    const msg = errorMessage(error);
     logger.error(
       { error: msg },
       "Failed to initialize primary store. Falling back to in-memory store.",
@@ -363,7 +362,7 @@ export async function initializeSync(
       );
     } catch (spaceError) {
       const msg =
-        spaceError instanceof Error ? spaceError.message : String(spaceError);
+        errorMessage(spaceError);
       logger.warn({ error: msg }, "getOrCreateSpace failed");
     }
 
@@ -378,10 +377,10 @@ export async function initializeSync(
 
     return { initialized: true };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     const errorStack = error instanceof Error ? error.stack : undefined;
     logger.error(
-      { errorMessage, errorStack },
+      { errorMessage: message, errorStack },
       "Failed to initialize sync service",
     );
     return { initialized: false };

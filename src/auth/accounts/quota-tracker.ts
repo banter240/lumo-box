@@ -17,7 +17,6 @@ import {
   largestFittingPlan,
   MESSAGE_BUCKETS,
   PLAN_BUCKET_TOTALS,
-  PLAN_NAMES,
   QUOTA_BUCKETS,
   SINGLE_ACCOUNT_LEDGER_ID,
   type PlanName,
@@ -169,105 +168,14 @@ const DEPLETED_THRESHOLD = 0;
  * floor rather than locking the bucket forever. */
 const RESUME_PERCENT_FALLBACK = 1;
 
-/** Best-effort plan name from the learned high-water mark (chat usage
- * spends lite before max, so maxObserved(max) is the cleaner signal).
- * Null when nothing matches yet. Reads the EFFECTIVE totals (live
- * catalog rows override the static snapshot), so feeding the catalog
- * after module load still reaches this path. */
-export function inferPlan(maxObservedMax: number): PlanName | null {
-  // Observed maxima may sit BELOW the real plan size; take the LARGEST
-  // plan whose size fits — anything smaller would be a downgrade claim
-  // the data cannot support.
-  return largestFittingPlan(
-    maxObservedMax,
-    Object.keys(PLAN_BUCKET_TOTALS) as Exclude<PlanName, "free">[],
-    (plan) => livePlanBucketTotals()[plan]?.max ?? 0,
-  );
-}
+import { inferPlan } from "./plan-detect.js";
 
-/**
- * Detect the plan from the official entitlement quantities
- * (core/v5/entitlements). Distinct daily-message totals map 1:1 to
- * tiers; the bundle signature (non-Lumo products) separates Visionary
- * from standalone Ultra. Thresholds derive from PLAN_BUCKET_TOTALS.
- */
-export function detectPlanFromEntitlements(input: {
-  /** lumo-lite-model-daily-messages quantity, when held. */
-  lite: number | undefined;
-  /** lumo-max-model-daily-messages quantity, when held. */
-  max: number | undefined;
-  /** lumo-weekly-images quantity, when held. */
-  images: number | undefined;
-  /** Whether the account ALSO holds non-Lumo product entitlements
-   * (VPN/Pass/Drive switches such as flags-vpn, max-vpn) — the bundle
-   * signature that separates Visionary from standalone Ultra. */
-  hasOtherProducts: boolean;
-}): PlanName | null {
-  const { lite, max, images, hasOtherProducts } = input;
-  if (typeof lite !== "number" || typeof max !== "number") return null;
+export {
+  inferPlan,
+  detectPlanFromEntitlements,
+  feedPlanCatalogTotals,
+} from "./plan-detect.js";
 
-  // Live catalog rows beat the static snapshot; missing rows fall back
-  // (cold start before the first catalog fetch, or endpoint down).
-  const table = livePlanBucketTotals();
-  // Largest plan whose chat total fits the held quantity. `>=` because a
-  // held quantity IS the plan total (upstream grants exact amounts).
-  const ultraTotal = table.ultra.max;
-  const chatTier = largestFittingPlan(
-    max,
-    Object.keys(table) as Exclude<PlanName, "free">[],
-    (plan) => table[plan].max,
-  );
-  if (!chatTier) return "free";
-
-  // Ultra-sized tiers split by bundle context; exact totals only — an
-  // unknown quantity above Ultra stays unrecognized rather than
-  // silently claiming ultra.
-  if (chatTier === "ultra" || chatTier === "visionary") {
-    if (max !== ultraTotal) return null;
-    return hasOtherProducts ? "visionary" : "ultra";
-  }
-  // Plus/basic: the images total (which differs per plan) confirms the
-  // tier; a mismatch means an unknown plan shape.
-  const expectedImages = table[chatTier].images;
-  if (typeof images === "number" && images !== expectedImages) return null;
-  return chatTier;
-}
-
-/** Live plan-signature table (per-tier bucket totals), module-scoped.
- * Rows observed in the payments/v6 catalog override the static
- * PLAN_BUCKET_TOTALS snapshot; anything unseen falls back to the
- * snapshot. This is the ONE mutation seam for catalog-driven rescales
- * (Proton doubles a tier's quota → detection follows at the next boot,
- * no code change). */
-let liveCatalogRows: Partial<
-  Record<Exclude<PlanName, "free">, Partial<Record<QuotaBucketName, number>>>
-> = {};
-
-export function feedPlanCatalogTotals(
-  rows: Partial<
-    Record<Exclude<PlanName, "free">, Partial<Record<QuotaBucketName, number>>>
-  >,
-): void {
-  if (rows && typeof rows === "object") liveCatalogRows = rows;
-}
-
-/** Effective per-tier totals: live catalog rows where present, else the
- * static snapshot. Never returns a partial row — a tier missing from
- * BOTH sources keeps the snapshot values untouched. */
-function livePlanBucketTotals(): Record<
-  Exclude<PlanName, "free">,
-  Record<QuotaBucketName, number>
-> {
-  const merged = { ...PLAN_BUCKET_TOTALS };
-  for (const [tier, buckets] of Object.entries(liveCatalogRows)) {
-    if (!buckets) continue;
-    merged[tier as Exclude<PlanName, "free">] = {
-      ...merged[tier as Exclude<PlanName, "free">],
-      ...buckets,
-    } as Record<QuotaBucketName, number>;
-  }
-  return merged;
-}
 
 export class QuotaTracker {
   private ledger: QuotaLedger = { accounts: {} };
@@ -323,6 +231,22 @@ export class QuotaTracker {
     }
   }
 
+  /** Ledger mutation wrapper: load-once, run the mutation, persist when
+   * it reports a change (default: always). persist() is best-effort. */
+  private mutate<T>(
+    fn: () => T,
+    opts: { persist?: boolean | ((result: T) => boolean) } = {},
+  ): T {
+    this.ensureLoaded();
+    const result = fn();
+    const shouldPersist =
+      typeof opts.persist === "function"
+        ? opts.persist(result)
+        : (opts.persist ?? true);
+    if (shouldPersist) this.persist();
+    return result;
+  }
+
   /**
    * Drop ONE account's ledger entry entirely (explicit account removal).
    * Missing/never-seen ids are a silent no-op — removal must never fail
@@ -331,10 +255,14 @@ export class QuotaTracker {
    * belongs to a real account.
    */
   removeAccount(accountId: string): void {
-    this.ensureLoaded();
-    if (this.ledger.accounts[accountId] === undefined) return;
-    delete this.ledger.accounts[accountId];
-    this.persist();
+    this.mutate(
+      () => {
+        if (this.ledger.accounts[accountId] === undefined) return false;
+        delete this.ledger.accounts[accountId];
+        return true;
+      },
+      { persist: (changed) => changed },
+    );
   }
 
   /**
@@ -345,18 +273,21 @@ export class QuotaTracker {
    * Returns the dropped ids for logging.
    */
   sweepOrphans(knownIds: Iterable<string>): string[] {
-    this.ensureLoaded();
-    const known = new Set<string>(knownIds);
-    known.add(SINGLE_ACCOUNT_LEDGER_ID);
-    const dropped: string[] = [];
-    for (const id of Object.keys(this.ledger.accounts)) {
-      if (!known.has(id)) {
-        delete this.ledger.accounts[id];
-        dropped.push(id);
-      }
-    }
-    if (dropped.length) this.persist();
-    return dropped;
+    return this.mutate(
+      () => {
+        const known = new Set<string>(knownIds);
+        known.add(SINGLE_ACCOUNT_LEDGER_ID);
+        const dropped: string[] = [];
+        for (const id of Object.keys(this.ledger.accounts)) {
+          if (!known.has(id)) {
+            delete this.ledger.accounts[id];
+            dropped.push(id);
+          }
+        }
+        return dropped;
+      },
+      { persist: (dropped) => dropped.length > 0 },
+    );
   }
 
   /**
@@ -376,57 +307,57 @@ export class QuotaTracker {
       resumePercent?: Partial<Record<QuotaBucketName, number>>;
     } = {},
   ): void {
-    this.ensureLoaded();
-    const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
-    const now = Date.now();
-    // Contact stamp: this observation proves the account's tokens work
-    // and its values are real. Cleared error + bumped BEFORE the bucket
-    // loop so even an empty-limits payload counts as a healthy contact.
-    account.checkedAt = now;
-    account.checkError = null;
-    account.checkErrorAt = 0;
-    for (const name of QUOTA_BUCKETS) {
-      if (!(name in remainingLimits)) continue;
-      const value = remainingLimits[name];
-      const bucket = account.buckets[name];
-      bucket.updatedAt = now;
-      if (value === null || value === undefined) {
-        // null = the pool has NO limit for this user (e.g. business).
-        // Unlimited buckets carry no remaining, never deplete and never
-        // lock; a later finite observation clears the flag again.
-        bucket.unlimited = true;
-        bucket.remaining = null;
-        bucket.depletedAt = null;
-        bucket.lockedAt = null;
-        bucket.resumeTarget = null;
-        bucket.refreshingAt = null;
-        continue;
+    this.mutate(() => {
+      const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
+      const now = Date.now();
+      // Contact stamp: this observation proves the account's tokens work
+      // and its values are real. Cleared error + bumped BEFORE the bucket
+      // loop so even an empty-limits payload counts as a healthy contact.
+      account.checkedAt = now;
+      account.checkError = null;
+      account.checkErrorAt = 0;
+      for (const name of QUOTA_BUCKETS) {
+        if (!(name in remainingLimits)) continue;
+        const value = remainingLimits[name];
+        const bucket = account.buckets[name];
+        bucket.updatedAt = now;
+        if (value === null || value === undefined) {
+          // null = the pool has NO limit for this user (e.g. business).
+          // Unlimited buckets carry no remaining, never deplete and never
+          // lock; a later finite observation clears the flag again.
+          bucket.unlimited = true;
+          bucket.remaining = null;
+          bucket.depletedAt = null;
+          bucket.lockedAt = null;
+          bucket.resumeTarget = null;
+          bucket.refreshingAt = null;
+          continue;
+        }
+        bucket.unlimited = false;
+        // Trickle detection BEFORE overwriting remaining: a rise is real
+        // regardless of which client caused the dip (other boxes share the
+        // account) — only strict growth marks refreshing, and any non-rise
+        // observation clears it again.
+        if (typeof bucket.remaining === "number" && value > bucket.remaining) {
+          bucket.refreshingAt = now;
+        } else if (value <= (bucket.remaining ?? value)) {
+          bucket.refreshingAt = null;
+        }
+        bucket.remaining = value;
+        if (value > bucket.maxObserved) bucket.maxObserved = value;
+        if (value <= DEPLETED_THRESHOLD && bucket.depletedAt === null) {
+          bucket.depletedAt = now;
+        }
+        if (value > DEPLETED_THRESHOLD && bucket.depletedAt !== null) {
+          bucket.recoveredAt = now;
+          bucket.depletedAt = null;
+        }
+        this.evaluateResumeLock(bucket, value, now, {
+          floor: options.floors?.[name],
+          resumePercent: options.resumePercent?.[name],
+        });
       }
-      bucket.unlimited = false;
-      // Trickle detection BEFORE overwriting remaining: a rise is real
-      // regardless of which client caused the dip (other boxes share the
-      // account) — only strict growth marks refreshing, and any non-rise
-      // observation clears it again.
-      if (typeof bucket.remaining === "number" && value > bucket.remaining) {
-        bucket.refreshingAt = now;
-      } else if (value <= (bucket.remaining ?? value)) {
-        bucket.refreshingAt = null;
-      }
-      bucket.remaining = value;
-      if (value > bucket.maxObserved) bucket.maxObserved = value;
-      if (value <= DEPLETED_THRESHOLD && bucket.depletedAt === null) {
-        bucket.depletedAt = now;
-      }
-      if (value > DEPLETED_THRESHOLD && bucket.depletedAt !== null) {
-        bucket.recoveredAt = now;
-        bucket.depletedAt = null;
-      }
-      this.evaluateResumeLock(bucket, value, now, {
-        floor: options.floors?.[name],
-        resumePercent: options.resumePercent?.[name],
-      });
-    }
-    this.persist();
+    });
   }
 
   /** Resume-lock hysteresis: lock when remaining sinks to the floor,
@@ -511,19 +442,23 @@ export class QuotaTracker {
    * loop this fix exists for. Floors stay active; a real
    * floor hit later re-arms the lock normally. */
   clearMessageResumeLocks(accountId: string): void {
-    this.ensureLoaded();
-    const account = this.ledger.accounts[accountId];
-    if (!account) return;
-    let changed = false;
-    for (const name of MESSAGE_BUCKETS) {
-      const b = account.buckets[name];
-      if (b.lockedAt !== null || b.resumeTarget !== null) {
-        b.lockedAt = null;
-        b.resumeTarget = null;
-        changed = true;
-      }
-    }
-    if (changed) this.persist();
+    this.mutate(
+      () => {
+        const account = this.ledger.accounts[accountId];
+        if (!account) return false;
+        let changed = false;
+        for (const name of MESSAGE_BUCKETS) {
+          const b = account.buckets[name];
+          if (b.lockedAt !== null || b.resumeTarget !== null) {
+            b.lockedAt = null;
+            b.resumeTarget = null;
+            changed = true;
+          }
+        }
+        return changed;
+      },
+      { persist: (changed) => changed },
+    );
   }
 
   /** True when the LAST observation showed remaining rising — quota is
@@ -539,9 +474,8 @@ export class QuotaTracker {
   /** True when either message bucket carries a resume lock — a switch or
    * failover onto this account would only bounce the 429 one hop. */
   isAnyBucketLocked(accountId: string): boolean {
-    return (
-      this.isBucketLocked(accountId, "max") ||
-      this.isBucketLocked(accountId, "lite")
+    return MESSAGE_BUCKETS.some((bucket) =>
+      this.isBucketLocked(accountId, bucket),
     );
   }
 
@@ -553,11 +487,11 @@ export class QuotaTracker {
    * card shows the error with the attempt time; the next success clears
    * both (see observe). */
   markCheckFailed(accountId: string, reason: string): void {
-    this.ensureLoaded();
-    const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
-    account.checkError = reason.slice(0, 200);
-    account.checkErrorAt = Date.now();
-    this.persist();
+    this.mutate(() => {
+      const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
+      account.checkError = reason.slice(0, 200);
+      account.checkErrorAt = Date.now();
+    });
   }
 
   /** Clear a stale failed-contact stamp after a fresh sign-in/re-login
@@ -592,20 +526,25 @@ export class QuotaTracker {
     bucket: QuotaBucketName,
     options: { floor?: number; resumePercent?: number } = {},
   ): void {
-    this.ensureLoaded();
-    const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
-    const b = account.buckets[bucket];
-    // An unlimited bucket (explicit null from upstream — no-limit plans)
-    // can never deplete; a 429 aimed at it belongs to another limit.
-    if (b.unlimited) return;
-    const now = Date.now();
-    b.updatedAt = now;
-    if (b.depletedAt === null) {
-      b.depletedAt = now;
-      b.remaining = 0;
-    }
-    this.evaluateResumeLock(b, b.remaining ?? 0, now, options);
-    this.persist();
+    this.mutate(
+      () => {
+        const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
+        const b = account.buckets[bucket];
+        // An unlimited bucket (explicit null from upstream — no-limit
+        // plans) can never deplete; a 429 aimed at it belongs to another
+        // limit.
+        if (b.unlimited) return false;
+        const now = Date.now();
+        b.updatedAt = now;
+        if (b.depletedAt === null) {
+          b.depletedAt = now;
+          b.remaining = 0;
+        }
+        this.evaluateResumeLock(b, b.remaining ?? 0, now, options);
+        return true;
+      },
+      { persist: (changed) => changed },
+    );
   }
 
   /** Feed official per-plan totals (core/v5/entitlements); these beat
@@ -614,40 +553,45 @@ export class QuotaTracker {
     accountId: string,
     totals: Partial<Record<QuotaBucketName, number>>,
   ): void {
-    this.ensureLoaded();
-    const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
-    let changed = false;
-    for (const name of QUOTA_BUCKETS) {
-      const value = totals[name];
-      if (typeof value !== "number" || !(value > 0)) continue;
-      const bucket = account.buckets[name];
-      if (bucket.officialTotal !== value) {
-        bucket.officialTotal = value;
-        changed = true;
-      }
-      // A reset tops the bucket up to exactly the official total, so it
-      // is also the best-known high-water floor.
-      if (value > bucket.maxObserved) {
-        bucket.maxObserved = value;
-        changed = true;
-      }
-      // A lock armed before this total arrived keeps its stale guess
-      // (floor+1): recompute the unlock target from the official total.
-      // Only when the arming percent is known (pre-heal legacy ledgers
-      // recompute on their next observation, which carries the config).
-      if (bucket.lockedAt !== null && bucket.resumePercent !== undefined) {
-        const target = this.computeResumeTarget(
-          bucket,
-          bucket.resumeFloor ?? 0,
-          bucket.resumePercent,
-        );
-        if (target !== bucket.resumeTarget) {
-          bucket.resumeTarget = target;
-          changed = true;
+    this.mutate(
+      () => {
+        const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
+        let changed = false;
+        for (const name of QUOTA_BUCKETS) {
+          const value = totals[name];
+          if (typeof value !== "number" || !(value > 0)) continue;
+          const bucket = account.buckets[name];
+          if (bucket.officialTotal !== value) {
+            bucket.officialTotal = value;
+            changed = true;
+          }
+          // A reset tops the bucket up to exactly the official total, so
+          // it is also the best-known high-water floor.
+          if (value > bucket.maxObserved) {
+            bucket.maxObserved = value;
+            changed = true;
+          }
+          // A lock armed before this total arrived keeps its stale guess
+          // (floor+1): recompute the unlock target from the official
+          // total. Only when the arming percent is known (pre-heal legacy
+          // ledgers recompute on their next observation, which carries
+          // the config).
+          if (bucket.lockedAt !== null && bucket.resumePercent !== undefined) {
+            const target = this.computeResumeTarget(
+              bucket,
+              bucket.resumeFloor ?? 0,
+              bucket.resumePercent,
+            );
+            if (target !== bucket.resumeTarget) {
+              bucket.resumeTarget = target;
+              changed = true;
+            }
+          }
         }
-      }
-    }
-    if (changed) this.persist();
+        return changed;
+      },
+      { persist: (changed) => changed },
+    );
   }
 
   private static emptyBucketView(): TrackerBucketView {

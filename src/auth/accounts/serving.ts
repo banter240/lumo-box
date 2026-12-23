@@ -44,6 +44,25 @@ export function resolveServingMap(
 }
 
 /**
+ * The /auth gallery and /v1/stats display map: account mode shows the
+ * active account on every bucket (derived, no routing branch); bucket
+ * mode shows the resolved per-bucket pointers. `routing` undefined means
+ * multi-account is off — the display map must then collapse to
+ * active-everywhere even if a stale manifest still carries serving keys.
+ */
+export function displayServingMap(
+  routing: RoutingMode | undefined,
+  state: { serving: ServingMap; activeId: string | null },
+): ServingMap {
+  if (routing !== "bucket") return servingFromActive(state.activeId);
+  const map = servingFromActive(state.activeId);
+  for (const bucket of QUOTA_BUCKETS) {
+    map[bucket] = state.serving[bucket] ?? state.activeId;
+  }
+  return map;
+}
+
+/**
  * THE resolution point: (routing, bucket, state) → serving account id.
  * routing:"account" → activeId (bucket ignored) — today's lookup.
  * routing:"bucket"  → serving[bucket] ?? activeId.

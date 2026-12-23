@@ -22,6 +22,7 @@ import {
   isQueueFullError,
   sendInvalidRequestWithStatus,
 } from "../error-handler.js";
+import { errorMessage } from "../../app/errors.js";
 
 interface GenerationsRequestBody {
   prompt?: string;
@@ -67,7 +68,7 @@ async function runImageTool(
     });
     return { images: images.map((im) => im.data) };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     logger.warn({ error: message }, "Image tool completion failed");
     return {
       error: message,

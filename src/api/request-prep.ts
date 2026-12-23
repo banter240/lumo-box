@@ -74,6 +74,7 @@ import {
   formatSkillCatalogue,
 } from "../skills/skill-tools.js";
 import type { SkillRuntime } from "../skills/runtime.js";
+import { errorMessage } from "../app/errors.js";
 
 export function conversationIdFromUser(user: string): ConversationId {
   return deterministicUUID(`user:${user}`);
@@ -479,7 +480,7 @@ export function tryPrepareTools(
   } catch (error) {
     return {
       ok: false,
-      message: error instanceof Error ? error.message : "Invalid tool_choice",
+      message: errorMessage(error, "Invalid tool_choice"),
     };
   }
 }

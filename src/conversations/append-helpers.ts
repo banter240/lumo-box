@@ -14,9 +14,8 @@ import { persistableRole } from "./role-mapping.js";
 export { persistableRole };
 import {
   findNewMessages,
-  hashMessage,
-  SEMANTIC_ID_HEX_CHARS,
   isValidContinuation,
+  semanticIdFor,
 } from "./deduplication.js";
 import type { ConversationId, Message, MessageForStore } from "./types.js";
 import type { Turn } from "../lumo-client/types.js";
@@ -41,18 +40,6 @@ export function generateAutoTitle(turns: Turn[]): string {
 /** Trimmed save title, auto-generated from turns when absent. */
 export function effectiveSaveTitle(turns: Turn[], title?: string): string {
   return title?.trim().substring(0, 100) || generateAutoTitle(turns);
-}
-
-/** semanticId from a provided id (tool messages) or a role+content hash. */
-export function semanticIdFor(
-  role: Role,
-  content: string | undefined,
-  providedId?: string,
-): string {
-  return (
-    providedId ??
-    hashMessage(role, content ?? "").slice(0, SEMANTIC_ID_HEX_CHARS)
-  );
 }
 
 /** Parent of a new message: the last stored message, if any. */

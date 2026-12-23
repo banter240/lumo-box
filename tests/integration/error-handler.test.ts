@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import type { Server } from 'http';
-import type { AddressInfo } from 'net';
+import { listen } from '../helpers/listen.js';
 import { setupApiErrorHandler } from '../../src/api/error-handler.js';
 
 describe('API error handler', () => {
@@ -25,11 +25,9 @@ describe('API error handler', () => {
 
     app.use(setupApiErrorHandler());
 
-    server = await new Promise<Server>((resolve) => {
-      const s = app.listen(0, () => resolve(s));
-    });
-    const { port } = server.address() as AddressInfo;
-    baseUrl = `http://localhost:${port}`;
+    const started = await listen(app);
+    server = started.server;
+    baseUrl = started.baseUrl;
   });
 
   afterAll(async () => {

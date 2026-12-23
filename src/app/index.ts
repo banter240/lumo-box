@@ -83,6 +83,7 @@ import {
 } from "../auth/accounts/quota-reprobe.js";
 import { installFetchAdapter } from "../shims/fetch-adapter.js";
 import { suppressFullApiErrors } from "../shims/console.js";
+import { errorMessage } from "./errors.js";
 
 /** readManifest, but a broken manifest degrades to null instead of
  * throwing — the boot falls back to the legacy vault path. */
@@ -93,11 +94,6 @@ function safeReadManifest(manifestPath: string) {
     return null;
   }
 }
-
-/** Reserved ledger pseudo-id for single-account mode (see
- * SINGLE_ACCOUNT_LEDGER_ID in plans.ts). Never collides with real
- * account ids (those start with "x-"). */
-const SINGLE_ACCOUNT_QUOTA_ID = SINGLE_ACCOUNT_LEDGER_ID;
 
 /** Narrow an unknown entitlements payload member to a readable list;
  * tolerant of shapes we have not seen yet (arrays, single objects,
@@ -114,7 +110,7 @@ function asEntitlementList(value: unknown): {
 }
 
 export function isRecoverableAuthError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error);
+  const msg = errorMessage(error);
   // Vault / session errors that mean "needs re-login" rather than fatal crash
   return (
     /Vault not found|No secure key storage|Cannot generate vault key|Failed to decrypt vault|Vault key file |Invalid vault key|Key file exists but is invalid|is a directory|Token file missing|wrong key or corrupted|Run: lumo_box auth/i.test(
@@ -167,6 +163,22 @@ export class Application {
   /** Active multi-account id (null when disabled / unauthenticated). */
   getActiveAccountId(): string | null {
     return this.activeAccountId ?? null;
+  }
+
+  /**
+   * The active account id as every route surface should read it: the
+   * in-memory id first, the manifest's persisted activeId as fallback
+   * (the legacy vault and a migrated slot hold the same tokens).
+   *
+   * Deliberately MEMORY-FIRST. getServingState() is manifest-first on
+   * purpose (the persisted serving truth wins there while a switch is in
+   * flight); do not "unify" the two orders.
+   */
+  async resolveActiveAccountId(): Promise<string | null> {
+    return (
+      this.getActiveAccountId() ??
+      (await this.getAccountStore().getActiveAccountId())
+    );
   }
 
   /** Serving map with lazy manifest derivation: absent/partial serving
@@ -278,7 +290,7 @@ export class Application {
       const refreshDead =
         isPermanentRefreshFailure(error) ||
         isRefreshDeadMessage(
-          error instanceof Error ? error.message : String(error),
+          errorMessage(error),
         );
       if (refreshDead) {
         try {
@@ -592,12 +604,12 @@ export class Application {
       onUsage: (usage) => {
         // Observe under the reserved pseudo-id when no manifest id
         // exists (single-account mode).
-        const id = bootedAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
+        const id = bootedAccountId ?? SINGLE_ACCOUNT_LEDGER_ID;
         if (!usage.remaining_limits) return;
         this.observeQuota(id, usage.remaining_limits);
       },
       onQuotaExhausted: (bucket) => {
-        const id = bootedAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
+        const id = bootedAccountId ?? SINGLE_ACCOUNT_LEDGER_ID;
         if (!id) return;
         // The 429 path arms the resume lock too: without a usage chunk the
         // floor/percent context comes from the same observeQuota machinery.
@@ -948,7 +960,7 @@ export class Application {
       // Contact ATTEMPTED and failed (dead refresh token → 401 → heal
       // refused, network, upstream 5xx): record WHY on the card instead
       // of leaving it silently stale. observe()/a later success clears.
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       this.quotaTracker?.markCheckFailed(
         accountId,
         message.slice(0, 200) || "probe failed",
@@ -1110,12 +1122,7 @@ export class Application {
         const ctx = await this.quotaLockContext(accountId);
         this.quotaTracker?.markDepleted(accountId, bucket, {
           floor: ctx?.floors?.[bucket],
-          resumePercent:
-            bucket === "lite"
-              ? ctx?.resumePercent.lite
-              : bucket === "max"
-                ? ctx?.resumePercent.max
-                : ctx?.resumePercent.images,
+          resumePercent: ctx?.resumePercent[bucket],
         });
       } catch {
         this.quotaTracker?.markDepleted(accountId, bucket);
@@ -1149,7 +1156,7 @@ export class Application {
    * and core/v5/entitlements through the booted session's tokens). Runs
    * once; failures are silent — the next boot retries. */
   private async seedSingleAccountQuota(): Promise<void> {
-    const id = this.activeAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
+    const id = this.activeAccountId ?? SINGLE_ACCOUNT_LEDGER_ID;
     try {
       const uid = this.authProvider?.getUid?.();
       const accessToken = this.authProvider?.getAccessToken?.();
@@ -1383,7 +1390,7 @@ export class Application {
         await store.recordRefresh(account.id, true);
         logger.info({ accountId: account.id }, "Inactive account refreshed");
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = errorMessage(error);
         await store.recordRefresh(account.id, false, reason).catch(() => {});
         // Surface rotation deaths (Proton 400s the old refresh token
         // when the same account logs in elsewhere) on the card: the

@@ -23,6 +23,7 @@ import type { SkillSyncService, SyncedSkill } from "./skill-sync.js";
 import type { SkillCache } from "./skill-cache.js";
 import type { ConnectorRegistry } from "../connectors/registry.js";
 import { logger } from "../app/logger.js";
+import { errorMessage } from "../app/errors.js";
 
 /** Upstream USE_SKILL_TOOL_NAME / READ_SKILL_FILE_TOOL_NAME /
  * EXECUTE_SKILL_SCRIPT_TOOL_NAME (skillTool.ts). */
@@ -233,7 +234,7 @@ const asArgs = (v: unknown): string[] | undefined => {
 const parseArgs = (raw: unknown): ToolCallArgs =>
   typeof raw === "object" && raw !== null ? (raw as ToolCallArgs) : {};
 
-const errorResult = (error: string): string =>
+export const errorResult = (error: string): string =>
   JSON.stringify({ ok: false, error });
 
 // ── Loop turn building ──
@@ -393,7 +394,7 @@ async function runScript(
     }
   } catch (error) {
     return errorResult(
-      error instanceof Error ? error.message : "Script execution failed",
+      errorMessage(error, "Script execution failed"),
     );
   }
 }

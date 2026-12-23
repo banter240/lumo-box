@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import type { Server } from 'http';
-import type { AddressInfo } from 'net';
+import { listen } from '../helpers/listen.js';
 import { createResponsesRouter } from '../../src/api/routes/responses/index.js';
 import { createHealthRouter } from '../../src/api/routes/health.js';
 import { RequestQueue } from '../../src/api/queue.js';
@@ -52,12 +52,7 @@ async function createTestServerWithMetrics(): Promise<TestServer> {
   app.use(createHealthRouter(deps));
   app.use(createResponsesRouter(deps));
 
-  const server = await new Promise<Server>((resolve) => {
-    const s = app.listen(0, () => resolve(s));
-  });
-
-  const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://localhost:${port}`;
+  const { server, baseUrl } = await listen(app);
 
   return {
     server,

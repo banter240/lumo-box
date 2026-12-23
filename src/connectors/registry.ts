@@ -17,7 +17,7 @@ import {
   createMcpBackend,
   type EngineRegistry,
 } from "./engine.js";
-import { ConnectorError } from "./types.js";
+import { ConnectorError, NAMESPACE_SEP } from "./types.js";
 import { BASH_ENABLE_HINT, BUILD_ADDON_COMMAND } from "./types.js";
 import type {
   ApprovalRequest,
@@ -66,10 +66,9 @@ function savedToolPolicyOrAsk(
   toolName: string,
 ): ToolPolicy {
   const saved = engine?.savedToolPolicy?.(connectorId, toolName);
-  if (saved === "auto_approve") return "auto_approve";
-  if (saved === "disable") return "disable";
-  if (saved === "ask") return "ask";
-  return "ask";
+  return saved === "auto_approve" || saved === "disable" || saved === "ask"
+    ? saved
+    : "ask";
 }
 
 export class ConnectorRegistry {
@@ -246,7 +245,7 @@ export class ConnectorRegistry {
       .flatMap((backend) => {
         const manifest = backend.manifest(true, this.filesystemRoots);
         return manifest.tools.map((tool) => ({
-          name: `${manifest.id}__${tool.name}`,
+          name: `${manifest.id}${NAMESPACE_SEP}${tool.name}`,
           description: tool.description,
           parameters: tool.input_schema,
         }));
@@ -282,7 +281,7 @@ export class ConnectorRegistry {
     // Unknown tool names are routing errors, not policy denials.
     if (!backend.hasTool(toolName)) {
       throw new ConnectorError(
-        `Unknown tool ${connectorId}__${toolName}`,
+        `Unknown tool ${connectorId}${NAMESPACE_SEP}${toolName}`,
         "not_found",
       );
     }
@@ -301,7 +300,7 @@ export class ConnectorRegistry {
     );
     if (typeof exposure === "string" && exposure.startsWith("refuse:")) {
       throw new ConnectorError(
-        `${connectorId}__${toolName}: ${exposure.slice("refuse:".length)}`,
+        `${connectorId}${NAMESPACE_SEP}${toolName}: ${exposure.slice("refuse:".length)}`,
         "denied",
       );
     }
@@ -309,7 +308,7 @@ export class ConnectorRegistry {
     const policy = backend.policyFor(toolName);
     if (policy === "disable" || context?.read_only) {
       throw new ConnectorError(
-        `Tool ${connectorId}__${toolName} is blocked by policy`,
+        `Tool ${connectorId}${NAMESPACE_SEP}${toolName} is blocked by policy`,
         "denied",
       );
     }
@@ -344,7 +343,7 @@ export class ConnectorRegistry {
       );
       if (!approved) {
         throw new ConnectorError(
-          `Approval denied or timed out for ${connectorId}__${toolName}`,
+          `Approval denied or timed out for ${connectorId}${NAMESPACE_SEP}${toolName}`,
           "denied",
         );
       }

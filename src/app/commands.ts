@@ -10,6 +10,7 @@ import { getSyncService, getConversationStore, getAutoSyncService } from '../con
 import { markConversationPrivate, isConversationPrivate } from '../conversations/privacy.js';
 import type { AuthManager } from '../auth/index.js';
 import type { Turn } from '../lumo-client/index.js';
+import { errorMessage } from "./errors.js";
 
 /**
  * Check if a message is a command (starts with / or wakeword)
@@ -253,7 +254,7 @@ async function handleSaveCommand(params: string, context?: CommandContext): Prom
     return `Saved conversation: ${title}`;
   } catch (error) {
     logger.error({ error }, 'Failed to execute /save command');
-    return `Save failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
+    return `Save failed: ${errorMessage(error, 'Unknown error')}`;
   }
 }
 
@@ -286,7 +287,7 @@ async function handleLoadCommand(params: string, context?: CommandContext): Prom
     return `Loaded conversation: ${title}\nLocal ID: ${conversationId}\nMessages: ${messageCount}`;
   } catch (error) {
     logger.error({ error }, 'Failed to execute /load command');
-    return `Load failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
+    return `Load failed: ${errorMessage(error, 'Unknown error')}`;
   }
 }
 
@@ -303,7 +304,7 @@ async function handleRefreshTokensCommand(context?: CommandContext): Promise<str
     return 'Tokens refreshed successfully.';
   } catch (error) {
     logger.error({ error }, 'Failed to execute /refreshtokens command');
-    return `Token refresh failed: ${error instanceof Error ? error.message : 'Unknown error'}. Open /auth and log in again.`;
+    return `Token refresh failed: ${errorMessage(error, 'Unknown error')}. Open /auth and log in again.`;
   }
 }
 
@@ -340,7 +341,7 @@ async function handleUpdateCommand(params: string): Promise<string> {
     return lines.join('\n');
   } catch (error) {
     logger.error({ error }, 'Failed to execute /update command');
-    return `Update failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
+    return `Update failed: ${errorMessage(error, 'Unknown error')}`;
   }
 }
 
@@ -369,7 +370,7 @@ async function handleLogoutCommand(context?: CommandContext): Promise<string> {
     return 'Logged out successfully. Session revoked and tokens deleted.\nShutting down...';
   } catch (error) {
     logger.error({ error }, 'Failed to execute /logout command');
-    return `Logout failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
+    return `Logout failed: ${errorMessage(error, 'Unknown error')}`;
   }
 }
 

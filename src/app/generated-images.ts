@@ -18,9 +18,8 @@
  */
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
-import { tmpdir } from "os";
 import { logger } from "./logger.js";
-import { inferImageMimeType } from "../proton/image-encryption.js";
+import { imagesDir, inferImageMimeType } from "../proton/image-encryption.js";
 
 const EXT_BY_MIME: Record<string, string> = {
   "image/png": "png",
@@ -46,7 +45,7 @@ export function persistGeneratedImage(
   if (!id || !base64) return undefined;
 
   const ext = EXT_BY_MIME[inferImageMimeType(base64)] ?? "png";
-  const path = join(tmpdir(), "lumo-box-images", `${id}.${ext}`);
+  const path = join(imagesDir(), `${id}.${ext}`);
 
   try {
     if (!existsSync(path)) {

@@ -174,6 +174,37 @@ function collectTrailingRounds(turns: Turn[], max: number): CallRound[] {
 }
 
 /**
+ * Shared detector preamble: disabled below threshold, fewer than 2 turns,
+ * fewer than `threshold` trailing rounds, or a waiting tool in the streak
+ * (waiting tools never count — matched on the NAME only). All three
+ * detectors (exact / near / family) boot from this one guard so the
+ * eligibility rules cannot drift between them.
+ */
+function collectGuardRounds(turns: Turn[], threshold: number): CallRound[] | null {
+  if (threshold <= 0 || turns.length < 2) return null;
+  const rounds = collectTrailingRounds(turns, threshold);
+  if (rounds.length < threshold) return null;
+  if (rounds.some((r) => WAITING_TOOL_RE.test(r.name))) return null;
+  return rounds;
+}
+
+/** Near/family common core: all rounds name the latest tool and every
+ * pair differs only trivially. Null when the family is not uniform. */
+function buildNearRepeat(rounds: CallRound[]): NearRepeatedCall | null {
+  const [latest] = rounds;
+  const near = rounds.every(
+    (r) => r.name === latest.name && nearSameArgs(r.args, latest.args),
+  );
+  if (!near) return null;
+  return {
+    name: latest.name,
+    args: latest.args,
+    count: rounds.length,
+    argVariants: [...new Set(rounds.map((r) => r.args))],
+  };
+}
+
+/**
  * Detect a stuck loop: the trailing rounds of the history repeat one exact
  * call (same name + structurally equal arguments) `threshold` times or
  * more, and every repeated round's result is one the model can act on
@@ -189,12 +220,8 @@ export function detectRepeatedToolCall(
   turns: Turn[],
   threshold: number,
 ): RepeatedCall | null {
-  if (threshold <= 0 || turns.length < 2) return null;
-  const rounds = collectTrailingRounds(turns, threshold);
-  if (rounds.length < threshold) return null;
-
-  // Waiting tools never count — matched on the NAME only (see WAITING_TOOL_RE).
-  if (rounds.some((r) => WAITING_TOOL_RE.test(r.name))) return null;
+  const rounds = collectGuardRounds(turns, threshold);
+  if (!rounds) return null;
 
   // Every trailing round must be the identical call. Arguments compare by
   // NORMALIZED JSON (key order differences in host echoes must not mask a
@@ -332,10 +359,8 @@ export function detectNearRepeatedToolCall(
   turns: Turn[],
   threshold: number,
 ): NearRepeatedCall | null {
-  if (threshold <= 0 || turns.length < 2) return null;
-  const rounds = collectTrailingRounds(turns, threshold);
-  if (rounds.length < threshold) return null;
-  if (rounds.some((r) => WAITING_TOOL_RE.test(r.name))) return null;
+  const rounds = collectGuardRounds(turns, threshold);
+  if (!rounds) return null;
 
   const [latest] = rounds;
   // Exact repeats belong to detectRepeatedToolCall — avoid double-reporting.
@@ -345,18 +370,7 @@ export function detectNearRepeatedToolCall(
   if (exact) return null;
 
   // All rounds same tool, every pair only trivially different.
-  const variants = rounds.map((r) => r.args);
-  const near = rounds.every(
-    (r) => r.name === latest.name && nearSameArgs(r.args, latest.args),
-  );
-  if (!near) return null;
-
-  return {
-    name: latest.name,
-    args: latest.args,
-    count: rounds.length,
-    argVariants: [...new Set(variants)],
-  };
+  return buildNearRepeat(rounds);
 }
 
 // Variation-tolerant FAMILY escalation (breaker-reachable)
@@ -427,16 +441,10 @@ export function detectRepeatedFamily(
   turns: Turn[],
   threshold: number,
 ): NearRepeatedCall | null {
-  if (threshold <= 0 || turns.length < 2) return null;
-  const rounds = collectTrailingRounds(turns, threshold);
-  if (rounds.length < threshold) return null;
-  if (rounds.some((r) => WAITING_TOOL_RE.test(r.name))) return null;
+  const rounds = collectGuardRounds(turns, threshold);
+  if (!rounds) return null;
 
-  const [latest] = rounds;
-  const variants = rounds.map((r) => r.args);
-  const near = rounds.every(
-    (r) => r.name === latest.name && nearSameArgs(r.args, latest.args),
-  );
+  const near = buildNearRepeat(rounds);
   if (!near) return null;
 
   // Result signal: every round equivalent after volatile-noise masking.
@@ -448,12 +456,7 @@ export function detectRepeatedFamily(
   const kinds = new Set(rounds.map((r) => classifyResult(r.result)));
   if (kinds.has("inconclusive")) return null;
 
-  return {
-    name: latest.name,
-    args: latest.args,
-    count: rounds.length,
-    argVariants: [...new Set(variants)],
-  };
+  return near;
 }
 
 /** Breaker result for the repeated-family shape. */

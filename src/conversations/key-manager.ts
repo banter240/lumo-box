@@ -25,6 +25,7 @@ import {
 } from "../shims/uint8array-base64-polyfill.js";
 import type { SpaceId } from "./types.js";
 import type { ProtonApi } from "../lumo-client/types.js";
+import { errorMessage } from "../app/errors.js";
 
 // Unused legacy key-derivation constants removed: the divergent
 // salt/info pair ('lumo-space'/'data-enc') below never matched upstream
@@ -211,11 +212,10 @@ export class KeyManager {
 
       logger.info("KeyManager initialized successfully");
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       const errorStack = error instanceof Error ? error.stack : undefined;
       logger.error(
-        { errorMessage, errorStack },
+        { errorMessage: message, errorStack },
         "Failed to initialize KeyManager",
       );
       throw error;

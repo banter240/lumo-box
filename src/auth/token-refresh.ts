@@ -12,6 +12,7 @@ import { AUTH } from "../app/const.js";
 import { PROTON_URLS } from "../app/urls.js";
 import { logger } from "../app/logger.js";
 import type { StoredTokens } from "./types.js";
+import { errorMessage } from "../app/errors.js";
 
 interface RefreshResponse {
   AccessToken: string;
@@ -172,7 +173,7 @@ export function isRefreshDeadMessage(message: string): boolean {
  * Network / 5xx stay transient.
  */
 export function isPermanentRefreshFailure(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   if (isRefreshDeadMessage(message)) {
     // "Token refresh failed: <status>" is permanent only on rejection
     // statuses; 5xx stay transient.
