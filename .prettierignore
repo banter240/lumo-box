@@ -1,0 +1,18 @@
+# Upstream-synced trees: files here are reprocessed by scripts/upstream/*
+# (patches are recorded against raw upstream bytes). Formatting them with
+# prettier turns the patches into whole-file reformatting and breaks the
+# 3-way merge on every sync.
+packages/
+
+# Vendored upstream unit tests (rewritten by scripts/upstream/sync.sh)
+tests/upstream/
+
+# Build output and generated files
+dist/
+build/
+node_modules/
+coverage/
+
+# Project docs and data
+CHANGELOG.md
+package-lock.json
