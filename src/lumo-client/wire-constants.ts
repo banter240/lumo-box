@@ -16,6 +16,25 @@
  * to OpenAI 429/rate_limit_error). */
 export const FINISH_STATE_LIMIT_REACHED = "limit_reached" as const;
 
+/** Internal finish state for a Proton server-side intervention: the
+ * client-visible canned abort ("I ran into repeated errors while using my
+ * tools, so I had to stop. Please try rephrasing your question or try
+ * again in a moment.") arrived as ordinary assistant content with
+ * finish_state "stop". Observed 2026-12-18/19 on agent loops that fire
+ * completion requests at machine-gun tempo; context size and visible
+ * quota were far below their limits, so the likeliest upstream trigger
+ * is an invisible rate/cooldown counter. Routes translate this state to
+ * a rate-limit-shaped signal so agents STOP instead of retrying into a
+ * still-closing window. */
+export const FINISH_STATE_SERVER_THROTTLED = "server_throttled" as const;
+
+/** The canned abort phrase Proton substitutes for a real reply when its
+ * server-side throttle/intervention fires. Byte-exact: matched verbatim
+ * so we never misclassify a model quoting or discussing the sentence. */
+export const SERVER_ABORT_PHRASE =
+  "I ran into repeated errors while using my tools, so I had to stop. " +
+  "Please try rephrasing your question or try again in a moment.";
+
 /** Upstream SSE error `code` for quota exhaustion (webapp
  * MaxModelAvailability). Matched in addition to the message regex, since
  * the code is the primary signal and the message wording may drift. */

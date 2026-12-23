@@ -10,6 +10,7 @@ import { contentForLog } from "../../app/log-content.js";
 import { StreamingToolDetector } from "./streaming-tool-detector.js";
 import type { ToolSignature } from "./prefix.js";
 import { generateCallId } from "./call-id.js";
+import type { ToolWireTranslation } from "./wire-translation.js";
 import type { ParsedToolCall } from "./types.js";
 import type { OpenAIToolCall } from "../types.js";
 
@@ -44,21 +45,35 @@ export function createStreamingToolProcessor(
   emitter: StreamingToolEmitter,
   knownToolNames?: Iterable<string>,
   toolSignatures?: ToolSignature[],
+  wireTranslation?: ToolWireTranslation,
 ): StreamingToolProcessor {
+  // The detector must also execute WIRE names (desktop aliases, agent_skill)
+  // with the extra wire names; the translation then maps each detected call
+  // back into client space before it is emitted.
+  const mergedKnownNames = [
+    ...(knownToolNames ?? []),
+    ...(wireTranslation?.knownToolNames ?? []),
+  ];
   if (!hasCustomTools) {
     logger.info(
       "[tools] detector off (customTools disabled or client sent no tools[])",
     );
   } else {
-    logger.info({ known: [...(knownToolNames ?? [])] }, "[tools] detector on");
+    logger.info({ known: mergedKnownNames }, "[tools] detector on");
   }
   const detector = hasCustomTools
-    ? new StreamingToolDetector({ knownToolNames, toolSignatures })
+    ? new StreamingToolDetector({
+        knownToolNames: mergedKnownNames,
+        toolSignatures,
+      })
     : null;
   const toolCallsEmitted: OpenAIToolCall[] = [];
 
   function processToolCalls(completedToolCalls: ParsedToolCall[]): void {
-    for (const tc of completedToolCalls) {
+    for (const detected of completedToolCalls) {
+      const tc = wireTranslation
+        ? wireTranslation.resolveCall(detected)
+        : detected;
       const callId = generateCallId(tc.name, true);
       toolCallsEmitted.push({
         id: callId,

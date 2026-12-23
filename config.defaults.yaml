@@ -102,6 +102,11 @@ log:
   messageContent: false
   # If set, append one JSON line per Proton API call (no auth headers). Empty = off.
   dumpApiPath: ""
+  # Stream-lifecycle logging (OPT-IN): every SSE write (box->client) and every
+  # upstream read/end/error (box->Proton), plus a WARN whenever the
+  # client-visible "ran into repeated errors…" abort phrase shows up in a
+  # payload. Off by default; set true to enable (temporary debugging aid).
+  streamDebug: false
 
 # Shared Conversations Configuration (can be overridden in server/cli sections)
 # Note: In-memory conversation storage is always active regardless of sync settings
@@ -339,24 +344,36 @@ server:
     concurrency: "staggered"
     # Minimum time between the dispatch of two consecutive requests (ms)
     minIntervalMs: 750
+    # Hard floor between "the reply/tool result arrived" and the next
+    # dispatch (ms), measured from now — applies even after a long thinking
+    # phase where the dispatch-to-dispatch interval is already satisfied.
+    # 0 = off.
+    minReplyDelayMs: 400
+    # Minimum gap between the user's own messages (a prompt, a queued
+    # message), in ms. User turns pay only this gap plus the skewed jitter —
+    # no reading/typing/long-pause simulation; the very first dispatch of a
+    # lane (new chat, box start) pays nothing at all.
+    userTurnGapMs: 2000
     # Random extra delay before each request (ms). jitterSkew > 1 biases the
     # draw toward the minimum: mostly short waits, occasional longer ones.
+    # Human-authored requests (user turns, titles) only — machine-fed turns
+    # (tool-result continuations, bounces) pay the processing pause instead.
     minJitterMs: 250
-    maxJitterMs: 2000
+    maxJitterMs: 1500
     # 1 = uniform spread; 1.5-2 feels human (mostly quick, rare dawdle)
     jitterSkew: 1.6
     # Chance that a request waits out a rare "got distracted" pause,
     # drawn uniformly from [longPauseMinMs, longPauseMaxMs]
     longPauseChance: 0.02
-    longPauseMinMs: 4000
-    longPauseMaxMs: 12000
+    longPauseMinMs: 3000
+    longPauseMaxMs: 8000
     readingPause:
       # Wait as if skimming the previous reply before sending the next request
       enabled: true
       # Simulated reading speed (chars per second)
-      charsPerSec: 120
+      charsPerSec: 150
       # Cap for the reading wait (ms)
-      maxMs: 2500
+      maxMs: 1500
     typingPause:
       # Wait as if typing the outgoing message before it is sent. Capped
       # tight: the message usually arrives typed or pasted already, so the
@@ -366,14 +383,14 @@ server:
       # Simulated typing speed (chars per second)
       charsPerSec: 200
       # Cap for the typing wait (ms)
-      maxMs: 2500
+      maxMs: 1500
     processingPause:
       # Machine-fed turns (bounces, tool-result continuations) get no typing
-      # pause — nobody types those. They still pay a short uniform "glance at
-      # the result and react" pause so their gaps are not unpaced either.
+      # pause — nobody types those. They pay only this short pause: the human
+      # jitter is skipped for them, the floors below still apply.
       enabled: true
-      minMs: 500
-      maxMs: 2500
+      minMs: 300
+      maxMs: 600
     identitySwitch:
       # Cross-identity hop delay: the first dispatch on an identity that has
       # never served waits this long (triangular draw) when another account
@@ -381,18 +398,24 @@ server:
       # accounts within the same instant. Covers every hop origin (wall
       # migration, balanced drain, failback, manual switch) at one place.
       enabled: true
-      minMs: 3000
-      maxMs: 8000
+      minMs: 1500
+      maxMs: 4000
     burst:
       # Humans chat in bursts: quick replies in an active exchange, a longer
       # wait when a fresh exchange starts after idle time.
       enabled: true
       # Idle time that ends a burst (ms)
       gapMs: 180000
-      # Reduced minimum interval inside an active burst (ms)
-      activeIntervalMs: 400
+      # Reduced minimum interval inside an active burst (ms). Thinking
+      # latency is usually far longer; the floor only bites on fast
+      # back-to-back tool rounds.
+      activeIntervalMs: 600
       # Extra "sat back down" delay when a burst resumes after idle (ms)
-      resumeDelayMs: 4000
+      resumeDelayMs: 1500
+    # Post-throttle lane cooldown (opt-in, ms). When the canned abort is
+    # detected, the affected lane pauses all dispatches for this window.
+    # 0 = detection only (recommended until the upstream trigger is known).
+    throttleCooldownMs: 0
     retry:
       # Back off and retry when Proton answers with 429/5xx, instead of
       # letting an agent loop re-dispatch immediately.
@@ -500,7 +523,9 @@ server:
     # Desktop surface emulation. lumo-box renames OpenCode tools to the wire
     # names the Lumo Desktop advertises (shell→bash__run, read→filesystem__fs_read, ...)
     # so models trained on the desktop surface recognize them. Both knobs are
-    # measurable switches: set them off and the wire speaks pure OpenCode names.
+    # measurable switches: set them off and the outbound wire speaks pure OpenCode
+    # names. Inbound is unaffected: desktop reflex names still resolve to the
+    # internal tool when that client tool is offered in the request.
     desktop:
       # The four exact renames (bash__run, filesystem__fs_read/fs_write/fs_edit)
       # including inbound reverse mapping and snake_case arg repair.

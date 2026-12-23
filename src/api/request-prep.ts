@@ -45,7 +45,9 @@ import type {
   FallbackStore,
 } from "../conversations/index.js";
 import {
+  CODE_MODE_EXECUTOR_DESCRIPTION_ADDON,
   CODE_MODE_HINT_INSTRUCTION,
+  enrichCodeModeExecutorDescriptions,
   hasCodeModeExecutor,
 } from "./tools/code-mode-hint.js";
 import { getTerseConfig } from "../app/config.js";
@@ -358,6 +360,17 @@ export function prepareToolsAndInstructions(
   const nativeMode = getCustomToolsConfig().mode === "native";
 
   if (nativeMode && effective && effective.length > 0) {
+    // Schema-channel code-mode enrichment (cf. the instruction hint below):
+    // the enumeration contract rides the execute tool's OWN description —
+    // the channel the desktop goldstandard uses for its tool catalogs
+    // (connectors.ts carries the deferred-tool catalog inside the
+    // tool_search__search_tools description). Mechanical wording only, no
+    // claims about session composition.
+    const effectiveFinal =
+      hasCodeModeExecutor(effective) &&
+      getCustomToolsConfig().codeModeExecutorDescription !== false
+        ? enrichCodeModeExecutorDescriptions(effective)
+        : effective;
     // Structured tools ride the request; injected text is the client/system
     // instructions plus native-mode module prompts, never the legacy
     // JSON-in-text protocol boilerplate.
@@ -380,7 +393,7 @@ export function prepareToolsAndInstructions(
       clientInstructions,
     );
     return {
-      tools: effective,
+      tools: effectiveFinal,
       instructions: appendInstructions(
         clientInstructions,
         buildNativeModuleInstructions(),
@@ -390,7 +403,7 @@ export function prepareToolsAndInstructions(
         extraInstructions,
       ),
       injectInto: resolveInjectInto(0),
-      clientTools: effective.map((tool) => ({
+      clientTools: effectiveFinal.map((tool) => ({
         type: "function",
         function: {
           name: tool.function.name,

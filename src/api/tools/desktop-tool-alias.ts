@@ -111,13 +111,32 @@ export function toDesktopWireName(name: string): string | undefined {
 /**
  * Inbound: internal name for a desktop wire name, resolved against the
  * reverse map of the tools ACTUALLY advertised on this request
- * (buildDesktopAliasReverseMap). Unknown names pass through untouched.
+ * (buildDesktopAliasReverseMap). When the per-request map has no entry,
+ * fall back to the static inverse of DESKTOP_TOOL_ALIASES: desktop-trained
+ * models emit these names as a first reflex even when this particular
+ * request did not advertise them (fresh session, tool list changed), and a
+ * pass-through would be a guaranteed dead call ("No tool named … available").
+ * The fallback is a fixed four-entry table (no side effects) and does NOT
+ * change outbound advertisement or the legacy pin. `allowedInternal` (the
+ * client-space names offered in THIS request) gates it: the static fallback
+ * only fires when the internal counterpart is actually offered, so a client
+ * tool that legitimately bears a desktop wire name is never hijacked.
+ * Unknown names still pass through untouched.
  */
 export function fromDesktopWireName(
   wireName: string,
   reverseMap: ReadonlyMap<string, string>,
+  allowedInternal?: ReadonlySet<string>,
 ): string {
-  return reverseMap.get(wireName) ?? wireName;
+  const mapped = reverseMap.get(wireName);
+  if (mapped !== undefined) return mapped;
+  const fallback = DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE.get(wireName);
+  if (fallback === undefined) return wireName;
+  // Static fallback only when the internal counterpart is actually part of
+  // this request's client tools — otherwise a client tool that legitimately
+  // bears a desktop wire name would be hijacked (aliases off / generic client).
+  if (allowedInternal && !allowedInternal.has(fallback)) return wireName;
+  return fallback;
 }
 
 /** Route a desktop fs_search frame to (target tool, translated args).
@@ -180,7 +199,9 @@ function fsSearchEnabled(
   if (effective === "off") return false;
   if (effective === "on") {
     // Explicit on: trust the operator; still need the targets to route to.
-    const names = new Set((tools ?? []).map((t) => t?.function?.name ?? t?.name));
+    const names = new Set(
+      (tools ?? []).map((t) => t?.function?.name ?? t?.name),
+    );
     return names.has("glob") && names.has("grep");
   }
   // auto: same availability rule, less the config ceremony.
@@ -240,6 +261,19 @@ export function buildDesktopAliasReverseMap(
 const DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE: ReadonlyMap<string, string> = new Map(
   [...DESKTOP_TOOL_ALIASES].map(([internal, wire]) => [wire, internal]),
 );
+
+/** The static desktop wire names (inverse table keys), i.e. every name the
+ * fallback in fromDesktopWireName understands. */
+export function staticDesktopWireNames(): string[] {
+  return [...DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE.keys()];
+}
+
+/** Static desktop wire name → internal name, undefined for non-alias names
+ * (the table behind the fromDesktopWireName fallback). Callers that must
+ * stay generic gate this on the internal tool actually being requested. */
+export function staticDesktopAliasTarget(wireName: string): string | undefined {
+  return DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE.get(wireName);
+}
 
 /**
  * Inbound argument repair: translate desktop snake_case keys to their

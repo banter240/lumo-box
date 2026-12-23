@@ -29,6 +29,63 @@ interface PacerLane {
  * state (incl. swap survival) behaves exactly as the former globals. */
 export const PACER_DEFAULT_LANE = "default";
 
+/** Post-throttle cooldown, per lane (OPT-IN). When Proton's server-side
+ * throttle fires (the canned "repeated errors" abort), this lane pauses
+ * ALL dispatches for the configured window. `pacing.throttleCooldownMs`
+ * (default 0) gates it: 0 = detection only, no blocking — the cooldown
+ * is reactive, so it mainly prevents the agent's immediate blind retry,
+ * never the first hit. */
+
+/** Lane → epoch until which dispatches are blocked by a throttle hit. */
+const throttleUntil = new Map<string, number>();
+
+/** Mark a lane as throttled: block its dispatches for the cooldown. */
+/** Skewed jitter shared by every pacing branch: exponent > 1 yields mostly
+ * short delays with rare long ones. */
+function jitterOf(cfg: {
+  minJitterMs: number;
+  maxJitterMs: number;
+  jitterSkew: number;
+}): number {
+  const jitterRange = Math.max(0, cfg.maxJitterMs - cfg.minJitterMs);
+  return cfg.minJitterMs + jitterRange * Math.random() ** cfg.jitterSkew;
+}
+
+/** Lane bookkeeping after a dispatch: the default lane's timestamps are
+ * read directly (lane.lastDispatchAt), so only aux lanes mirror into the
+ * cross-lane hop window. */
+function noteLaneDispatch(laneKey: string, earliest: number): void {
+  if (laneKey === PACER_DEFAULT_LANE) return;
+  lastAnyLaneDispatchAt = Math.max(lastAnyLaneDispatchAt, earliest);
+}
+
+export function markThrottled(laneKey = PACER_DEFAULT_LANE): void {
+  const cooldownMs = getPacingConfig().throttleCooldownMs ?? 0;
+  if (cooldownMs <= 0) {
+    logger.warn(
+      { laneKey },
+      "Server-side throttle suspected: detection only (throttleCooldownMs=0)",
+    );
+    return;
+  }
+  const until = Date.now() + cooldownMs;
+  throttleUntil.set(laneKey, until);
+  logger.warn(
+    { laneKey, cooldownMs, until: new Date(until).toISOString() },
+    "Server-side throttle suspected: pausing this lane's dispatches",
+  );
+}
+
+/** Earliest allowed dispatch considering an active throttle cooldown. */
+function throttleFloor(laneKey: string, now: number): number {
+  const until = throttleUntil.get(laneKey);
+  if (until === undefined || until <= now) {
+    if (until !== undefined) throttleUntil.delete(laneKey);
+    return 0;
+  }
+  return until;
+}
+
 const lanes = new Map<string, PacerLane>();
 
 /** Cross-identity hop bookkeeping: the most recent dispatch time across
@@ -154,6 +211,12 @@ export function computePacingDelay(
   if (!cfg.enabled) return 0;
   const lane = laneState(laneKey);
 
+  // Active throttle cooldown: block unconditionally (even with pacing
+  // disabled the intervention window must hold — pacing.off means "no
+  // human simulation", not "hammer the server during a cooldown").
+  const throttled = throttleFloor(laneKey, now);
+  if (throttled > now) return throttled - now;
+
   // Cross-identity hop delay: the FIRST dispatch on a cold lane (an
   // identity that has never served this process) pays a randomized
   // human wait when another identity fired recently — a profile switch
@@ -194,36 +257,39 @@ export function computePacingDelay(
   if (cfg.burst.enabled && lane.lastDispatchAt > 0 && !inBurst)
     lane.nextSlot = 0;
 
-  // Skewed jitter: exponent > 1 yields mostly short delays with rare long
-  // ones, closer to human reaction times than a uniform spread.
-  const jitterRange = Math.max(0, cfg.maxJitterMs - cfg.minJitterMs);
-  const jitter =
-    cfg.minJitterMs + jitterRange * Math.random() ** cfg.jitterSkew;
-  let delay = jitter;
+  // User-authored turns (a prompt, a queued message): the user drives the
+  // timing, so no human-simulation theater — only the skewed jitter plus a
+  // simple minimum gap between the user's own messages. A cold lane (new
+  // chat, box start) pays nothing at all: the prompt goes out immediately.
+  const jitter = jitterOf(cfg);
 
   if (plan.kind === "user") {
+    if (lane.lastDispatchAt === 0) {
+      lane.lastDispatchAt = now;
+      lane.nextSlot = now + cfg.minIntervalMs;
+      noteLaneDispatch(laneKey, now);
+      return 0;
+    }
+    let userDelay = jitter;
     // Rare "got distracted" pause.
     if (Math.random() < cfg.longPauseChance) {
       const pauseRange = Math.max(0, cfg.longPauseMaxMs - cfg.longPauseMinMs);
-      delay += cfg.longPauseMinMs + Math.random() * pauseRange;
+      userDelay += cfg.longPauseMinMs + Math.random() * pauseRange;
     }
-
     // Simulated reading: a human skims the previous reply before continuing
-    // — at varying speed, and sometimes just glances past it. A fixed
-    // length-to-delay ratio would correlate perfectly with reply size.
+    // — at varying speed, and sometimes just glances past it.
     if (cfg.readingPause.enabled && lane.lastResponseChars > 0) {
       if (Math.random() >= cfg.noise.skipReadingChance) {
         const speed =
           cfg.readingPause.charsPerSec *
           (1 + triangular() * cfg.noise.speedJitterFraction);
-        delay += Math.min(
+        userDelay += Math.min(
           (lane.lastResponseChars / speed) * 1000,
           cfg.readingPause.maxMs,
         );
       }
       lane.lastResponseChars = 0; // consumed either way
     }
-
     // Simulated typing: the outgoing message is typed before it is sent,
     // occasionally pasted instead.
     if (cfg.typingPause.enabled && plan.typingChars > 0) {
@@ -231,13 +297,31 @@ export function computePacingDelay(
         const speed =
           cfg.typingPause.charsPerSec *
           (1 + triangular() * cfg.noise.speedJitterFraction);
-        delay += Math.min(
+        userDelay += Math.min(
           (plan.typingChars / speed) * 1000,
           cfg.typingPause.maxMs,
         );
       }
     }
-  } else if (plan.kind === "machine" && cfg.processingPause.enabled) {
+    userDelay = Math.max(0, userDelay * (1 + triangular() * cfg.noise.sigma));
+    const gap = cfg.userTurnGapMs ?? 0;
+    const earliest = Math.max(
+      lane.nextSlot,
+      Math.round(lane.lastDispatchAt + gap),
+      Math.round(now + userDelay),
+    );
+    lane.lastDispatchAt = earliest;
+    lane.nextSlot = earliest + cfg.minIntervalMs;
+    noteLaneDispatch(laneKey, earliest);
+    return Math.max(0, earliest - now);
+  }
+
+  // Skewed jitter: exponent > 1 yields mostly short delays with rare long
+  // ones, closer to human reaction times than a uniform spread. Human and
+  // aux (title) requests only — machine-fed turns use the processing pause.
+  let delay = plan.kind === "machine" ? 0 : jitter;
+
+  if (plan.kind === "machine" && cfg.processingPause.enabled) {
     // Machine-fed continuations: glance at the tool result / bounce feedback,
     // then continue. Short uniform pause — real reasoning happens server-side
     // (Lumo's own latency), so proportional scaling would be pure theater.
@@ -261,12 +345,22 @@ export function computePacingDelay(
   // Jitter the enforced interval itself: under sustained load the observed
   // gaps would otherwise pile up on one exact value, which no human does.
   const intervalJitter = 1 + triangular() * cfg.noise.intervalJitterFraction;
+
+  // Hard floor from "reply/tool result arrived" (now) to the next dispatch:
+  // the dispatch-to-dispatch interval can be satisfied long ago (a thinking
+  // phase of 30s), so an instant tool round would otherwise fire right after
+  // the reply lands. Never wait less than minReplyDelayMs from now.
+  // Cold start exempt: the lane's very first dispatch has no reply behind
+  // it — the user's prompt goes out without an artificial head-start wait.
+  const minReplyDelay = cfg.minReplyDelayMs ?? 0;
+  if (minReplyDelay > 0 && lane.lastDispatchAt > 0)
+    delay = Math.max(delay, Math.round(minReplyDelay * intervalJitter));
+
   const minInterval = Math.max(
     1,
     Math.round(
-      (inBurst
-        ? Math.min(cfg.minIntervalMs, cfg.burst.activeIntervalMs)
-        : cfg.minIntervalMs) * intervalJitter,
+      (inBurst ? cfg.burst.activeIntervalMs : cfg.minIntervalMs) *
+        intervalJitter,
     ),
   );
   if (cfg.concurrency === "parallel") {
@@ -303,8 +397,7 @@ export function computePacingDelay(
     );
     lane.lastDispatchAt = Math.max(lane.lastDispatchAt, earliest);
     lane.nextSlot = Math.max(lane.nextSlot, earliest + minInterval);
-    if (laneKey !== PACER_DEFAULT_LANE)
-      lastAnyLaneDispatchAt = Math.max(lastAnyLaneDispatchAt, earliest);
+    noteLaneDispatch(laneKey, earliest);
     return Math.max(0, earliest - now);
   }
 
@@ -317,8 +410,7 @@ export function computePacingDelay(
   const earliest = Math.max(floor, Math.round(now + delay));
   lane.nextSlot = earliest + minInterval;
   lane.lastDispatchAt = earliest;
-  if (laneKey !== PACER_DEFAULT_LANE)
-    lastAnyLaneDispatchAt = Math.max(lastAnyLaneDispatchAt, earliest);
+  noteLaneDispatch(laneKey, earliest);
   return Math.max(0, earliest - now);
 }
 

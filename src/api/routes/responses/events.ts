@@ -1,18 +1,24 @@
 import { Response } from 'express';
 import { randomUUID } from 'crypto';
 import { ResponseStreamEvent, OpenAIResponse } from '../../types.js';
+import { sseWrite, streamDebug } from '../../../app/stream-debug.js';
 
 export class ResponseEventEmitter {
   private res: Response;
+  private label = 'responses';
   private sequenceNumber: number = 0;
 
   constructor(res: Response) {
     this.res = res;
   }
 
+  setDebugLabel(label: string): void {
+    this.label = label;
+  }
+
   private emit(event: ResponseStreamEvent): void {
-    this.res.write(`event: ${event.type}\n`);
-    this.res.write(`data: ${JSON.stringify(event)}\n\n`);
+    sseWrite(this.res, this.label, `event: ${event.type}\n`);
+    sseWrite(this.res, this.label, `data: ${JSON.stringify(event)}\n\n`);
   }
 
   private baseResponseObject(responseId: string, createdAt: number, model: string): Partial<OpenAIResponse> {
@@ -226,6 +232,11 @@ export class ResponseEventEmitter {
   }
 
   emitError(error: Error): void {
+    streamDebug(`${this.label}.emitError`, {
+      message: error.message,
+      name: error.name,
+      stack: error.stack?.split('\n').slice(0, 4),
+    });
     this.emit({
       type: 'error',
       code: 'server_error',

@@ -96,6 +96,7 @@ const logConfigSchema = z.object({
   filePath: z.string(),
   messageContent: z.boolean(),
   dumpApiPath: z.string(),
+  streamDebug: z.boolean(),
 });
 
 const conversationsConfigSchema = z.object({
@@ -138,6 +139,10 @@ const customToolsConfigSchema = z.object({
   // code-mode executor tool (OpenCode). Costs ~60 tokens only for those
   // requests; false disables the hint entirely.
   codeModeHint: z.boolean().optional().default(true),
+  // Schema-channel sibling of codeModeHint: appends the enumeration
+  // contract to the execute tool's description (goldstandard channel),
+  // instead of relying on instructions alone.
+  codeModeExecutorDescription: z.boolean().optional().default(true),
   legacy: z
     .object({ instructions: customToolsInstructionsSchema.optional() })
     .optional(),
@@ -152,8 +157,9 @@ const customToolsConfigSchema = z.object({
     .optional(),
   // Desktop surface emulation (native mode only): rename OpenCode tools to
   // the wire names the Lumo Desktop advertises and optionally synthesize its
-  // unified search tool. Both are measurable switches — set off and the wire
-  // speaks pure OpenCode names. See src/api/tools/desktop-tool-alias.ts.
+  // unified search tool. Both are measurable switches — set off and the
+  // outbound advertisement speaks pure OpenCode names (inbound reflex-name
+  // resolution is unaffected). See src/api/tools/desktop-tool-alias.ts.
   desktop: z
     .object({
       aliases: z.enum(["on", "off"]).optional().default("on"),
@@ -472,6 +478,13 @@ const pacingConfigSchema = z
     // dispatches never collide on the same millisecond.
     concurrency: z.enum(["staggered", "parallel"]),
     minIntervalMs: z.number().int().min(0),
+    // Hard floor from "reply/tool result arrived" to the next dispatch (ms),
+    // measured from now — applies even when the dispatch-to-dispatch
+    // interval is already satisfied by a long thinking phase. 0 = off.
+    minReplyDelayMs: z.number().int().min(0).optional(),
+    /** Minimum gap between the user's own messages (prompt, queued
+     * message), ms. User turns pay only this gap plus jitter. */
+    userTurnGapMs: z.number().int().min(0).optional(),
     minJitterMs: z.number().int().min(0),
     maxJitterMs: z.number().int().min(0),
     // Exponent shaping the jitter draw: >1 = mostly short, rare long waits
@@ -511,6 +524,8 @@ const pacingConfigSchema = z
       activeIntervalMs: z.number().int().min(0),
       resumeDelayMs: z.number().int().min(0),
     }),
+    /** Post-throttle lane cooldown (opt-in, ms). 0 = detection only. */
+    throttleCooldownMs: z.number().int().min(0).optional(),
     retry: z.object({
       maxAttempts: z.number().int().min(0).max(10),
       initialDelayMs: z.number().int().min(0),

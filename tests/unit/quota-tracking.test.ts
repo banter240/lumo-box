@@ -73,6 +73,34 @@ describe("QuotaTracker", () => {
     expect(t.snapshot("a1").buckets.lite.resumeTarget).toBeNull();
   });
 
+  it("recomputes a lock armed before the official total was known (fresh depleted Visionary)", () => {
+    const t = makeTracker();
+    // Fresh account added already depleted: first probe sees max=0 and
+    // arms the lock BEFORE the entitlements explorer has fed a total.
+    t.observe("a1", { max: 0 }, { resumePercent: { max: 40 } });
+    expect(t.isBucketLocked("a1", "max")).toBe(true);
+    expect(t.snapshot("a1").buckets.max.resumeTarget).toBe(1);
+    // Explorer arrives with the Visionary total: target must follow to
+    // 40% of 1000 = 400, not stay stuck at floor+1.
+    t.observeOfficialTotals("a1", { max: 1000, lite: 1000, images: 200 });
+    expect(t.snapshot("a1").buckets.max.resumeTarget).toBe(400);
+    // A later observation's floor/pct change also retargets a standing lock.
+    t.observe(
+      "a1",
+      { max: 0 },
+      { floors: { max: 5 }, resumePercent: { max: 50 } },
+    );
+    expect(t.snapshot("a1").buckets.max.resumeTarget).toBe(500);
+  });
+
+  it("recomputes from the high-water mark when the lock armed before it was set", () => {
+    const t = makeTracker();
+    t.markDepleted("a1", "max", { resumePercent: 40 });
+    expect(t.snapshot("a1").buckets.max.resumeTarget).toBe(1);
+    t.observeOfficialTotals("a1", { max: 869 });
+    expect(t.snapshot("a1").buckets.max.resumeTarget).toBe(348);
+  });
+
   it("locks on real 429 depletion even without a floor", () => {
     const t = makeTracker();
     t.observeOfficialTotals("a1", { max: 869 });

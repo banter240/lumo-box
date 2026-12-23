@@ -428,7 +428,7 @@ const COPY: Record<string, FieldCopy> = {
   "server.customTools.desktop.aliases": {
     label: "Desktop tool names",
     hint: "Advertise OpenCode tools under the Lumo Desktop wire names (bash__run, filesystem__fs_read, ...).",
-    more: "The Lumo Desktop advertises its connector tools as <connector>__<tool> (bash__run, filesystem__fs_read/fs_write/fs_edit). Models trained on the desktop surface recognize those names; OpenCode speaks shell/read/write/edit. On: rename outbound and map back inbound (native mode only). Off: the wire speaks pure OpenCode names — flip it to measure which works better. Legacy mode is never affected.",
+    more: "The Lumo Desktop advertises its connector tools as <connector>__<tool> (bash__run, filesystem__fs_read/fs_write/fs_edit). Models trained on the desktop surface recognize those names; OpenCode speaks shell/read/write/edit. On: rename outbound and map back inbound (native mode only). Off: the outbound advertisement speaks pure OpenCode names — flip it to measure which works better. Inbound is unchanged either way: a desktop reflex name (bash__run, …) still resolves to shell/read/write/edit when that client tool is part of the request, so a model trained on the desktop surface never produces a dead call. Legacy mode is never affected.",
     choices: ["on", "off"],
   },
   "server.customTools.desktop.fsSearch": {
@@ -574,6 +574,17 @@ const COPY: Record<string, FieldCopy> = {
     hint: "If set, append one JSON line per Proton API call (no auth headers). Empty = off.",
     more: "Relative to BOX_HOME, or empty. Each Proton call becomes one JSON line without cookies or auth headers. Useful when a 400/422 needs the raw body.",
     examples: sample("proton-api.jsonl"),
+  },
+  "log.streamDebug": {
+    label: "Stream debug logging (opt-in)",
+    hint: "Log every SSE write and upstream stream read/end/error, plus a warning when the client abort phrase appears in a payload.",
+    more: "Off by default — temporary debugging aid. When enabled, lines are emitted at info level (does not need log.level=debug), each tagged [stream] with the request label (chatcmpl:…/responses:…). The abort-phrase warning stays active even when this is off.",
+  },
+  "server.pacing.throttleCooldownMs": {
+    label: "Post-throttle cooldown",
+    hint: "Pause a lane's dispatches for this long after the upstream abort phrase is detected (ms).",
+    more: "Opt-in: 0 (default) logs the detection but never blocks. The cooldown is reactive — it prevents the agent's immediate blind retry, never the first hit. Set e.g. 120000 for a 2-minute quiet window once the trigger is understood.",
+    examples: sample("0"),
   },
   "conversations.databasePath": {
     label: "Conversation database path",
@@ -868,6 +879,18 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Minimum gap between the dispatch of two consecutive Proton requests.",
     examples: sample("750"),
   },
+  "server.pacing.minReplyDelayMs": {
+    label: "Minimum delay after a reply (ms)",
+    hint: "Hard floor between the reply/tool result arriving and the next dispatch, measured from now.",
+    more: "The dispatch-to-dispatch interval is already satisfied after a long thinking phase (e.g. 30s), so an instant tool round would fire right after the reply lands. This floor never lets the next request go out sooner than this after the reply arrived. 0 = off.",
+    examples: sample("1000"),
+  },
+  "server.pacing.userTurnGapMs": {
+    label: "User message gap (ms)",
+    hint: "Minimum gap between the user's own messages (a prompt, a queued message).",
+    more: "User turns pay only this gap plus the jitter — no reading/typing/long-pause simulation, because the user drives the timing. The very first dispatch of a lane (new chat, box start) pays nothing at all. 0 = no extra gap.",
+    examples: sample("2000"),
+  },
   "server.pacing.minJitterMs": {
     label: "Jitter minimum (ms)",
     hint: "Lower bound of the random extra delay before each request.",
@@ -970,9 +993,10 @@ const COPY: Record<string, FieldCopy> = {
     examples: sample("180000"),
   },
   "server.pacing.burst.activeIntervalMs": {
-    label: "Active-burst interval (ms)",
-    hint: "Relaxed minimum interval used while a burst is active.",
-    examples: sample("400"),
+    label: "Active-burst minimum interval",
+    hint: "Minimum spacing between consecutive requests inside an active burst (ms).",
+    more: "Agent tool rounds dispatch back-to-back; this floor keeps each round at least this far apart (dispatch-to-dispatch). Thinking latency is usually far longer, so the floor only bites on fast back-to-back turns. Default 1500 (raised from 400 after the 2026-12-18 upstream throttles).",
+    examples: sample("1500"),
   },
   "server.pacing.burst.resumeDelayMs": {
     label: "Burst resume delay (ms)",

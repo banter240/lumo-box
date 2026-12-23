@@ -142,7 +142,11 @@ export type { LumoModelTier };
 
 /** Terminal states of a completion; maps to OpenAI finish_reason. */
 export type FinishState =
-  "stop" | "length" | "content_filter" | "limit_reached";
+  | "stop"
+  | "length"
+  | "content_filter"
+  | "limit_reached"
+  | "server_throttled";
 
 /**
  * Usage/limit info from the chat/completions `usage` SSE chunk.

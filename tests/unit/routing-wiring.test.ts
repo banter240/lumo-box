@@ -159,6 +159,7 @@ interface WiringHarness {
         excludeId: string | null;
         bucket: QuotaBucketName;
         round: number;
+        preferPrimaryWithin?: number;
       },
     ) => AccountMeta | undefined;
     checkQuotaFloor: (
@@ -169,7 +170,7 @@ interface WiringHarness {
       bucket: string;
       remaining: number | null;
     } | null>;
-    maybeRebalanceAfterTurn: () => void;
+    maybeRebalanceAfterTurn: (tier?: string) => void;
   };
   activateServing: ReturnType<typeof vi.fn>;
   probe: ReturnType<typeof vi.fn>;
@@ -193,6 +194,10 @@ function makeHarness(opts: {
   };
   tracker: QuotaTracker;
   probeResult?: Record<string, number | null> | null;
+  /** Pre-satisfy the balance hold counter (bucket keys + __account)
+   * with the initial holders, so a test exercises the DRAIN decision
+   * itself rather than the anti-ping-pong hold. Default ON. */
+  primeHold?: boolean;
 }): WiringHarness {
   maConfig = {
     ...maConfig,
@@ -242,6 +247,20 @@ function makeHarness(opts: {
   };
 
   const server = new APIServer(fakeApp as unknown as Application);
+  if (opts.primeHold !== false) {
+    const m = new Map<string, { id: string; served: number }>();
+    for (const [b, id] of Object.entries({
+      max: opts.serving?.max ?? null,
+      lite: opts.serving?.lite ?? null,
+      images: opts.serving?.images ?? null,
+      __account: opts.activeId ?? null,
+    })) {
+      if (id) m.set(b, { id, served: 10_000 });
+    }
+    (
+      server as unknown as { balanceServedBy: Map<string, { id: string; served: number }> }
+    ).balanceServedBy = m;
+  }
   const priv = server as unknown as WiringHarness["priv"];
   return { priv, activateServing, probe };
 }
@@ -488,14 +507,11 @@ describe("bucketRebalanceAfterTurn (via maybeRebalanceAfterTurn, queue idle)", (
     );
   });
 
-  it("balanced primary-leader eligibility: a primary leading the holder but short of the threshold still drains home (primary never blocks the drain)", async () => {
-    // Ledger: holder 100, primary 130, no other candidates. The
-    // fuzzed threshold (40–60) is NOT met by the 30-message lead —
-    // the old tautology (topRem >= topRem - threshold) admitted the
-    // primary here only vacuously; the intended rule is the account
-    // mode's mirror: the primary is eligible when it is at worst one
-    // threshold BELOW the holder. Here it LEADS, so the pointer must
-    // move home regardless of the fuzz draw.
+  it("balanced: a sub-threshold lead does not switch, not even for the primary (no flap guard exceptions)", async () => {
+    // Holder 100, primary 130: a 30-lead is below EVERY fuzzed
+    // threshold draw (40–60), so the pointer must stay — the old
+    // primary exception (topRem >= holderRem - threshold) admitted
+    // lead-0/5/6 hops and caused the observed flapping. Gone.
     const tracker = makeTracker({
       [ACC_HOLDER]: { snap: snap(100) },
       [ACC_PRIMARY]: { snap: snap(130) },
@@ -514,7 +530,7 @@ describe("bucketRebalanceAfterTurn (via maybeRebalanceAfterTurn, queue idle)", (
     h.priv.maybeRebalanceAfterTurn();
     await settle();
 
-    expect(h.activateServing).toHaveBeenCalledWith("max", ACC_PRIMARY);
+    expect(h.activateServing).not.toHaveBeenCalled();
   });
 
   it("balanced with primary tiebreak: primary within one threshold window below the leader AND beating the holder → primary wins", async () => {
@@ -544,6 +560,123 @@ describe("bucketRebalanceAfterTurn (via maybeRebalanceAfterTurn, queue idle)", (
 
     expect(h.activateServing).toHaveBeenCalledWith("max", ACC_PRIMARY);
     expect(h.activateServing).not.toHaveBeenCalledWith("max", ACC_LEADER);
+  });
+
+  it("balanced same-range: primary slightly BELOW the top secondary wins the pool (LU 1913, SE 1914, RA 1912 -> RA)", async () => {
+    // The user's canonical scenario: three accounts in the same range
+    // — the window (balanceThreshold/2, 20–30) swallows the 1-2
+    // message differences, and the default takes the pool instead of
+    // the pool drifting to whichever secondary is momentarily max.
+    const tracker = makeTracker({
+      [ACC_HOLDER]: { snap: snap(100) },
+      [ACC_LEADER]: { snap: snap(1914) },
+      [ACC_SURVIVOR]: { snap: snap(1913) },
+      [ACC_PRIMARY]: { snap: snap(1912) },
+    });
+    const accounts = [
+      account(ACC_HOLDER),
+      account(ACC_LEADER),
+      account(ACC_SURVIVOR),
+      account(ACC_PRIMARY, { primary: true }),
+    ];
+    const h = makeHarness({
+      strategy: "balanced",
+      accounts,
+      tracker,
+      serving: { max: ACC_HOLDER },
+    });
+
+    h.priv.maybeRebalanceAfterTurn();
+    await settle();
+
+    expect(h.activateServing).toHaveBeenCalledWith("max", ACC_PRIMARY);
+    expect(h.activateServing).not.toHaveBeenCalledWith("max", ACC_LEADER);
+  });
+
+  it("anti ping-pong: a freshly moved bucket pointer must serve MIN_BALANCE_HOLD_TURNS before the next balanced drain", async () => {
+    // Unprimed harness: the holder starts at served=1 (first observed
+    // turn). Even a huge lead (800 vs 100) must NOT move the pointer —
+    // the hold outranks the threshold lead.
+    const tracker = makeTracker({
+      [ACC_HOLDER]: { snap: snap(100) },
+      [ACC_LEADER]: { snap: snap(800) },
+    });
+    const accounts = [account(ACC_HOLDER), account(ACC_LEADER)];
+    const h = makeHarness({
+      strategy: "balanced",
+      accounts,
+      tracker,
+      serving: { max: ACC_HOLDER },
+      primeHold: false,
+    });
+
+    // Turn 1 already counted by the constructor-less boot: simulate the
+    // served turns the holder needs (9 more to reach MIN_BALANCE_HOLD_TURNS=10).
+    for (let i = 0; i < 9; i++) {
+      h.priv.maybeRebalanceAfterTurn("lumo-max");
+      await settle();
+    }
+    // Still holding: every drain attempt inside the hold window is a no-op.
+    expect(h.activateServing).not.toHaveBeenCalled();
+
+    // Turn 10 crosses the threshold: the drain fires.
+    h.priv.maybeRebalanceAfterTurn("lumo-max");
+    await settle();
+    expect(h.activateServing).toHaveBeenCalledWith("max", ACC_LEADER);
+  });
+
+  it("anti ping-pong: wall migrations are exempt — the counter resets, not blocks", async () => {
+    // After a pointer move the counter restarts for the NEW holder;
+    // here we verify the flip side: a NEW holder (post-wall, emulated
+    // by pointing serving straight at the survivor) is back at 1 and
+    // cannot be drained again immediately, but sequential-style
+    // UNLOCK failback ignores the counter entirely.
+    const tracker = makeTracker({
+      [ACC_HOLDER]: { snap: snap(100) },
+      [ACC_LEADER]: { snap: snap(800) },
+    });
+    const accounts = [account(ACC_HOLDER), account(ACC_LEADER)];
+    const h = makeHarness({
+      strategy: "balanced",
+      accounts,
+      tracker,
+      serving: { max: ACC_LEADER }, // pointer already migrated (wall)
+      primeHold: false,
+    });
+
+    h.priv.maybeRebalanceAfterTurn("lumo-max");
+    await settle();
+
+    // Fresh holder observed with served=1: no drain back to the drained
+    // old holder even though it is now "leading" by nothing — and none
+    // anywhere: the LEADER keeps the pool.
+    expect(h.activateServing).not.toHaveBeenCalled();
+  });
+
+  it("balanced same-range: primary outside the window loses to the strict leader", async () => {
+    // Leader 900, primary 850: the gap (50) exceeds EVERY fuzzed
+    // window draw (20–30) — the strict leader keeps the pool.
+    const tracker = makeTracker({
+      [ACC_HOLDER]: { snap: snap(100) },
+      [ACC_LEADER]: { snap: snap(900) },
+      [ACC_PRIMARY]: { snap: snap(850) },
+    });
+    const accounts = [
+      account(ACC_HOLDER),
+      account(ACC_LEADER),
+      account(ACC_PRIMARY, { primary: true }),
+    ];
+    const h = makeHarness({
+      strategy: "balanced",
+      accounts,
+      tracker,
+      serving: { max: ACC_HOLDER },
+    });
+
+    h.priv.maybeRebalanceAfterTurn();
+    await settle();
+
+    expect(h.activateServing).toHaveBeenCalledWith("max", ACC_LEADER);
   });
 
   it("sequential: unlocked primary fails back without any threshold difference to the holder (unlock-triggered)", async () => {

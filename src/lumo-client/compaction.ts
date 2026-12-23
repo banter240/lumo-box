@@ -19,10 +19,32 @@
 
 import { getCompactionConfig } from "../app/config.js";
 import { logger } from "../app/logger.js";
+import { getMetrics } from "../app/metrics.js";
 import { countTokens, type RequestBudget } from "./request-budget.js";
 import { isToolResultContent, type Turn } from "./types.js";
 
 const isToolResult = isToolResultContent;
+
+/** Bucket label for the compaction metric: saved chars in <4k/<16k/<64k/more. */
+function charsBucket(charsSaved: number): string {
+  if (charsSaved < 4_000) return "4k";
+  if (charsSaved < 16_000) return "16k";
+  if (charsSaved < 64_000) return "64k";
+  return "more";
+}
+
+/** Observation only: emit one spend of compaction stubbing. */
+function emitCompactionMetrics(
+  mode: "budget" | "legacy",
+  stubbed: number,
+  charsSaved: number,
+): void {
+  if (stubbed <= 0) return;
+  getMetrics()?.compactionStubsTotal.inc({
+    mode,
+    chars_bucket: charsBucket(charsSaved),
+  });
+}
 
 /** Stubbed by a previous request: cache stability keeps it a stub. */
 const isStubbed = (turn: Turn): boolean => {
@@ -95,6 +117,7 @@ export function compactTurns(turns: Turn[], budget?: RequestBudget): Turn[] {
         { stubbed, charsSaved, keptRecent: config.keepRecentTurns },
         "Compacted old tool results before sending",
       );
+      emitCompactionMetrics("legacy", stubbed, charsSaved);
     }
     return compacted;
   }
@@ -170,5 +193,6 @@ export function compactTurns(turns: Turn[], budget?: RequestBudget): Turn[] {
     },
     "Compacted old tool results before sending (budget-driven)",
   );
+  emitCompactionMetrics("budget", stubbedIdx.size, charsSaved);
   return compacted;
 }

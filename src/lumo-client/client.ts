@@ -23,6 +23,7 @@ import type {
 } from "@lumo/types-api.js";
 import type { LumoClientType } from "@lumo/types-api.js";
 import { logger } from "../app/logger.js";
+import { streamDebug, streamWarn, scanForSuspect } from "../app/stream-debug.js";
 import { getMetrics } from "../app/metrics.js";
 import { TOOL_BOUNCE } from "../app/const.js";
 import {
@@ -43,6 +44,8 @@ import {
 } from "./types.js";
 import {
   FINISH_STATE_LIMIT_REACHED,
+  FINISH_STATE_SERVER_THROTTLED,
+  SERVER_ABORT_PHRASE,
   isLimitReached,
   isLimitReachedErrorCode,
   isQuotaDrained,
@@ -65,6 +68,7 @@ import { selectNativeTools } from "./native-tools.js";
 import {
   backoffThenRetry,
   classifyTurnPacing,
+  markThrottled,
   noteResponseVolumeLane,
   paceOutgoingRequest,
   type PacingPlan,
@@ -134,6 +138,7 @@ import {
   countTrailingToolRounds,
   buildRoundFuseResult,
   ROUND_FUSE_LIMIT,
+  repeatTurnsBucket,
 } from "./repeat-guard.js";
 
 /** Native image tool arguments (describe/edit take an image_id) written as text. */
@@ -475,6 +480,7 @@ export class LumoClient {
           const announceName = fromDesktopWireName(
             fromWireToolName(msg.name),
             opts.desktopAliasReverseMap ?? new Map(),
+            opts.expectedToolNames,
           );
           if (opts.expectedToolNames?.has(announceName)) {
             break;
@@ -684,13 +690,39 @@ export class LumoClient {
       }
     };
 
+    let chunkCount = 0;
+    let byteCount = 0;
+    streamDebug("upstream.open", { expectedToolNames: opts.expectedToolNames?.size ?? 0 });
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        let readResult: ReadableStreamReadResult<Uint8Array>;
+        try {
+          readResult = await reader.read();
+        } catch (readError) {
+          streamWarn("upstream.read.error", {
+            error: readError,
+            chunkCount,
+            byteCount,
+            contentLen: content.length,
+            reasoningLen: reasoning.length,
+          });
+          throw readError;
+        }
+        const { done, value } = readResult;
         if (done) {
           streamEnded = true;
+          streamDebug("upstream.done", {
+            chunkCount,
+            byteCount,
+            contentLen: content.length,
+            reasoningLen: reasoning.length,
+            finishState,
+            abortEarly,
+          });
           break;
         }
+        chunkCount += 1;
+        byteCount += value.byteLength;
         const chunk = decoder.decode(value, { stream: true });
         for (const msg of processor.processChunk(chunk)) {
           await processMessage(msg);
@@ -728,10 +760,30 @@ export class LumoClient {
       // Clean retry (nothing emitted) vs. mid-answer failure.
       (error as Error & RetryableErrorInfo).hadPartialOutput =
         content.length > 0 || reasoning.length > 0;
+      streamWarn("upstream.error", {
+        error,
+        chunkCount,
+        byteCount,
+        contentLen: content.length,
+        reasoningLen: reasoning.length,
+        finishState,
+      });
       throw error;
     } finally {
+      // Did the model text we received from Proton carry the client-visible
+      // abort phrase? If yes it originated upstream (model/instruction); if
+      // never, the client (OpenCode) produced it. WARN either way is too
+      // noisy, so only the hit is logged.
+      scanForSuspect(content, "upstream.content", { reasoningLen: reasoning.length });
+      scanForSuspect(reasoning, "upstream.reasoning", { contentLen: content.length });
       // Cancel the upstream body if we stopped early (e.g. misrouted-tool abort).
       if (!streamEnded) {
+        streamDebug("upstream.cancel", {
+          chunkCount,
+          byteCount,
+          abortEarly,
+          finishState,
+        });
         try {
           await reader.cancel();
         } catch {
@@ -971,6 +1023,23 @@ export class LumoClient {
         // the same reverse map so it can resolve + repair desktop calls.
         const desktopAliasReverseMap =
           buildDesktopAliasReverseMap(mergedClientTools);
+        // Client-space names actually offered on this request: gate for the
+        // static desktop fallback so a client tool that legitimately bears a
+        // desktop wire name (aliases off / generic client) is never hijacked.
+        const offeredNames = new Set(
+          (mergedClientTools ?? []).map((t) =>
+            fromWireToolName(t.function.name),
+          ),
+        );
+        const expectedToolNames = new Set(
+          (mergedClientTools ?? []).map((t) =>
+            fromDesktopWireName(
+              fromWireToolName(t.function.name),
+              desktopAliasReverseMap,
+              offeredNames,
+            ),
+          ),
+        );
         const stream = await this.postWithRetry(
           params.endpoint,
           body,
@@ -981,14 +1050,7 @@ export class LumoClient {
           onChunk: params.onChunk,
           onReasoning: params.onReasoning,
           suppressBounce: params.suppressBounce,
-          expectedToolNames: new Set(
-            (mergedClientTools ?? []).map((t) =>
-              fromDesktopWireName(
-                fromWireToolName(t.function.name),
-                desktopAliasReverseMap,
-              ),
-            ),
-          ),
+          expectedToolNames,
           desktopAliasReverseMap,
           // Cloud-native tool activity rides the reasoning channel: the
           // routes wire onReasoning into the thinking/reasoning event stream,
@@ -1094,9 +1156,7 @@ export class LumoClient {
     // Funnel outcome for the retryable kinds. misrouted is the hard signal;
     // cap recovers when the retry no longer ends at the token cap.
     const recovered =
-      kind === "cap"
-        ? bounced.finishState !== "length"
-        : !bounced.misrouted;
+      kind === "cap" ? bounced.finishState !== "length" : !bounced.misrouted;
     getMetrics()?.toolBouncesTotal.inc({
       kind,
       result: recovered ? "recovered" : "exhausted",
@@ -1224,13 +1284,25 @@ export class LumoClient {
       // advisory-worded) instruction, a breaker tool-result turn is appended
       // to the NON-PERSISTED copy — the persisted history keeps the verbatim
       // result untouched (evidence for the model, never falsified).
+      let exactOutcome: "warned" | "broken" = "warned";
       if (shouldBreakRepetition(stuckCall, level, repeatThreshold)) {
         logger.warn(
           { tool: stuckCall.name, count: stuckCall.count, escalation: level },
           "Repetition breaker armed: appending blocking tool-result",
         );
         breakerResult = buildBreakerResult(stuckCall);
+        exactOutcome = "broken";
       }
+      // Telemetry only (observation): the detection outcome never feeds back
+      // into the advisory/breaker decision above.
+      getMetrics()?.repeatStreaksTotal.inc({
+        kind: "exact",
+        count: String(stuckCall.count),
+        outcome: exactOutcome,
+      });
+      getMetrics()?.repeatStreakTurns.inc({
+        turns_bucket: repeatTurnsBucket(turns.length),
+      });
     }
 
     // Variation-tolerant near-repeat detection: fires ONLY when the exact
@@ -1251,6 +1323,15 @@ export class LumoClient {
           "Near-repeat streak detected; pre-warning the model",
         );
         nearInstruction = buildNearRepeatWarning(nearCall);
+        // Telemetry only: near-repeat is advisory by design (never breaks).
+        getMetrics()?.repeatStreaksTotal.inc({
+          kind: "near",
+          count: String(nearCall.count),
+          outcome: "warned",
+        });
+        getMetrics()?.repeatStreakTurns.inc({
+          turns_bucket: repeatTurnsBucket(turns.length),
+        });
       }
       const familyCall = detectRepeatedFamily(
         turns,
@@ -1266,6 +1347,7 @@ export class LumoClient {
           "Repeated call family with identical results; escalating",
         );
         nearInstruction = buildFamilyStuckWarning(familyCall, level);
+        let familyOutcome: "warned" | "broken" = "warned";
         if (level >= BREAKER_ESCALATION_LEVEL) {
           logger.warn(
             {
@@ -1276,7 +1358,18 @@ export class LumoClient {
             "Family repetition breaker armed: appending blocking tool-result",
           );
           breakerResult = buildFamilyBreakerResult(familyCall);
+          familyOutcome = "broken";
         }
+        // Telemetry only (observation): detection outcome is recorded, never
+        // used to alter the advisory/breaker path.
+        getMetrics()?.repeatStreaksTotal.inc({
+          kind: "family",
+          count: String(familyCall.count),
+          outcome: familyOutcome,
+        });
+        getMetrics()?.repeatStreakTurns.inc({
+          turns_bucket: repeatTurnsBucket(turns.length),
+        });
       }
     }
 
@@ -1563,6 +1656,38 @@ export class LumoClient {
     // full sensor for the tracker/UI).
     if (main.usage) onUsage?.(main.usage);
 
+    // Proton server-side throttle: the canned abort arrived as ordinary
+    // assistant content ("...repeated errors while using my tools...").
+    // Convert it from an invisible intervention into a real signal:
+    // finish_state server_throttled (routes map it to a rate-limit-shaped
+    // error so agents stop instead of re-firing into the closing window)
+    // + a lane cooldown in the pacer (the trigger correlates with request
+    // tempo, so this identity goes quiet for 2 minutes). Checked BEFORE
+    // every bounce heuristic: bouncing would re-dispatch into the throttle.
+    if (
+      main.finishState === "stop" &&
+      main.content.trim() === SERVER_ABORT_PHRASE
+    ) {
+      logger.warn(
+        {
+          conversationId,
+          tier: modelTier,
+          promptTokens: main.usage?.prompt_tokens,
+          completionTokens: main.usage?.completion_tokens,
+          remaining: main.usage?.remaining_limits,
+        },
+        "Upstream server-side intervention: canned abort phrase served as ordinary stop reply",
+      );
+      getMetrics()?.wireAnomaliesTotal.inc({
+        kind: FINISH_STATE_SERVER_THROTTLED,
+      });
+      markThrottled(options.pacerLane);
+      return {
+        message: { content: main.content },
+        finishState: FINISH_STATE_SERVER_THROTTLED,
+      } satisfies ChatResult;
+    }
+
     logger.debug(
       {
         usage: main.usage,
@@ -1671,9 +1796,7 @@ export class LumoClient {
     // cap the turn ends honestly with a visible footer + exhausted metric.
     if (main.native.misrouted && main.native.toolCall) {
       if (canBounceAgain) {
-        const bounceInstruction = buildBounceInstruction(
-          main.native.toolCall,
-        );
+        const bounceInstruction = buildBounceInstruction(main.native.toolCall);
         logger.info(
           { tool: main.native.toolCall.name, bounceDepth },
           "Bouncing misrouted tool call",

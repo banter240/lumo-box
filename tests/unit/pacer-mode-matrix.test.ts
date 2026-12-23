@@ -24,7 +24,7 @@ const cfg = (over: Partial<PacingConfig> = {}): PacingConfig => ({
   readingPause: { enabled: false, charsPerSec: 100, maxMs: 0 },
   typingPause: { enabled: false, charsPerSec: 200, maxMs: 0 },
   processingPause: { enabled: false, minMs: 500, maxMs: 2500 },
-    identitySwitch: { enabled: false, minMs: 3000, maxMs: 8000 },
+  identitySwitch: { enabled: false, minMs: 3000, maxMs: 8000 },
   burst: {
     enabled: false,
     gapMs: 180000,
@@ -97,24 +97,22 @@ describe.each(MODES)("pacing invariants [%s]", (mode) => {
     const slots: number[] = [];
     for (let i = 0; i < 10; i++) {
       slots.push(
-        now + computePacingDelay(cfg({ concurrency: mode }), userPlan, now),
+        now + computePacingDelay(cfg({ concurrency: mode }), machinePlan, now),
       );
     }
     expect(new Set(slots).size).toBe(slots.length);
   });
 
-  it("long pauses never reduce the enforced interval", async () => {
+  it("the enforced interval never shrinks below its jittered floor", async () => {
     const { computePacingDelay } = await pacer();
     const now = 1_000_000;
     const paused = cfg({
       concurrency: mode,
       minJitterMs: 100,
       maxJitterMs: 200,
-      longPauseChance: 1,
-      longPauseMinMs: 10_000,
-      longPauseMaxMs: 20_000,
+      processingPause: { enabled: true, minMs: 10_000, maxMs: 20_000 },
     });
-    const delay = computePacingDelay(paused, userPlan, now);
+    const delay = computePacingDelay(paused, machinePlan, now);
     expect(delay).toBeGreaterThanOrEqual(100);
   });
 
@@ -138,23 +136,18 @@ describe.each(MODES)("pacing invariants [%s]", (mode) => {
     expect(auxDelay).toBeLessThan(1_000);
   });
 
-  it("typing pause scales with the outgoing message, capped", async () => {
+  it("user turns respect userTurnGapMs plus the human-simulation pauses", async () => {
     const { computePacingDelay } = await pacer();
     const now = 1_000_000;
-    const withTyping = cfg({
+    const withGap = cfg({
       concurrency: mode,
-      typingPause: { enabled: true, charsPerSec: 200, maxMs: 5000 },
+      userTurnGapMs: 2000,
+      minJitterMs: 0,
+      maxJitterMs: 0,
     });
-    // 400 chars at 200 cps = 2000 ms; 1e6 chars would blow the cap.
-    expect(
-      computePacingDelay(withTyping, { kind: "user", typingChars: 400 }, now),
-    ).toBe(2000);
-    expect(
-      computePacingDelay(
-        withTyping,
-        { kind: "user", typingChars: 10_000_000 },
-        now,
-      ),
-    ).toBeLessThanOrEqual(5000);
+    // Cold start: zero.
+    expect(computePacingDelay(withGap, userPlan, now)).toBe(0);
+    // Second user message: exactly the remaining gap.
+    expect(computePacingDelay(withGap, userPlan, now + 100)).toBe(1900);
   });
 });

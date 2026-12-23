@@ -531,7 +531,7 @@ export class APIServer {
         ? { accountFailover: () => this.attemptQuotaFailover() }
         : {}),
       // Balanced drain: switch opportunistically after turns end.
-      maybeRebalance: () => this.maybeRebalanceAfterTurn(),
+      maybeRebalance: (tier?: string) => this.maybeRebalanceAfterTurn(tier),
       // Reservation-floor pre-flight (works in BOTH modes: a lone account
       // with a floor renders the same 429 Proton would send, so agents
       // back off instead of burning the reserved quota). Degrades to null
@@ -579,45 +579,69 @@ export class APIServer {
    * the fittest admissible holder for this bucket — round 0 admits
    * plain survivors, round 2-equivalent adds the locked-with-reserve
    * tier (shared round policy, plans.ts). Sorted by remaining, best
-   * first.
+   * first; preferPrimaryWithin re-sorts the primary to the top when
+   * it is within that window of the leader (balanced drain only).
    */
   private pickBucketSurvivor(
     accounts: AccountMeta[],
     tracker: QuotaTracker | null,
-    opts: { excludeId: string | null; bucket: QuotaBucketName; round: number },
+    opts: {
+      excludeId: string | null;
+      bucket: QuotaBucketName;
+      round: number;
+      /** Balanced drain only: when > 0, prefer the primary account
+       * over the strict-remaining leader if its remaining is within
+       * this many messages of the top. 0/off elsewhere. */
+      preferPrimaryWithin?: number;
+    },
   ): AccountMeta | undefined {
-    return (
-      accounts
-        .filter((a) => a.id !== opts.excludeId && a.failover !== false)
-        .filter((a) => {
-          const snap = tracker?.snapshot(a.id)?.buckets[opts.bucket] ?? null;
-          const locked = Boolean(tracker?.isBucketLocked(a.id, opts.bucket));
-          // Escalation tiers must reach the lock decision: admission
-          // WITHOUT admitLocked re-vetoed every locked candidate in
-          // round 2. Floors stay hard in every tier; the lock alone is
-          // the round policy's call (round >= 2 admits
-          // locked-with-reserve).
-          return (
-            isBucketAdmissible(snap, {
-              floor: a.floors?.[opts.bucket],
-              locked,
-              admitLocked: opts.round >= 2,
-            }) &&
-            isCandidateAdmissibleInRound({
-              round: opts.round,
-              locked,
-              depleted: !snap || (snap.remaining ?? 0) <= 0,
-              lockedWithReserve:
-                locked && (snap?.remaining ?? 0) >= MIN_LOCKED_RESERVE,
-            })
-          );
-        })
-        .sort(
-          (x, y) =>
-            (tracker?.snapshot(y.id)?.buckets[opts.bucket]?.remaining ?? -1) -
-            (tracker?.snapshot(x.id)?.buckets[opts.bucket]?.remaining ?? -1),
-        )[0] ?? undefined
-    );
+    const pool = accounts
+      .filter((a) => a.id !== opts.excludeId && a.failover !== false)
+      .filter((a) => {
+        const snap = tracker?.snapshot(a.id)?.buckets[opts.bucket] ?? null;
+        const locked = Boolean(tracker?.isBucketLocked(a.id, opts.bucket));
+        // Escalation tiers must reach the lock decision: admission
+        // WITHOUT admitLocked re-vetoed every locked candidate in
+        // round 2. Floors stay hard in every tier; the lock alone is
+        // the round policy's call (round >= 2 admits
+        // locked-with-reserve).
+        return (
+          isBucketAdmissible(snap, {
+            floor: a.floors?.[opts.bucket],
+            locked,
+            admitLocked: opts.round >= 2,
+          }) &&
+          isCandidateAdmissibleInRound({
+            round: opts.round,
+            locked,
+            depleted: !snap || (snap.remaining ?? 0) <= 0,
+            lockedWithReserve:
+              locked && (snap?.remaining ?? 0) >= MIN_LOCKED_RESERVE,
+          })
+        );
+      })
+      .sort(
+        (x, y) =>
+          (tracker?.snapshot(y.id)?.buckets[opts.bucket]?.remaining ?? -1) -
+          (tracker?.snapshot(x.id)?.buckets[opts.bucket]?.remaining ?? -1),
+      );
+    // Balanced-drain flavor: with preferPrimaryWithin > 0 the PRIMARY
+    // wins outright whenever it sits no more than that many messages
+    // below the TOP NON-PRIMARY (or below `reference`, typically the
+    // bucket holder, when no other competitor exists) — "leaders in
+    // the same range" route home instead of handing the pool between
+    // near-equal secondaries (LU 1800 vs SE 1801 vs RA 1799 → RA).
+    // Outside the window: strict-remaining order, unchanged.
+    const remOf = (a: AccountMeta) =>
+      tracker?.snapshot(a.id)?.buckets[opts.bucket]?.remaining ?? -1;
+    const primary = pool.find((a) => a.primary === true);
+    if (primary && opts.preferPrimaryWithin) {
+      const topOther = pool
+        .filter((a) => a.primary !== true)
+        .reduce((m, a) => Math.max(m, remOf(a)), -Infinity);
+      if (remOf(primary) >= topOther - opts.preferPrimaryWithin) return primary;
+    }
+    return pool[0];
   }
 
   private async resolveRequestAccount(
@@ -924,7 +948,44 @@ export class APIServer {
    * when requests are still in flight (a switch re-boots the session
    * and would abort concurrent streams).
    */
-  private maybeRebalanceAfterTurn(): void {
+  /**
+   * SERVED-TURN OBSERVER (anti ping-pong, all balance surfaces): a
+   * turn just finished — credit it to whatever pointer/account
+   * served it. Holder changes (wall migration, manual move, balanced
+   * drain, process boot hand-off) show up here as a different id: the
+   * counter resets to 1 for the newcomer, so every freshly moved
+   * pointer must first rack up MIN_BALANCE_HOLD_TURNS. Startup
+   * positions enter observed on their first served turn (no
+   * artificial stall). Wall migrations therefore never WAIT on the
+   * counter — they reset it; only the balanced drains read it as a
+   * gate in the rebalance paths.
+   */
+  private async observeServedTurn(tier?: string): Promise<void> {
+    try {
+      const bucket = tier ? bucketForModelTier(tier) : null;
+      const key = bucket ?? "__account";
+      const holderId =
+        (bucket
+          ? resolveServingAccount(
+              "bucket",
+              bucket,
+              await this.app.getServingState(),
+            )
+          : this.app.getActiveAccountId()) ?? null;
+      if (holderId) {
+        const prev = this.balanceServedBy.get(key);
+        this.balanceServedBy.set(key, {
+          id: holderId,
+          served: prev && prev.id === holderId ? prev.served + 1 : 1,
+        });
+      }
+    } catch {
+      // Observation is best-effort; rebalance logic is unaffected.
+    }
+  }
+
+  private maybeRebalanceAfterTurn(tier?: string): void {
+    void this.observeServedTurn(tier);
     if (this.rebalanceRunning) return;
     this.rebalanceRunning = true;
     void (async () => {
@@ -1024,6 +1085,16 @@ export class APIServer {
         // The opportunistic drain is balanced-only: sequential never
         // chases leads between secondary accounts.
         if (sequential) return;
+        // Anti ping-pong (account mode): the active account has not
+        // served MIN_BALANCE_HOLD_TURNS since it took over — hold.
+        const servedAcc = this.balanceServedBy.get("__account");
+        if (
+          !servedAcc ||
+          servedAcc.id !== currentId ||
+          servedAcc.served < APIServer.MIN_BALANCE_HOLD_TURNS
+        ) {
+          return;
+        }
         const target = accounts
           .filter(
             (a) =>
@@ -1105,14 +1176,38 @@ export class APIServer {
   private rebalanceRunning = false;
 
   /**
-   * Per-bucket failback home (routing: "bucket"): the mirror of the
-   * sequential failback for each message pool. The default account is
-   * every pool's home — a bucket pointer that wandered during a wall
-   * routes back as soon as the home's OWN bucket clears the fuzzed
-   * threshold headroom over the current holder, without a resume lock,
-   * and (sequential) live-probed before committing. No balanced drain
-   * per pool: continuation-on-wall only, so the mode stays on the
-   * endorsed side of "routing around the caps".
+   * Minimum number of served TURNS a freshly moved pointer must rack
+   * up before ANY balanced drain may move it again — the hold applies
+   * to every balance surface (per-bucket pointers AND the account-mode
+   * active account). Anti ping-pong: the fuzzed threshold lead alone
+   * re-certifies on every turn-end, so near-equal pools could
+   * otherwise swap holders back and forth. Walls stay exempt BY
+   * CONSTRUCTION: a wall migration happens in the resolution path
+   * (resolveRequestAccount) and RESETS the counter below, so serving
+   * continues immediately on the survivor. The counter deliberately
+   * measures served turns, not clock time — an idle box does not
+   * "hold" anything.
+   */
+  private static readonly MIN_BALANCE_HOLD_TURNS = 10;
+  /**
+   * pool key -> { id: current holder, served: turns served on this
+   * holder }. Keys are the message buckets; account mode uses
+   * ACCOUNT_POOL_KEY. Observed holder change (however it happened —
+   * wall, manual, drain) resets served to 0; a pointer that already
+   * held before boot starts SATISFIED so startup does not stall
+   * legitimate drains.
+   */
+  private balanceServedBy = new Map<string, { id: string; served: number }>();
+
+  /**
+   * Per-bucket rebalance (routing: "bucket"), one pool at a time.
+   * Balanced: leader-drain with default-preference tiebreak (see the
+   * inline comment at the balanced branch), gated by
+   * MIN_BALANCE_HOLD_TURNS — a freshly moved pointer must serve that
+   * many turns before the next drain, so near-equal pools cannot
+   * ping-pong it. Walls reset the counter instead of being blocked.
+   * Sequential: failback home — the resume lock's removal IS the
+   * recovery signal, live-probed before committing.
    */
   private async bucketRebalanceAfterTurn(): Promise<void> {
     const config = getMultiAccountConfig();
@@ -1127,6 +1222,11 @@ export class APIServer {
     const threshold = Math.round(
       config.balanceThreshold * (0.8 + Math.random() * 0.4),
     );
+    // "Same range" window for the balanced default tiebreak, derived
+    // from the SAME fuzzed threshold (balanceThreshold 50 → window 25):
+    // several accounts within this window of the top count as equal
+    // leaders, and among those the default wins.
+    const preferWindow = Math.ceil(threshold / 2);
     const sequential = config.strategy === "sequential";
     for (const bucket of MESSAGE_BUCKETS) {
       const holder = resolveServingAccount("bucket", bucket, state);
@@ -1191,48 +1291,56 @@ export class APIServer {
         continue;
       }
 
-      // Balanced: leader-drain per pool with default preference. The
-      // pointer follows the account leading the HOLDER by the fuzzed
-      // threshold; among the leaders the DEFAULT wins ties within one
-      // threshold window of the top (500 vs 501 → default), so the
-      // roster wears down together without camping away from home.
+      // Balanced: leader-drain per pool with default preference. A
+      // switch needs a fuzzed-threshold lead over the holder (a switch
+      // costs a session reboot — micro-flapping is priced out). But
+      // among the ADMISSION-EQUAL leaders one window suffices: when
+      // several accounts sit in the same range (LU 1800, SE 1801, RA
+      // 1799) the pool must not ping-pong between near-equal
+      // secondaries — the DEFAULT wins whenever it is within one
+      // threshold window of the top, so the roster wears down together
+      // without ever camping further from home than necessary.
       // Admission runs through the shared survivor pick (floors,
-      // locks, write margin), so a leader is always servable.
+      // locks, write margin), so the target is always servable.
+      // Anti ping-pong: the current holder has not served the minimum
+      // turn count yet (a pointer that just moved — by a drain OR a
+      // wall — starts at 0). The threshold lead alone must not
+      // re-certify a swap every turn-end on near-equal pools.
+      const served = this.balanceServedBy.get(bucket);
+      if (
+        !served ||
+        served.id !== holder ||
+        served.served < APIServer.MIN_BALANCE_HOLD_TURNS
+      ) {
+        continue;
+      }
       const leader = this.pickBucketSurvivor(accounts, tracker ?? null, {
         excludeId: null,
         bucket,
         round: 0,
+        preferPrimaryWithin: preferWindow,
       });
       if (!leader) continue;
       const topRem =
         tracker?.snapshot(leader.id)?.buckets[bucket]?.remaining ?? null;
       if (topRem === null) continue;
-      const leaderIsEligible =
-        leader.id === holder ||
-        topRem - holderRem >= threshold ||
-        (leader.primary === true && topRem >= holderRem - threshold);
-      let target = leader.id === holder ? null : leader;
-      // Default tiebreak: the default is preferred when it sits within
-      // one threshold window of the leader AND beats the holder by the
-      // threshold (a switch must still be a balanced gain).
-      if (home) {
-        const homeRem =
-          tracker?.snapshot(home.id)?.buckets[bucket]?.remaining ?? null;
-        if (
-          home.id !== holder &&
-          homeRem !== null &&
-          homeRem - holderRem >= threshold &&
-          topRem - homeRem <= threshold
-        ) {
-          if (tracker?.isBucketLocked(home.id, bucket)) {
-            // fall through: a locked default loses the tiebreak
-          } else {
-            target = home;
-          }
-        }
+      // Switch-worthy? A full fuzzed-threshold lead over the holder —
+      // with ONE bounded exception: the DEFAULT within one window of
+      // the holder (a near-tie with home) takes the pool home. The
+      // window < threshold gap is the anti-flap hysteresis: away from
+      // home a switch always needs the full threshold (40-60), toward
+      // home only the small window (20-30), so there is a dead band
+      // in between where the pointer simply stays put. The old primary
+      // exception (topRem >= holderRem - threshold) had NO dead band —
+      // it admitted the lead-0/5/6 hops.
+      if (leader.id !== holder && topRem - holderRem < threshold) {
+        const homeNearTie =
+          leader.primary === true &&
+          Math.abs(topRem - holderRem) <= preferWindow;
+        if (!homeNearTie) continue;
       }
-      if (!target || !leaderIsEligible) continue;
-      if (target.id === holder) continue;
+      const target = leader.id === holder ? null : leader;
+      if (!target) continue;
       await store.activateServing(bucket, target.id);
       // Deliberate drain switch: carry bound conversations over so the
       // binding-first resolver cannot snap the pool straight back to

@@ -21,6 +21,7 @@ import type { Turn } from "../../../lumo-client/index.js";
 import type { FinishState } from "../../../lumo-client/types.js";
 import {
   FINISH_STATE_LIMIT_REACHED,
+  FINISH_STATE_SERVER_THROTTLED,
   QUOTA_EXHAUSTED_MESSAGE,
 } from "../../../lumo-client/wire-constants.js";
 import type { FunctionTool } from "../../../proton/chat-completions-body.js";
@@ -30,6 +31,7 @@ import {
   generateCallId,
 } from "../../tools/call-id.js";
 import { createStreamingToolProcessor } from "../../tools/streaming-processor.js";
+import { createToolWireTranslation } from "../../tools/wire-translation.js";
 import {
   extractClientToolNames,
   extractClientToolSignatures,
@@ -47,6 +49,8 @@ import {
   runWithQuotaFailover,
   attachDisconnectAbort,
   quotaExhaustedErrorBody,
+  serverThrottledErrorBody,
+  SERVER_THROTTLED_MESSAGE,
   type QuotaFailoverCallbacks,
 } from "../shared.js";
 import {
@@ -66,6 +70,7 @@ import {
   sendInvalidRequest,
   respondToRouteError,
 } from "../../error-handler.js";
+import { attachSseDiagnostics, streamDebug } from "../../../app/stream-debug.js";
 
 export function createChatCompletionsRouter(
   deps: EndpointDependencies,
@@ -286,6 +291,21 @@ async function handleChatRequest(
     : null;
   if (emitter) {
     setSSEHeaders(res);
+    emitter.setDebugLabel(`chatcmpl:${id.slice(0, 14)}:${model}`);
+    attachSseDiagnostics(res, `chatcmpl:${id.slice(0, 14)}:${model}`);
+    streamDebug("chatcmpl.start", {
+      id,
+      model,
+      conversationId: conversationId ?? null,
+      toolCount: effectiveTools?.length ?? 0,
+    });
+  } else {
+    streamDebug("chatcmpl.json", {
+      id,
+      model,
+      conversationId: conversationId ?? null,
+      toolCount: effectiveTools?.length ?? 0,
+    });
   }
 
   // Client-disconnect abort (ESC/stop): see attachDisconnectAbort.
@@ -297,6 +317,11 @@ async function handleChatRequest(
   let usage = toOpenAIChatUsage();
   let finishState: FinishState | undefined;
 
+  // Wire translation (wire-translation.ts): the detector sees the client's
+  // names AND the wire names advertised to Lumo, and every emitted call is
+  // mapped back into client space (desktop aliases, agent_skill, fs_search
+  // routing, argument repair) — the native SSE path shares the same resolver.
+  const wireTranslation = createToolWireTranslation(effectiveTools);
   const newProcessor = () =>
     createStreamingToolProcessor(
       ctx.hasCustomTools,
@@ -313,6 +338,7 @@ async function handleChatRequest(
       },
       extractClientToolNames(request.tools),
       extractClientToolSignatures(request.tools),
+      wireTranslation,
     );
 
   let processor = newProcessor();
@@ -430,6 +456,12 @@ async function handleChatRequest(
         emitter.emitRateLimit(QUOTA_EXHAUSTED_MESSAGE);
         return;
       }
+      // Server-side throttle: same rate-limit shape, own message, so the
+      // agent backs off instead of re-firing into the intervention window.
+      if (finishState === FINISH_STATE_SERVER_THROTTLED) {
+        emitter.emitRateLimit(SERVER_THROTTLED_MESSAGE);
+        return;
+      }
       if (jsonMode) {
         emitter.emitContentDelta(accumulatedText);
       }
@@ -439,6 +471,10 @@ async function handleChatRequest(
       // non-streaming agents back off instead of treating it as success.
       if (finishState === FINISH_STATE_LIMIT_REACHED) {
         res.status(429).json(quotaExhaustedErrorBody());
+        return;
+      }
+      if (finishState === FINISH_STATE_SERVER_THROTTLED) {
+        res.status(429).json(serverThrottledErrorBody());
         return;
       }
       const response: OpenAIChatResponse = {

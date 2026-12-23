@@ -85,6 +85,18 @@ export class MetricsService {
   readonly lumoRemainingLimits: Gauge;
   readonly lumoAppliedLimitCategory: Gauge;
 
+  // Repeat telemetry (observation only — no advice or gate changes ride on
+  // these): how often the repeat-guard detects streaks, at what history
+  // size, and what happened afterwards (advisory warned, breaker fired,
+  // or detection stayed silent).
+  readonly repeatStreaksTotal: Counter;
+  readonly repeatStreakTurns: Counter;
+
+  // Compaction observation: how many tool results got stubbed per request
+  // and how many chars that saved — the suspected loop driver on long
+  // sessions (answers disappear, calls stay).
+  readonly compactionStubsTotal: Counter;
+
   constructor(config: MetricsConfig) {
     this.registry = new Registry();
     const prefix = config.prefix;
@@ -269,6 +281,27 @@ export class MetricsService {
     this.lumoAppliedLimitCategory = new Gauge({
       name: `${prefix}lumo_applied_limit_category`,
       help: "Which bucket the last completion was billed against (1 = lite, 2 = max, 3 = images, 0 = other)",
+      registers: [this.registry],
+    });
+
+    // Repeat telemetry (observation only — no advice or gate changes ride on
+    // these).
+    this.repeatStreaksTotal = new Counter({
+      name: `${prefix}repeat_streaks_total`,
+      help: "Repeat-guard streak detections by kind, streak length, and what happened (warned = advisory fired, broken = breaker fired, silent = detection only)",
+      labelNames: ["kind", "count", "outcome"],
+      registers: [this.registry],
+    });
+    this.repeatStreakTurns = new Counter({
+      name: `${prefix}repeat_streak_turns_total`,
+      help: "History size in turns at repeat-streak detection, bucketed (proxy for context-length degradation)",
+      labelNames: ["turns_bucket"],
+      registers: [this.registry],
+    });
+    this.compactionStubsTotal = new Counter({
+      name: `${prefix}compaction_stubs_total`,
+      help: "Tool results stubbed by compaction per request, by mode and saved-chars bucket (suspected loop driver on long sessions)",
+      labelNames: ["mode", "chars_bucket"],
       registers: [this.registry],
     });
   }

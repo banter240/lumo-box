@@ -110,7 +110,12 @@ describe("desktop alias: outbound advertisement (native)", () => {
     ).map((t) => t.function.name);
     // The four exact renames leave grep/glob alone; fs_search is synthesized
     // when both its OpenCode targets (glob+grep) are advertised (auto gate).
-    expect(names).toEqual(["grep", "glob", "webfetch", "filesystem__fs_search"]);
+    expect(names).toEqual([
+      "grep",
+      "glob",
+      "webfetch",
+      "filesystem__fs_search",
+    ]);
   });
 
   it("prefixed names (user:shell) are NOT mapped", () => {
@@ -277,14 +282,49 @@ describe("desktop alias: reverse map + processor inbound", () => {
     expect(call).toBeUndefined(); // not expected → not collected as client call
   });
 
-  it("processor without reverse map leaves desktop names untouched", () => {
-    const proc = new NativeToolCallProcessor(false, new Set(["bash__run"]));
+  it("processor without reverse map falls back to the static alias table", () => {
+    // Fresh session / advertisement drift: the desktop wire name is not in
+    // this request's reverse map, but the static inverse of
+    // DESKTOP_TOOL_ALIASES still resolves it — a desktop-trained model's
+    // reflex call must not die as "No tool named bash__run available".
+    const proc = new NativeToolCallProcessor(false, new Set(["shell"]));
     proc.feedToolCall(
       JSON.stringify({ name: "bash__run", parameters: { old_string: "x" } }),
     );
     const [call] = proc.getResult().clientToolCalls;
-    expect(call.name).toBe("bash__run");
+    expect(call.name).toBe("shell");
+    // No arg translation table entry for bash__run: keys pass through.
     expect(call.arguments).toEqual({ old_string: "x" });
+  });
+
+  it("processor without reverse map leaves unknown wire names untouched", () => {
+    // A NON-alias wire name passes through untouched.
+    expect(fromDesktopWireName("not_a_desktop_tool", new Map())).toBe(
+      "not_a_desktop_tool",
+    );
+    const unknown = new NativeToolCallProcessor(
+      false,
+      new Set(["not_a_desktop_tool"]),
+    );
+    unknown.feedToolCall(
+      JSON.stringify({ name: "not_a_desktop_tool", parameters: { x: 1 } }),
+    );
+    const [call] = unknown.getResult().clientToolCalls;
+    expect(call.name).toBe("not_a_desktop_tool");
+  });
+
+  it("filesystem__fs_read without advertisement in the same request resolves to read", () => {
+    const proc = new NativeToolCallProcessor(false, new Set(["read"]));
+    proc.feedToolCall(
+      JSON.stringify({
+        name: "filesystem__fs_read",
+        parameters: { path: "/x" },
+      }),
+    );
+    const [call] = proc.getResult().clientToolCalls;
+    expect(call.name).toBe("read");
+    expect(call.arguments).toEqual({ path: "/x" });
+    expect(fromDesktopWireName("filesystem__fs_read", new Map())).toBe("read");
   });
 });
 
@@ -377,7 +417,7 @@ describe("desktop alias: announce skip resolves wire names (ghost-call fix)", ()
 // config gates (desktop.* toggles)
 
 describe("desktop alias: config gates", () => {
-  it("aliases: off — wire speaks pure OpenCode names, no fs_search, empty reverse map", () => {
+  it("aliases: off — outbound wire speaks pure OpenCode names, no fs_search, empty reverse map", () => {
     cfgMocks.getCustomToolsConfig.mockReturnValue(
       nativeCfg({ desktop: { aliases: "off", fsSearch: "off" } }),
     );

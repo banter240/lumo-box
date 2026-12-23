@@ -29,7 +29,7 @@ export interface EndpointDependencies {
    * by balanceThreshold — safe to call anytime; no-ops when requests
    * are still in flight, multi-account is off, or no switch is due.
    */
-  maybeRebalance?: () => void;
+  maybeRebalance?: (tier?: string) => void;
   /**
    * Pre-flight reservation-floor gate: checks the ledger of the account
    * that actually serves this tier for this conversation (affinity

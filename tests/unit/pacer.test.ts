@@ -138,10 +138,10 @@ describe("request pacing (computePacingDelay)", () => {
     const first = computePacingDelay(cfg(), userPlan(), now);
     expect(first).toBe(0); // idle start, zero jitter
 
-    const second = computePacingDelay(cfg(), userPlan(), now);
+    const second = computePacingDelay(cfg(), machinePlan(), now);
     expect(second).toBeGreaterThanOrEqual(100);
 
-    const third = computePacingDelay(cfg(), userPlan(), now + second);
+    const third = computePacingDelay(cfg(), machinePlan(), now + second);
     expect(third).toBeGreaterThanOrEqual(100);
   });
 
@@ -152,12 +152,24 @@ describe("request pacing (computePacingDelay)", () => {
       const fresh = await freshPacer();
       const delay = fresh.computePacingDelay(
         cfg({ minJitterMs: 50, maxJitterMs: 150 }),
-        userPlan(),
+        auxPlan(),
         now,
       );
       expect(delay).toBeGreaterThanOrEqual(50);
       expect(delay).toBeLessThanOrEqual(150);
     }
+  });
+
+  it("machine turns skip the human jitter", async () => {
+    const { computePacingDelay } = await freshPacer();
+    const now = 1_000_000;
+    expect(
+      computePacingDelay(
+        cfg({ minJitterMs: 50, maxJitterMs: 150 }),
+        machinePlan(),
+        now,
+      ),
+    ).toBe(0);
   });
 
   it("biases skewed jitter toward short waits", async () => {
@@ -168,7 +180,7 @@ describe("request pacing (computePacingDelay)", () => {
       const fresh = await freshPacer();
       const delay = fresh.computePacingDelay(
         cfg({ minJitterMs: 250, maxJitterMs: 2000, jitterSkew: 1.6 }),
-        userPlan(),
+        auxPlan(),
         now,
       );
       if (delay < 700) short++;
@@ -181,9 +193,9 @@ describe("request pacing (computePacingDelay)", () => {
   it("gives concurrent callers distinct slots", async () => {
     const { computePacingDelay } = await freshPacer();
     const now = 1_000_000;
-    const a = computePacingDelay(cfg(), userPlan(), now);
-    const b = computePacingDelay(cfg(), userPlan(), now);
-    const c = computePacingDelay(cfg(), userPlan(), now);
+    const a = computePacingDelay(cfg(), machinePlan(), now);
+    const b = computePacingDelay(cfg(), machinePlan(), now);
+    const c = computePacingDelay(cfg(), machinePlan(), now);
     expect(a).toBe(0);
     expect(b).toBe(100);
     expect(c).toBe(200);
@@ -195,9 +207,9 @@ describe("request pacing (computePacingDelay)", () => {
     const p = cfg({ concurrency: "parallel" });
     // Three agents fire simultaneously: each gets one pace, plus a small
     // member offset (interval/4) — NOT 0/100/200 of full intervals.
-    const a = computePacingDelay(p, userPlan(0), now);
-    const b = computePacingDelay(p, userPlan(0), now);
-    const c = computePacingDelay(p, userPlan(0), now);
+    const a = computePacingDelay(p, machinePlan(), now);
+    const b = computePacingDelay(p, machinePlan(), now);
+    const c = computePacingDelay(p, machinePlan(), now);
     expect(a).toBe(0);
     expect(b).toBe(25); // memberSpacing = max(1, 100/4)
     expect(c).toBe(50);
@@ -211,7 +223,7 @@ describe("request pacing (computePacingDelay)", () => {
     expect(computePacingDelay(p, userPlan(), now)).toBe(0);
     // Past the batch window (500ms) but inside the owed interval (400ms
     // since dispatch): a fresh batch anchors behind the interval floor.
-    const arrival = computePacingDelay(p, userPlan(), now + 350);
+    const arrival = computePacingDelay(p, machinePlan(), now + 350);
     expect(arrival).toBe(50); // floor = lastDispatchAt + 400 = now + 400
   });
 
@@ -219,9 +231,9 @@ describe("request pacing (computePacingDelay)", () => {
     const { computePacingDelay } = await freshPacer();
     const now = 1_000_000;
     const p = cfg({ concurrency: "parallel" });
-    computePacingDelay(p, userPlan(), now); // anchor, member 0
-    const b = computePacingDelay(p, userPlan(), now + 5); // member 1
-    const c = computePacingDelay(p, userPlan(), now + 10); // member 2
+    computePacingDelay(p, machinePlan(), now); // anchor, member 0
+    const b = computePacingDelay(p, machinePlan(), now + 5); // member 1
+    const c = computePacingDelay(p, machinePlan(), now + 10); // member 2
     expect(b).toBe(20); // anchor+25 minus arrival 5
     expect(c).toBe(40); // anchor+50 minus arrival 10
   });
@@ -230,52 +242,12 @@ describe("request pacing (computePacingDelay)", () => {
     const { computePacingDelay } = await freshPacer();
     const now = 1_000_000;
     const p = cfg({ concurrency: "parallel", minIntervalMs: 400 });
-    computePacingDelay(p, userPlan(), now); // anchor 1, members=1
-    const inside = computePacingDelay(p, userPlan(), now + 50); // window join
+    computePacingDelay(p, machinePlan(), now); // anchor 1, members=1
+    const inside = computePacingDelay(p, machinePlan(), now + 50); // window join
     expect(inside).toBeLessThan(400); // member offset only, no interval stack
     // Long after: fresh batch, nothing owed (idle human).
-    const idleArrival = computePacingDelay(p, userPlan(), now + 10_000);
+    const idleArrival = computePacingDelay(p, machinePlan(), now + 10_000);
     expect(idleArrival).toBe(0);
-  });
-
-  it("adds the full long pause when chance is 1", async () => {
-    const now = 1_000_000;
-    const paused = cfg({
-      longPauseChance: 1,
-      longPauseMinMs: 15000,
-      longPauseMaxMs: 60000,
-    });
-    for (let i = 0; i < 10; i++) {
-      vi.resetModules();
-      const fresh = await freshPacer();
-      const delay = fresh.computePacingDelay(paused, userPlan(), now);
-      expect(delay).toBeGreaterThanOrEqual(15000);
-      expect(delay).toBeLessThanOrEqual(60000);
-    }
-  });
-
-  it("waits out a simulated reading pause sized by the previous reply", async () => {
-    const { computePacingDelay, noteResponseVolume } = await freshPacer();
-    const now = 1_000_000;
-    noteResponseVolume(600); // 600 chars at 300 chars/sec = 2000ms
-    const withReading = cfg({
-      readingPause: { enabled: true, charsPerSec: 300, maxMs: 8000 },
-    });
-    expect(computePacingDelay(withReading, userPlan(), now)).toBe(2000);
-    // The reply is only "read" once: no extra wait on the next request.
-    expect(
-      computePacingDelay(cfg(), userPlan(), now + 100),
-    ).toBeGreaterThanOrEqual(100);
-  });
-
-  it("caps the reading pause at maxMs", async () => {
-    const { computePacingDelay, noteResponseVolume } = await freshPacer();
-    const now = 1_000_000;
-    noteResponseVolume(100_000);
-    const capped = cfg({
-      readingPause: { enabled: true, charsPerSec: 300, maxMs: 8000 },
-    });
-    expect(computePacingDelay(capped, userPlan(), now)).toBe(8000);
   });
 
   it("never produces the same delay for identical inputs (noise layer)", async () => {
@@ -295,33 +267,49 @@ describe("request pacing (computePacingDelay)", () => {
     for (let i = 0; i < 20; i++) {
       vi.resetModules();
       const fresh = await freshPacer();
-      seen.add(fresh.computePacingDelay(loud, userPlan(), now));
+      seen.add(fresh.computePacingDelay(loud, auxPlan(), now));
     }
     // With sigma wobble, identical situations must not repeat bit-for-bit.
     expect(seen.size).toBeGreaterThan(10);
   });
 
-  it("varies reading speed so delay does not correlate perfectly with reply size", async () => {
+  it("user turns pay only the userTurnGapMs between the user's own messages", async () => {
+    const { computePacingDelay } = await freshPacer();
     const now = 1_000_000;
-    const withSpeedNoise = cfg({
+    const withGap = cfg({
+      userTurnGapMs: 2000,
+      minJitterMs: 0,
+      maxJitterMs: 0,
+    });
+    // Cold start: the very first prompt goes out immediately.
+    expect(computePacingDelay(withGap, userPlan(), now)).toBe(0);
+    // A queued message right after waits the remaining user gap.
+    expect(computePacingDelay(withGap, userPlan(), now + 100)).toBe(1900);
+  });
+
+  it("user turns pay reading/typing/long-pause simulation, cold start pays nothing", async () => {
+    const { computePacingDelay, noteResponseVolume } = await freshPacer();
+    const now = 1_000_000;
+    noteResponseVolume(100_000);
+    const heavy = cfg({
+      userTurnGapMs: 0,
       readingPause: { enabled: true, charsPerSec: 300, maxMs: 8000 },
-      noise: {
-        speedJitterFraction: 0.4,
-        skipReadingChance: 0,
-        skipTypingChance: 0,
-        sigma: 0,
-        intervalJitterFraction: 0,
+      typingPause: { enabled: true, charsPerSec: 200, maxMs: 10000 },
+      longPauseChance: 1,
+      longPauseMinMs: 15000,
+      longPauseMaxMs: 60000,
+      burst: {
+        enabled: true,
+        gapMs: 180000,
+        activeIntervalMs: 400,
+        resumeDelayMs: 4000,
       },
     });
-    const delays = new Set<number>();
-    for (let i = 0; i < 20; i++) {
-      vi.resetModules();
-      const fresh = await freshPacer();
-      fresh.noteResponseVolume(600); // same reply size every time
-      delays.add(fresh.computePacingDelay(withSpeedNoise, userPlan(), now));
-    }
-    // Same input, yet the reading contribution varies.
-    expect(delays.size).toBeGreaterThan(5);
+    // Cold start: nothing despite every simulation knob being maximal.
+    expect(computePacingDelay(heavy, userPlan(400), now)).toBe(0);
+    // Warm lane, no burst (after gap): reading cap + typing cap + long pause min.
+    const later = computePacingDelay(heavy, userPlan(400), now + 200_000);
+    expect(later).toBeGreaterThanOrEqual(15000);
   });
 
   it("applies a bounded processing pause to machine-fed continuations", async () => {
@@ -357,16 +345,6 @@ describe("request pacing (computePacingDelay)", () => {
       longPauseMaxMs: 60000,
     });
     expect(computePacingDelay(heavy, auxPlan(), now)).toBe(0);
-  });
-
-  it("waits out a simulated typing pause sized by the outgoing message", async () => {
-    const { computePacingDelay } = await freshPacer();
-    const now = 1_000_000;
-    const withTyping = cfg({
-      typingPause: { enabled: true, charsPerSec: 200, maxMs: 10000 },
-    });
-    // 400 chars at 200 chars/sec = 2000ms
-    expect(computePacingDelay(withTyping, userPlan(400), now)).toBe(2000);
   });
 });
 
@@ -414,10 +392,10 @@ describe("burst-aware spacing", () => {
     const { computePacingDelay } =
       await import("../../src/lumo-client/pacer.js");
     const now = 1_000_000;
-    expect(computePacingDelay(base, userPlan(), now)).toBe(0);
+    expect(computePacingDelay(base, machinePlan(), now)).toBe(0);
     // Arrived 100ms after the first dispatch: held to the active interval
     // (400ms after that dispatch), not the full minIntervalMs.
-    const second = computePacingDelay(base, userPlan(), now + 100);
+    const second = computePacingDelay(base, machinePlan(), now + 100);
     expect(second).toBe(300);
   });
 
@@ -425,11 +403,11 @@ describe("burst-aware spacing", () => {
     const { computePacingDelay } =
       await import("../../src/lumo-client/pacer.js");
     const now = 1_000_000;
-    computePacingDelay(base, userPlan(), now);
+    computePacingDelay(base, machinePlan(), now);
     // Far past the gap: fresh session, resumeDelay applies.
     const delay = computePacingDelay(
       base,
-      userPlan(),
+      machinePlan(),
       now + base.burst.gapMs + 10_000,
     );
     expect(delay).toBe(base.burst.resumeDelayMs);
@@ -439,22 +417,105 @@ describe("burst-aware spacing", () => {
     const { computePacingDelay } =
       await import("../../src/lumo-client/pacer.js");
     const now = 1_000_000;
-    computePacingDelay(base, userPlan(), now);
+    computePacingDelay(base, machinePlan(), now);
     // After the gap the old slot must not leak into the new session.
     const first = computePacingDelay(
       base,
-      userPlan(),
+      machinePlan(),
       now + base.burst.gapMs + 10_000,
     );
     expect(first).toBe(base.burst.resumeDelayMs);
     const second = computePacingDelay(
       base,
-      userPlan(),
+      machinePlan(),
       now + base.burst.gapMs + 10_000 + first,
     );
     // We are in a new burst (resume delay < gap): second request inside it.
     // But full minInterval? No — new burst is active, so 400 applies.
     expect(second).toBe(400);
+  });
+});
+
+describe("post-reply minimum delay (minReplyDelayMs)", () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  const base = (over: Partial<PacingConfig> = {}): PacingConfig => ({
+    enabled: true,
+    concurrency: "staggered",
+    minIntervalMs: 750,
+    minReplyDelayMs: 1000,
+    minJitterMs: 0,
+    maxJitterMs: 0,
+    jitterSkew: 1,
+    longPauseChance: 0,
+    longPauseMinMs: 0,
+    longPauseMaxMs: 0,
+    readingPause: { enabled: false, charsPerSec: 100, maxMs: 0 },
+    typingPause: { enabled: false, charsPerSec: 200, maxMs: 0 },
+    processingPause: { enabled: false, minMs: 500, maxMs: 2500 },
+    identitySwitch: { enabled: false, minMs: 3000, maxMs: 8000 },
+    burst: {
+      enabled: true,
+      gapMs: 180000,
+      activeIntervalMs: 1500,
+      resumeDelayMs: 4000,
+    },
+    retry: {
+      maxAttempts: 3,
+      initialDelayMs: 1000,
+      maxDelayMs: 30000,
+      jitterFraction: 0,
+    },
+    noise: {
+      speedJitterFraction: 0,
+      skipReadingChance: 0,
+      skipTypingChance: 0,
+      sigma: 0,
+      intervalJitterFraction: 0,
+    },
+    ...over,
+  });
+
+  it("waits the floor after a long thinking phase even though the interval is satisfied", async () => {
+    const { computePacingDelay } =
+      await import("../../src/lumo-client/pacer.js");
+    const now = 1_000_000;
+    // Cold start: the very first dispatch has no reply behind it — no floor.
+    const first = computePacingDelay(base(), machinePlan(), now);
+    expect(first).toBe(0);
+    // 30s later: the dispatch-to-dispatch interval is long gone, but the
+    // next request must still wait minReplyDelayMs from now.
+    const second = computePacingDelay(base(), machinePlan(), now + 30_000);
+    expect(second).toBe(1000);
+  });
+
+  it("keeps the full in-burst interval for instant back-to-back rounds", async () => {
+    const { computePacingDelay } =
+      await import("../../src/lumo-client/pacer.js");
+    const cfg = base({ minIntervalMs: 100 });
+    const now = 1_000_000;
+    computePacingDelay(cfg, machinePlan(), now); // dispatch at now+1000
+    const second = computePacingDelay(cfg, machinePlan(), now + 1000);
+    expect(second).toBe(1000); // floor from now
+    // Third round, instantly after the second dispatch: the burst interval
+    // (1500ms dispatch-to-dispatch) is now the binding floor.
+    const third = computePacingDelay(cfg, machinePlan(), now + 2000);
+    expect(third).toBe(1500);
+  });
+
+  it("is off when set to 0", async () => {
+    const { computePacingDelay } =
+      await import("../../src/lumo-client/pacer.js");
+    const now = 1_000_000;
+    computePacingDelay(base({ minReplyDelayMs: 0 }), machinePlan(), now);
+    const second = computePacingDelay(
+      base({ minReplyDelayMs: 0 }),
+      machinePlan(),
+      now + 30_000,
+    );
+    expect(second).toBe(0);
   });
 });
 

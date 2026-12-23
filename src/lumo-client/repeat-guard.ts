@@ -507,6 +507,20 @@ export function buildNearRepeatWarning(call: NearRepeatedCall): string {
 export const ROUND_FUSE_LIMIT = 40;
 
 /**
+ * Bucket a history length (in turns) for repeat telemetry: the counter label
+ * is the bucket's upper bound (16/32/64/128/256), "more" beyond 256. Pure
+ * formatting helper — has no effect on detection.
+ */
+export function repeatTurnsBucket(turnsLength: number): string {
+  if (turnsLength < 16) return "16";
+  if (turnsLength < 32) return "32";
+  if (turnsLength < 64) return "64";
+  if (turnsLength < 128) return "128";
+  if (turnsLength < 256) return "256";
+  return "more";
+}
+
+/**
  * Count trailing consecutive tool rounds in the incoming history:
  * strict (ToolCall, ToolResult) pairs at the very end; the FIRST text turn
  * (bounce instruction, user reply, narration) ends the count. That is the

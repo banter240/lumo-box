@@ -71,26 +71,22 @@ describe("lane independence", () => {
     expect(waitA2).toBeGreaterThan(0);
   });
 
-  it("reading volume is lane-scoped", () => {
-    noteResponseVolumeLane("lane-a", 4000);
-    noteResponseVolumeLane("lane-b", 0);
+  it("the user gap is lane-scoped", () => {
+    // Lane A has a dispatch history; lane B is cold and dispatches free.
+    computePacingDelay(cfg, userPlan, 1_000_000, "lane-a");
     const waitB = computePacingDelay(cfg, userPlan, 1_000_000, "lane-b");
-    // Lane B never saw a reply to read: its wait is just jitter, not a
-    // reading pause scaled from lane A's volume.
+    // Lane B is cold: no lane-A gap leaks into it.
     expect(waitB).toBeLessThan(2000);
   });
 
   it("default-lane consumers stay on the default lane", () => {
-    // Reading pause can be skipped by chance (skipReadingChance): keep
-    // re-feeding until the default lane consumed a volume — proof the
-    // classic entry point still lands on PACER_DEFAULT_LANE.
-    let sawReading = false;
-    for (let i = 0; i < 10 && !sawReading; i++) {
-      noteResponseVolume(4000);
-      const wait = computePacingDelay(cfg, userPlan, 1_000_000 + i * 100_000);
-      if (wait > 2000) sawReading = true;
-    }
-    expect(sawReading).toBe(true);
+    // The classic (lane-less) entry point books PACER_DEFAULT_LANE: a second
+    // default-lane call pays the user gap that the first reserved there —
+    // proof both went through the same lane.
+    noteResponseVolume(4000);
+    computePacingDelay(cfg, userPlan, 1_000_000);
+    const wait = computePacingDelay(cfg, userPlan, 1_000_000 + 100);
+    expect(wait).toBeGreaterThan(0); // same lane: the reserved gap still owes
   });
 });
 

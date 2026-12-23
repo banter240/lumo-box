@@ -14,13 +14,7 @@
 
 import { JsonBraceTracker } from "./json-brace-tracker.js";
 import { stripToolPrefix } from "./prefix.js";
-import { fromWireToolName } from "./agent-skill-alias.js";
-import {
-  DESKTOP_FS_SEARCH,
-  fromDesktopWireName,
-  resolveFsSearchCall,
-  translateDesktopArgs,
-} from "./desktop-tool-alias.js";
+import { resolveWireToolCall } from "./wire-translation.js";
 import { getCustomToolsConfig } from "../../app/config.js";
 import { getMetrics } from "../../app/metrics.js";
 import { logger } from "../../app/logger.js";
@@ -59,6 +53,7 @@ const KNOWN_NATIVE_TOOLS = new Set([
 function parseToolCallJson(
   json: string,
   desktopAliasReverseMap: ReadonlyMap<string, string> = new Map(),
+  allowedInternal?: ReadonlySet<string>,
 ): ParsedToolCall | null {
   try {
     const parsed = JSON.parse(json);
@@ -107,42 +102,19 @@ function parseToolCallJson(
       args = args.parameters ?? {};
     }
 
-    // Wire alias (agent-skill-alias.ts): `agent_skill` on the wire is the
-    // host's `skill` tool — map back before the name reaches the loop,
-    // routes, or persistence, all of which speak the host name.
-    // Desktop connector alias (desktop-tool-alias.ts) resolves AFTER the
-    // agent-skill step, against what THIS request advertised, and repairs
-    // desktop snake_case args to OpenCode keys (caller keys win). The arg
-    // table is keyed by the WIRE name (bash__run, filesystem__fs_*); the
-    // resolved internal name is only the resulting tool surface.
-    const agentSkillResolved = fromWireToolName(parsed.name);
-    const desktopAliasResolved = fromDesktopWireName(
-      agentSkillResolved,
+    // Inbound wire translation (wire-translation.ts, SSOT): agent-skill
+    // reverse alias, desktop wire-name resolution, fs_search routing and
+    // desktop snake_case argument repair — shared with the text-detector
+    // emit path.
+    const resolved = resolveWireToolCall(
+      parsed.name,
+      args,
       desktopAliasReverseMap,
+      allowedInternal,
     );
-    // Desktop unified search (filesystem__fs_search): one wire tool covering
-    // TWO OpenCode targets — routed by `mode` (name→glob, content→grep) and
-    // args translated (query→pattern, root→path, max_results→limit). The
-    // reverse map still resolves the name to itself; the route override
-    // replaces the result when the name is the desktop search tool.
-    const fsSearchRouted =
-      desktopAliasResolved === DESKTOP_FS_SEARCH
-        ? resolveFsSearchCall(
-            desktopAliasResolved,
-            args,
-            desktopAliasReverseMap.has(DESKTOP_FS_SEARCH),
-          )
-        : undefined;
-    const finalName = fsSearchRouted?.name ?? desktopAliasResolved;
-    const finalArgs = fsSearchRouted
-      ? fsSearchRouted.arguments
-      : translateDesktopArgs(
-          agentSkillResolved,
-          typeof args === "object" && args !== null ? args : {},
-        );
     return {
-      name: finalName,
-      arguments: finalArgs as Record<string, unknown>,
+      name: resolved.name,
+      arguments: resolved.arguments,
       // Upstream parity (PendingClientToolCall.id / ServerToolCallMessage.call_id):
       // carry the frame's call id so the dedup in feedToolCall can collapse the
       // announce/dispatch pair that shares it.
@@ -325,7 +297,11 @@ export class NativeToolCallProcessor {
   /** Feed tool_call SSE content. Returns true if should abort early. */
   feedToolCall(content: string): boolean {
     for (const json of this.toolCallTracker.feed(content)) {
-      const toolCall = parseToolCallJson(json, this.desktopAliasReverseMap);
+      const toolCall = parseToolCallJson(
+        json,
+        this.desktopAliasReverseMap,
+        this.expectedToolNames,
+      );
       if (!toolCall) continue;
 
       // Surface Cloud-native tool activity

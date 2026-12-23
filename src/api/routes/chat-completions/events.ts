@@ -5,6 +5,7 @@ import {
   OPENAI_ERROR_TYPE_RATE_LIMIT,
   WIRE_ERROR_CODE_LIMIT_REACHED,
 } from "../../../lumo-client/wire-constants.js";
+import { sseWrite, streamDebug } from "../../../app/stream-debug.js";
 
 /**
  * OpenAI finish_reason parity (single mapping for streaming and JSON).
@@ -22,6 +23,7 @@ export function toOpenAiFinishReason(
 
 export class ChatCompletionEventEmitter {
   private res: Response;
+  private label = "chatcmpl";
   private id: string;
   private created: number;
   private model: string;
@@ -62,9 +64,20 @@ export class ChatCompletionEventEmitter {
     return `data: ${JSON.stringify(full)}\n\n`;
   }
 
+  /** Label used in stream-debug log tags (which route/response this is). */
+  setDebugLabel(label: string): void {
+    this.label = label;
+  }
+
+  private write(payload: string): void {
+    if (!sseWrite(this.res, this.label, payload)) {
+      streamDebug(`${this.label}.write.dropped`, { bytes: payload.length });
+    }
+  }
+
   emitContentDelta(content: string): void {
     if (!content) return;
-    this.res.write(
+    this.write(
       this.wrap({
         choices: [{ index: 0, delta: { content }, finish_reason: null }],
       }),
@@ -73,7 +86,7 @@ export class ChatCompletionEventEmitter {
 
   emitReasoningDelta(reasoning: string): void {
     if (!reasoning) return;
-    this.res.write(
+    this.write(
       this.wrap({
         choices: [
           {
@@ -91,7 +104,7 @@ export class ChatCompletionEventEmitter {
     name: string,
     args: Record<string, unknown>,
   ): void {
-    this.res.write(
+    this.write(
       this.wrap({
         choices: [
           {
@@ -122,7 +135,7 @@ export class ChatCompletionEventEmitter {
     },
     finishState?: FinishState,
   ): void {
-    this.res.write(
+    this.write(
       this.wrap({
         choices: [
           {
@@ -134,7 +147,8 @@ export class ChatCompletionEventEmitter {
         ...(usage ? { usage } : {}),
       }),
     );
-    this.res.write("data: [DONE]\n\n");
+    this.write("data: [DONE]\n\n");
+    streamDebug(`${this.label}.end`, { reason: "done" });
     this.res.end();
   }
 
@@ -142,7 +156,13 @@ export class ChatCompletionEventEmitter {
     const errorChunk = {
       error: { message: error.message, type: "server_error" },
     };
-    this.res.write(`data: ${JSON.stringify(errorChunk)}\n\n`);
+    streamDebug(`${this.label}.emitError`, {
+      message: error.message,
+      name: error.name,
+      stack: error.stack?.split("\n").slice(0, 4),
+    });
+    this.write(`data: ${JSON.stringify(errorChunk)}\n\n`);
+    streamDebug(`${this.label}.end`, { reason: "error" });
     this.res.end();
   }
 
@@ -158,7 +178,9 @@ export class ChatCompletionEventEmitter {
         code: WIRE_ERROR_CODE_LIMIT_REACHED,
       },
     };
-    this.res.write(`data: ${JSON.stringify(errorChunk)}\n\n`);
+    streamDebug(`${this.label}.emitRateLimit`, { message });
+    this.write(`data: ${JSON.stringify(errorChunk)}\n\n`);
+    streamDebug(`${this.label}.end`, { reason: "rate_limit" });
     this.res.end();
   }
 }

@@ -17,6 +17,7 @@ import type { FinishState } from "../../../lumo-client/types.js";
 import type { ConversationId } from "../../../conversations/index.js";
 import { generateCallId } from "../../tools/call-id.js";
 import { createStreamingToolProcessor } from "../../tools/streaming-processor.js";
+import { createToolWireTranslation } from "../../tools/wire-translation.js";
 import {
   extractClientToolNames,
   extractClientToolSignatures,
@@ -33,17 +34,21 @@ import {
   runCompletionAndPersist,
   attachDisconnectAbort,
   quotaExhaustedErrorBody,
+  serverThrottledErrorBody,
+  SERVER_THROTTLED_MESSAGE,
   runWithQuotaFailover,
   type QuotaFailoverCallbacks,
   type ToolCallForPersistence,
 } from "../shared.js";
 import { respondToRouteError } from "../../error-handler.js";
+import { attachSseDiagnostics, streamDebug } from "../../../app/stream-debug.js";
 import { getMetrics } from "../../../app/metrics.js";
 import { resolveRequestTier } from "../../request-prep.js";
 import type { FunctionTool } from "../../../proton/chat-completions-body.js";
 import { runSkillCompletionLoop } from "../skill-completion.js";
 import {
   FINISH_STATE_LIMIT_REACHED,
+  FINISH_STATE_SERVER_THROTTLED,
   QUOTA_EXHAUSTED_MESSAGE,
 } from "../../../lumo-client/wire-constants.js";
 
@@ -211,6 +216,14 @@ export async function handleRequest(
   const emitter = streaming ? new ResponseEventEmitter(res) : null;
   if (emitter) {
     setSSEHeaders(res);
+    emitter.setDebugLabel(`responses:${id.slice(0, 16)}:${model}`);
+    attachSseDiagnostics(res, `responses:${id.slice(0, 16)}:${model}`);
+    streamDebug("responses.start", {
+      id,
+      model,
+      conversationId: conversationId ?? null,
+      toolCount: request.tools?.length ?? 0,
+    });
     emitter.emitResponseCreated(id, createdAt, model);
     emitter.emitResponseInProgress(id, createdAt, model);
     emitter.emitOutputItemAdded(
@@ -250,6 +263,12 @@ export async function handleRequest(
     // Normal flow: call Lumo. The shared skeleton (runWithQuotaFailover)
     // owns the reservation-floor pre-flight and the single failover retry.
     let nextOutputIndex = 1;
+    // Server-side throttle flag: set inside runAttempt when the canned
+    // abort arrives; checked before the success render below.
+    let throttled = false;
+    // Wire translation (wire-translation.ts): detector accepts the client's
+    // names plus their wire aliases; emitted calls return to client space.
+    const wireTranslation = createToolWireTranslation(request.tools);
     const newProcessor = () =>
       createStreamingToolProcessor(
         ctx.hasCustomTools,
@@ -270,6 +289,7 @@ export async function handleRequest(
         },
         extractClientToolNames(request.tools),
         extractClientToolSignatures(request.tools),
+        wireTranslation,
       );
     let processor = newProcessor();
 
@@ -316,6 +336,19 @@ export async function handleRequest(
       }
     };
 
+    /** Server-side throttle renderer: the canned abort arrived as ordinary
+     * content. Same rate-limit shape (agents back off to it) with its own
+     * message so logs distinguish tempo intervention from quota wall. */
+    const respondServerThrottled = (): void => {
+      if (emitter) {
+        emitter.emitError(new Error(SERVER_THROTTLED_MESSAGE));
+        res.statusCode = 429;
+        res.end();
+      } else {
+        res.status(429).json(serverThrottledErrorBody());
+      }
+    };
+
     const outcome = await runWithQuotaFailover(
       deps,
       tier,
@@ -345,6 +378,12 @@ export async function handleRequest(
               signal,
             },
           );
+          // Server-side throttle: remember it for the render phase below —
+          // the canned abort must surface as a rate-limit-shaped error, not
+          // as a clean "stop" the agent would treat as success.
+          if (result.finishState === FINISH_STATE_SERVER_THROTTLED) {
+            throttled = true;
+          }
 
           if (surfaceThinking && !streaming && result.reasoning) {
             reasoningText = result.reasoning;
@@ -418,6 +457,10 @@ export async function handleRequest(
       } satisfies QuotaFailoverCallbacks<FinishState>,
     );
     if (outcome === undefined) return; // exhausted or errored: rendered
+    if (throttled) {
+      respondServerThrottled();
+      return;
+    }
   }
 
   try {

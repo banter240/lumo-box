@@ -39,7 +39,7 @@ import { backoffSleep } from "../../lumo-client/pacer.js";
 // Re-export for convenience
 export { tryExecuteCommand, type CommandResult } from "../../app/commands.js";
 
-// Quota failover loop (chat-completions + responses)
+// ── Quota failover loop (chat-completions + responses) ─────────────
 
 /** Per-route hooks for runWithQuotaFailover. `R` is the upstream attempt
  * result (ChatResult-shaped: carries finishState). */
@@ -135,6 +135,28 @@ export function quotaExhaustedErrorBody(): {
   return {
     error: {
       message: QUOTA_EXHAUSTED_MESSAGE,
+      type: OPENAI_ERROR_TYPE_RATE_LIMIT,
+      code: WIRE_ERROR_CODE_LIMIT_REACHED,
+    },
+  };
+}
+
+/** Server-side throttle error body: the canned abort ("...repeated errors
+ * while using my tools...") arrived as ordinary content. Same rate-limit
+ * shape as the quota wall — agents know how to back off to it — but its
+ * own code/message so logs distinguish a burned bucket from a tempo
+ * intervention. Streaming routes emit this through emitRateLimit-style
+ * chunks; non-streaming ones as a 429. */
+export const SERVER_THROTTLED_MESSAGE =
+  "Upstream served a server-side intervention (canned abort about repeated tool errors). " +
+  "Likely request-tempo throttle. Back off before retrying.";
+
+export function serverThrottledErrorBody(): {
+  error: { message: string; type: string; code: string };
+} {
+  return {
+    error: {
+      message: SERVER_THROTTLED_MESSAGE,
       type: OPENAI_ERROR_TYPE_RATE_LIMIT,
       code: WIRE_ERROR_CODE_LIMIT_REACHED,
     },
@@ -341,7 +363,7 @@ export async function runCompletionAndPersist(
     finish_state: result.finishState ?? "unknown",
   });
   // Balanced drain: switch opportunistically after turns end.
-  deps.maybeRebalance?.();
+  deps.maybeRebalance?.(options.modelTier);
   return result;
 }
 

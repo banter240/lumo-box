@@ -53,6 +53,12 @@ export interface QuotaBucketState {
   lockedAt: number | null;
   /** Remaining count that unlocks the bucket again. */
   resumeTarget: number | null;
+  /** Floor the lock armed with; kept so a later-learned officialTotal
+   * can recompute resumeTarget (absent in pre-existing ledgers). */
+  resumeFloor?: number;
+  /** Resume percent the lock armed with (multiAccount.resumeXPercent);
+   * same recompute purpose. Absent in pre-existing ledgers. */
+  resumePercent?: number;
   /** Epoch ms of the last observation that showed remaining RISING;
    * null when the bucket is not visibly trickling back. Refreshing
    * buckets are deprioritized (never excluded) as failover targets so
@@ -439,13 +445,9 @@ export class QuotaTracker {
     if (bucket.lockedAt === null) {
       if (remaining <= floor) {
         bucket.lockedAt = now;
-        const total =
-          bucket.officialTotal ??
-          (bucket.maxObserved > floor ? bucket.maxObserved : null);
-        bucket.resumeTarget =
-          total !== null
-            ? Math.min(Math.ceil((pct / 100) * total), Math.max(total, floor))
-            : floor + 1;
+        bucket.resumeFloor = floor;
+        bucket.resumePercent = pct;
+        bucket.resumeTarget = this.computeResumeTarget(bucket, floor, pct);
         logger.info(
           { remaining, floor, resumeTarget: bucket.resumeTarget },
           "Quota bucket resume-locked",
@@ -453,7 +455,18 @@ export class QuotaTracker {
       }
       return;
     }
-    const target = bucket.resumeTarget ?? floor + 1;
+    // A lock armed before the official total (or floor/percent) was known
+    // must follow the better data once it arrives: recompute the target
+    // from the CURRENT total instead of freezing a stale floor+1 guess
+    // (the "0 · unlocks at 1" on a Visionary account bug).
+    if (options.floor !== undefined) bucket.resumeFloor = floor;
+    if (options.resumePercent !== undefined) bucket.resumePercent = pct;
+    const target = this.computeResumeTarget(
+      bucket,
+      bucket.resumeFloor ?? floor,
+      bucket.resumePercent ?? pct,
+    );
+    if (target !== bucket.resumeTarget) bucket.resumeTarget = target;
     if (remaining >= target) {
       logger.info(
         { remaining, target, lockedMs: now - (bucket.lockedAt ?? now) },
@@ -462,6 +475,22 @@ export class QuotaTracker {
       bucket.lockedAt = null;
       bucket.resumeTarget = null;
     }
+  }
+
+  /** Resume target for a bucket from the best CURRENT knowledge: the
+   * official total (exact) beats the observed high-water mark; with
+   * neither, unlock just above the floor. */
+  private computeResumeTarget(
+    bucket: QuotaBucketState,
+    floor: number,
+    pct: number,
+  ): number {
+    const total =
+      bucket.officialTotal ??
+      (bucket.maxObserved > floor ? bucket.maxObserved : null);
+    return total !== null
+      ? Math.min(Math.ceil((pct / 100) * total), Math.max(total, floor))
+      : floor + 1;
   }
 
   /** True while a resume-lock stands on this bucket (between floor and
@@ -583,6 +612,21 @@ export class QuotaTracker {
       if (value > bucket.maxObserved) {
         bucket.maxObserved = value;
         changed = true;
+      }
+      // A lock armed before this total arrived keeps its stale guess
+      // (floor+1): recompute the unlock target from the official total.
+      // Only when the arming percent is known (pre-heal legacy ledgers
+      // recompute on their next observation, which carries the config).
+      if (bucket.lockedAt !== null && bucket.resumePercent !== undefined) {
+        const target = this.computeResumeTarget(
+          bucket,
+          bucket.resumeFloor ?? 0,
+          bucket.resumePercent,
+        );
+        if (target !== bucket.resumeTarget) {
+          bucket.resumeTarget = target;
+          changed = true;
+        }
       }
     }
     if (changed) this.persist();
