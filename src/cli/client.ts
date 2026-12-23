@@ -31,9 +31,7 @@ import {
   executeBlocks,
   formatResultsMessage,
 } from "./local-actions/block-handlers.js";
-import {
-  isExecutable,
-} from "./local-actions/code-executor.js";
+import { isExecutable } from "./local-actions/code-executor.js";
 import {
   CodeBlockDetector,
   type CodeBlock,
@@ -60,8 +58,10 @@ export class CLIClient {
   private conversationId: string;
   private store;
   /** Shared connector registry: same backends/policies as the web app bridge.
-   * Lazily created; carries no tools until a connector is enabled. */
-  private registry: ConnectorRegistry | null = null;
+   * Created once per session; carries no tools until a connector is enabled. */
+  private registry: ConnectorRegistry = createCliRegistry();
+  /** Block handlers built once per session over the shared registry. */
+  private blockHandlers = createBlockHandlers(this.registry);
 
   constructor(private app: Application) {
     this.conversationId = randomUUID();
@@ -86,8 +86,7 @@ export class CLIClient {
     options: { requestTitle?: boolean } = {},
   ): Promise<LumoResponse> {
     const localActionsConfig = getLocalActionsConfig();
-    this.registry ??= createCliRegistry();
-    const handlers = createBlockHandlers(this.registry);
+    const handlers = this.blockHandlers;
     const detector = localActionsConfig.enabled
       ? new CodeBlockDetector((lang) =>
           handlers.some((h) => h.matches({ language: lang, content: "" })),
@@ -104,7 +103,6 @@ export class CLIClient {
     // Connector tools: same registry the web app bridge uses. Native client
     // tools replace the code-block protocol when a connector is enabled;
     // native Proton tools stay off in that case (one tool world per turn).
-    this.registry ??= createCliRegistry();
     const { tools } = cliClientTools(this.registry);
     const result = await this.app.getLumoClient().chatWithHistory(
       turns,
@@ -283,7 +281,6 @@ export class CLIClient {
       // Tool results go back as synthetic tool-result turns, keyed by
       // call_id for dedupe, until the model replies without a call.
       while (lumoResponse.toolCalls.length > 0) {
-        this.registry ??= createCliRegistry();
         const results = await runCliToolCalls(
           this.registry,
           lumoResponse.toolCalls,
@@ -299,8 +296,7 @@ export class CLIClient {
 
       // Execute blocks until none remain (or user skips all)
       while (lumoResponse.blocks.length > 0) {
-        this.registry ??= createCliRegistry();
-        const handlers = createBlockHandlers(this.registry);
+        const handlers = this.blockHandlers;
         const results = await executeBlocks(rl, lumoResponse.blocks, handlers);
         if (results.length === 0) break; // user skipped all
 

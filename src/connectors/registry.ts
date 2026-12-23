@@ -28,9 +28,7 @@ import type {
 /** Why bash is disarmed, for the blocked connector card. */
 function bashDisarmReason(configBashEnabled: boolean): string {
   if (process.env.BOX_DISARM_BASH === "1") {
-    return (
-      "Shell is force-disabled via BOX_DISARM_BASH=1 (deployment kill switch)."
-    );
+    return "Shell is force-disabled via BOX_DISARM_BASH=1 (deployment kill switch).";
   }
   return BASH_ENABLE_HINT;
 }
@@ -152,6 +150,25 @@ export class ConnectorRegistry {
   private engine: EngineRegistry | undefined;
 
   /**
+   * Upstream runs migrate_legacy_endpoints inside build_mcp_connectors,
+   * rewriting saved servers on deprecated endpoints (Atlassian v1 OAuth)
+   * before they become connectors. The embedding owns the saved list, so
+   * the caller persists this result. Throws when the addon predates
+   * migrateMcpServers — callers treat that as "pass through as-is".
+   */
+  async migrateMcpServers(
+    servers: unknown[],
+  ): Promise<{ servers: unknown[]; migrated: string[] }> {
+    if (!this.engine?.migrateMcpServers) {
+      throw new ConnectorError(
+        `MCP endpoint migration needs the native addon — run ${BUILD_ADDON_COMMAND}`,
+        "not_found",
+      );
+    }
+    return this.engine.migrateMcpServers(servers);
+  }
+
+  /**
    * Register or replace an MCP server (desktop registry.replace).
    * `server` follows the desktop McpServerConfig record shape
    * (snake_case transport, validated by the addon).
@@ -173,8 +190,7 @@ export class ConnectorRegistry {
     const backend: ConnectorBackend = {
       id: mcp.id,
       manifest: (enabled, _roots) => ({ ...mcp.manifest(), enabled }),
-      policyFor: (toolName) =>
-        savedToolPolicyOrAsk(this.engine, id, toolName),
+      policyFor: (toolName) => savedToolPolicyOrAsk(this.engine, id, toolName),
       hasTool: mcp.hasTool,
       run: mcp.run,
     };
@@ -357,24 +373,31 @@ export class ConnectorRegistry {
     }
   }
 
-  respondApproval(requestId: string, approved: boolean, always?: boolean): boolean {
+  respondApproval(
+    requestId: string,
+    approved: boolean,
+    always?: boolean,
+  ): boolean {
     // Snapshot the request before the gate settles it, so the persisted
     // always-allow lands even when the caller ignores the outcome.
-    const request = this.gate.pendingRequests().find(
-      (pending) => pending.requestId === requestId,
-    );
+    const request = this.gate
+      .pendingRequests()
+      .find((pending) => pending.requestId === requestId);
     const settled = this.gate.respond(requestId, approved, always);
     if (settled && approved && always && request) {
       // Persisted pin; failures degrade to the session pin above only.
-      void this.engine?.alwaysAllow?.(
-        request.connectorId,
-        request.toolName,
-      )?.catch((error: unknown) =>
-        logger.warn(
-          { connectorId: request.connectorId, toolName: request.toolName, error },
-          "registry: persisting always-allow failed",
-        ),
-      );
+      void this.engine
+        ?.alwaysAllow?.(request.connectorId, request.toolName)
+        ?.catch((error: unknown) =>
+          logger.warn(
+            {
+              connectorId: request.connectorId,
+              toolName: request.toolName,
+              error,
+            },
+            "registry: persisting always-allow failed",
+          ),
+        );
     }
     return settled;
   }

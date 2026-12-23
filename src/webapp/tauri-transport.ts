@@ -7,6 +7,7 @@
  */
 
 import { BRIDGE_EVENTS_PATH, BRIDGE_INVOKE_PATH } from "./bridge-constants.js";
+import { installTauriGlobals } from "./tauri-globals.js";
 
 (function () {
   "use strict";
@@ -64,16 +65,11 @@ import { BRIDGE_EVENTS_PATH, BRIDGE_INVOKE_PATH } from "./bridge-constants.js";
     });
   }
 
-  const internals = {
-    invoke: invoke as <T = unknown>(
+  installTauriGlobals(
+    invoke as <T = unknown>(
       cmd: string,
       args?: Record<string, unknown>,
     ) => Promise<T>,
-    event: { listen },
-  };
-  window.__TAURI_INTERNALS__ = internals;
-  window.__TAURI__ = {
-    core: { invoke: internals.invoke },
-    event: { listen },
-  };
+    listen,
+  );
 })();

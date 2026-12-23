@@ -7,27 +7,24 @@
  * learned:false — the reset anchor is not disclosed upstream).
  */
 
-import {
-  existsSync,
-  readFileSync,
-  writeFileSync,
-  mkdirSync,
-  renameSync,
-} from "fs";
 import { dirname, join } from "path";
 import { logger } from "../../app/logger.js";
+import { readJsonFile, writeJsonFileAtomic } from "../../app/json-file.js";
 import type { AccountStorePaths } from "./store.js";
 import {
   BUNDLE_SIGNATURE_ENTITLEMENTS,
   ENTITLEMENT_FOR_BUCKET,
+  largestFittingPlan,
+  MESSAGE_BUCKETS,
   PLAN_BUCKET_TOTALS,
   PLAN_NAMES,
   QUOTA_BUCKETS,
+  SINGLE_ACCOUNT_LEDGER_ID,
   type PlanName,
   type QuotaBucketName,
 } from "./plans.js";
 
-export type { PlanName, QuotaBucketName } from "./plans.js";
+export type { PlanName, QuotaBucketName, MessageBucketName } from "./plans.js";
 
 export interface QuotaBucketState {
   /** Last observed remaining count. */
@@ -38,9 +35,6 @@ export interface QuotaBucketState {
   depletedAt: number | null;
   /** epoch ms when a non-zero value was observed after a depletion. */
   recoveredAt: number | null;
-  /** Learned recovery durations (ms) from observed depletion→recovery
-   * cycles. Median drives the ETA once at least one cycle exists. */
-  observedCycleMs: number[];
   /** Highest remaining value ever observed; a reset tops the bucket back
    * up to the plan total, so the high-water mark approximates the plan
    * size. Percent displays derive from it. */
@@ -73,10 +67,71 @@ export interface QuotaBucketState {
 
 export interface AccountQuotaState {
   buckets: Record<QuotaBucketName, QuotaBucketState>;
+  /** Epoch ms of the last SUCCESSFUL probe/completion for this account;
+   * the shared stamp for all buckets (they come from one GET). 0 while
+   * the account was never observed. This is the "is the card live?"
+   * signal — `updatedAt` per bucket says when VALUES changed,
+   * checkedAt says when we last HEARD from the account at all. */
+  checkedAt?: number;
+  /** Last failure reason when the most recent contact attempt errored
+   * (e.g. 401 Invalid access token); cleared on the next success. A
+   * frozen-looking card with a fresh checkedAt and a checkError makes
+   * the "stale probe" state diagnosable from the UI. */
+  checkError?: string | null;
+  /** Epoch ms of the most recent FAILED contact attempt (when
+   * checkError was set); lets the UI show WHEN the last try happened,
+   * not just that it failed. Cleared together with checkError. */
+  checkErrorAt?: number;
 }
 
 export interface QuotaLedger {
   accounts: Record<string, AccountQuotaState>;
+}
+
+/** One bucket as rendered by QuotaTracker.snapshot() — the SSOT view
+ * type every API surface (auth roster, design gallery, stats) consumes
+ * via hook interfaces. Route modules reference this instead of
+ * re-declaring the shape; structural typing keeps looser test fixtures
+ * assignable. */
+export interface TrackerBucketView {
+  remaining: number | null;
+  updatedAt: number;
+  maxObserved: number;
+  /** Official Proton entitlement total for this bucket, when the
+   * entitlements explorer has fed it; null otherwise. */
+  officialTotal: number | null;
+  /** remaining/denominator*100 rounded; null when unknowable. */
+  percent: number | null;
+  /** Denominator actually used (official total or learned high-water
+   * mark — whichever is greater). */
+  denominator: number | null;
+  /** Plan label inferred from the learned high-water mark; null while
+   * nothing fits (mid-window). */
+  plan: PlanName | null;
+  /** Epoch ms when the resume-lock armed; null when unlocked. */
+  lockedAt: number | null;
+  /** Remaining count that releases the lock; null when unlocked. */
+  resumeTarget: number | null;
+  /** True when the last observation showed remaining rising — quota
+   * is trickling back; failover deprioritizes this bucket. */
+  refreshing: boolean;
+  /** True when upstream reports this bucket without a limit (null
+   * remaining — business plans). */
+  unlimited: boolean;
+}
+
+/** Whole-account view as rendered by QuotaTracker.snapshot() — SSOT
+ * companion to TrackerBucketView (see there). */
+export interface TrackerSnapshotView {
+  /** Epoch ms of the last SUCCESSFUL contact (probe/completion); 0
+   * when never observed. All buckets share one GET, so this is an
+   * account-level stamp — the card renders "stale"/age from it. */
+  checkedAt: number;
+  /** Last contact failure reason; cleared on the next success. */
+  checkError: string | null;
+  /** Epoch ms of the most recent FAILED contact attempt; 0 unknown. */
+  checkErrorAt: number;
+  buckets: Record<QuotaBucketName, TrackerBucketView>;
 }
 
 const EMPTY_BUCKET = (): QuotaBucketState => ({
@@ -84,7 +139,6 @@ const EMPTY_BUCKET = (): QuotaBucketState => ({
   updatedAt: 0,
   depletedAt: null,
   recoveredAt: null,
-  observedCycleMs: [],
   maxObserved: 0,
   officialTotal: null,
   lockedAt: null,
@@ -101,29 +155,6 @@ const EMPTY_ACCOUNT = (): AccountQuotaState => ({
   },
 });
 
-export interface QuotaEta {
-  /** epoch ms when the bucket is expected to serve again; null when the
-   * bucket is not depleted or there is no basis for an estimate. */
-  readyAt: number | null;
-  /** true when readyAt is a learned cycle, false when it is the
-   * 24h-assumption fallback; null alongside readyAt=null. */
-  learned: boolean | null;
-}
-
-/** How many observed cycles to keep per bucket (recency wins). */
-const MAX_CYCLES = 5;
-/**
- * Assumed reset window per bucket until a real depletion→recovery cycle
- * is observed. The window is encoded in the entitlement NAMES upstream
- * (daily-messages vs weekly-images); no payload discloses the anchor
- * time, so these stay marked learned:false in the ETA.
- */
-const HOUR_MS = 60 * 60 * 1000;
-const ASSUMED_CYCLE_MS: Record<QuotaBucketName, number> = {
-  lite: 24 * HOUR_MS,
-  max: 24 * HOUR_MS,
-  images: 7 * 24 * HOUR_MS,
-};
 /** A bucket counts as depleted when remaining is at or below this. */
 const DEPLETED_THRESHOLD = 0;
 
@@ -132,27 +163,20 @@ const DEPLETED_THRESHOLD = 0;
  * floor rather than locking the bucket forever. */
 const RESUME_PERCENT_FALLBACK = 1;
 
-/**
- * Chat-bucket totals per plan, derived from PLAN_BUCKET_TOTALS.
- */
-export const PLAN_SIZES_UNITS: Record<string, number> = Object.fromEntries(
-  Object.entries(PLAN_BUCKET_TOTALS).map(([plan, buckets]) => [
-    plan,
-    buckets.max,
-  ]),
-);
-
 /** Best-effort plan name from the learned high-water mark (chat usage
  * spends lite before max, so maxObserved(max) is the cleaner signal).
- * Null when nothing matches yet. */
+ * Null when nothing matches yet. Reads the EFFECTIVE totals (live
+ * catalog rows override the static snapshot), so feeding the catalog
+ * after module load still reaches this path. */
 export function inferPlan(maxObservedMax: number): PlanName | null {
   // Observed maxima may sit BELOW the real plan size; take the LARGEST
   // plan whose size fits — anything smaller would be a downgrade claim
   // the data cannot support.
-  const fitting = Object.entries(PLAN_SIZES_UNITS)
-    .filter(([, units]) => maxObservedMax >= units)
-    .sort((a, b) => b[1] - a[1]);
-  return (fitting[0]?.[0] as PlanName) ?? null;
+  return largestFittingPlan(
+    maxObservedMax,
+    Object.keys(PLAN_BUCKET_TOTALS) as Exclude<PlanName, "free">[],
+    (plan) => livePlanBucketTotals()[plan]?.max ?? 0,
+  );
 }
 
 /**
@@ -176,15 +200,17 @@ export function detectPlanFromEntitlements(input: {
   const { lite, max, images, hasOtherProducts } = input;
   if (typeof lite !== "number" || typeof max !== "number") return null;
 
+  // Live catalog rows beat the static snapshot; missing rows fall back
+  // (cold start before the first catalog fetch, or endpoint down).
+  const table = livePlanBucketTotals();
   // Largest plan whose chat total fits the held quantity. `>=` because a
   // held quantity IS the plan total (upstream grants exact amounts).
-  const ultraTotal = PLAN_BUCKET_TOTALS.ultra.max;
-  const fitting = (
-    Object.keys(PLAN_BUCKET_TOTALS) as Exclude<PlanName, "free">[]
-  )
-    .filter((plan) => max >= PLAN_BUCKET_TOTALS[plan].max)
-    .sort((a, b) => PLAN_BUCKET_TOTALS[b].max - PLAN_BUCKET_TOTALS[a].max);
-  const chatTier = fitting[0] ?? null;
+  const ultraTotal = table.ultra.max;
+  const chatTier = largestFittingPlan(
+    max,
+    Object.keys(table) as Exclude<PlanName, "free">[],
+    (plan) => table[plan].max,
+  );
   if (!chatTier) return "free";
 
   // Ultra-sized tiers split by bundle context; exact totals only — an
@@ -196,9 +222,45 @@ export function detectPlanFromEntitlements(input: {
   }
   // Plus/basic: the images total (which differs per plan) confirms the
   // tier; a mismatch means an unknown plan shape.
-  const expectedImages = PLAN_BUCKET_TOTALS[chatTier].images;
+  const expectedImages = table[chatTier].images;
   if (typeof images === "number" && images !== expectedImages) return null;
   return chatTier;
+}
+
+/** Live plan-signature table (per-tier bucket totals), module-scoped.
+ * Rows observed in the payments/v6 catalog override the static
+ * PLAN_BUCKET_TOTALS snapshot; anything unseen falls back to the
+ * snapshot. This is the ONE mutation seam for catalog-driven rescales
+ * (Proton doubles a tier's quota → detection follows at the next boot,
+ * no code change). */
+let liveCatalogRows: Partial<
+  Record<Exclude<PlanName, "free">, Partial<Record<QuotaBucketName, number>>>
+> = {};
+
+export function feedPlanCatalogTotals(
+  rows: Partial<
+    Record<Exclude<PlanName, "free">, Partial<Record<QuotaBucketName, number>>>
+  >,
+): void {
+  if (rows && typeof rows === "object") liveCatalogRows = rows;
+}
+
+/** Effective per-tier totals: live catalog rows where present, else the
+ * static snapshot. Never returns a partial row — a tier missing from
+ * BOTH sources keeps the snapshot values untouched. */
+function livePlanBucketTotals(): Record<
+  Exclude<PlanName, "free">,
+  Record<QuotaBucketName, number>
+> {
+  const merged = { ...PLAN_BUCKET_TOTALS };
+  for (const [tier, buckets] of Object.entries(liveCatalogRows)) {
+    if (!buckets) continue;
+    merged[tier as Exclude<PlanName, "free">] = {
+      ...merged[tier as Exclude<PlanName, "free">],
+      ...buckets,
+    } as Record<QuotaBucketName, number>;
+  }
+  return merged;
 }
 
 export class QuotaTracker {
@@ -214,28 +276,28 @@ export class QuotaTracker {
     if (this.loaded) return;
     this.loaded = true;
     try {
-      if (existsSync(this.filePath)) {
-        const raw = JSON.parse(readFileSync(this.filePath, "utf8"));
-        // Tolerant read: drop unknown shapes rather than crash the box.
-        if (raw && typeof raw === "object" && raw.accounts) {
-          this.ledger = raw as QuotaLedger;
-          for (const state of Object.values(this.ledger.accounts)) {
-            for (const bucket of Object.values(state?.buckets ?? {})) {
-              if (!Array.isArray(bucket.observedCycleMs)) {
-                bucket.observedCycleMs = [];
-              }
-              // Old ledgers predate maxObserved: backfill from remaining
-              // so percent math has a denominator.
-              if (typeof bucket.maxObserved !== "number") {
-                bucket.maxObserved =
-                  typeof bucket.remaining === "number" ? bucket.remaining : 0;
-              }
-              // Old ledgers predate the unlimited flag (null-remaining
-              // buckets): backfill as false — the next observation sets
-              // it correctly.
-              if (typeof bucket.unlimited !== "boolean") {
-                bucket.unlimited = false;
-              }
+      // Tolerant read: drop unknown shapes rather than crash the box.
+      const raw = readJsonFile<QuotaLedger | null>(this.filePath, null);
+      if (raw && typeof raw === "object" && raw.accounts) {
+        this.ledger = raw;
+        for (const state of Object.values(this.ledger.accounts)) {
+          for (const bucket of Object.values(state?.buckets ?? {})) {
+            // Old ledgers predate the observedCycleMs removal: drop the
+            // stale field so persisted shapes stay canonical.
+            if ("observedCycleMs" in bucket) {
+              delete bucket.observedCycleMs;
+            }
+            // Old ledgers predate maxObserved: backfill from remaining
+            // so percent math has a denominator.
+            if (typeof bucket.maxObserved !== "number") {
+              bucket.maxObserved =
+                typeof bucket.remaining === "number" ? bucket.remaining : 0;
+            }
+            // Old ledgers predate the unlimited flag (null-remaining
+            // buckets): backfill as false — the next observation sets
+            // it correctly.
+            if (typeof bucket.unlimited !== "boolean") {
+              bucket.unlimited = false;
             }
           }
         }
@@ -248,14 +310,47 @@ export class QuotaTracker {
 
   private persist(): void {
     try {
-      mkdirSync(dirname(this.filePath), { recursive: true });
-      const tmp = `${this.filePath}.tmp`;
-      writeFileSync(tmp, JSON.stringify(this.ledger));
-      renameSync(tmp, this.filePath);
+      writeJsonFileAtomic(this.filePath, this.ledger);
     } catch (error) {
       // Quota display is a convenience; never fail a completion over it.
       logger.warn({ error }, "Quota ledger write failed");
     }
+  }
+
+  /**
+   * Drop ONE account's ledger entry entirely (explicit account removal).
+   * Missing/never-seen ids are a silent no-op — removal must never fail
+   * over bookkeeping. Caller-side concern: the tracker cannot check the
+   * manifest (layer separation), so the caller decides whether the id
+   * belongs to a real account.
+   */
+  removeAccount(accountId: string): void {
+    this.ensureLoaded();
+    if (this.ledger.accounts[accountId] === undefined) return;
+    delete this.ledger.accounts[accountId];
+    this.persist();
+  }
+
+  /**
+   * Ledger sweep: drop every entry that has no counterpart in `knownIds`
+   * (manifest roster). Idempotent and cheap (runs at boot/load); the
+   * reserved single-account pseudo-id (`active-single`) is NEVER swept —
+   * it is a legitimate ledger key without a manifest entry by design.
+   * Returns the dropped ids for logging.
+   */
+  sweepOrphans(knownIds: Iterable<string>): string[] {
+    this.ensureLoaded();
+    const known = new Set<string>(knownIds);
+    known.add(SINGLE_ACCOUNT_LEDGER_ID);
+    const dropped: string[] = [];
+    for (const id of Object.keys(this.ledger.accounts)) {
+      if (!known.has(id)) {
+        delete this.ledger.accounts[id];
+        dropped.push(id);
+      }
+    }
+    if (dropped.length) this.persist();
+    return dropped;
   }
 
   /**
@@ -278,6 +373,12 @@ export class QuotaTracker {
     this.ensureLoaded();
     const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
     const now = Date.now();
+    // Contact stamp: this observation proves the account's tokens work
+    // and its values are real. Cleared error + bumped BEFORE the bucket
+    // loop so even an empty-limits payload counts as a healthy contact.
+    account.checkedAt = now;
+    account.checkError = null;
+    account.checkErrorAt = 0;
     for (const name of QUOTA_BUCKETS) {
       if (!(name in remainingLimits)) continue;
       const value = remainingLimits[name];
@@ -311,14 +412,6 @@ export class QuotaTracker {
         bucket.depletedAt = now;
       }
       if (value > DEPLETED_THRESHOLD && bucket.depletedAt !== null) {
-        const cycle = now - bucket.depletedAt;
-        if (cycle > 60_000) {
-          // ignore degenerate instant recoveries
-          bucket.observedCycleMs.push(cycle);
-          if (bucket.observedCycleMs.length > MAX_CYCLES) {
-            bucket.observedCycleMs.shift();
-          }
-        }
         bucket.recoveredAt = now;
         bucket.depletedAt = null;
       }
@@ -380,6 +473,30 @@ export class QuotaTracker {
     return Boolean(b && b.lockedAt !== null);
   }
 
+  /** Clear the resume locks on the MESSAGE buckets (max + lite) at
+   * commit time of the failover escalation: when the walk deliberately
+   * switches onto a locked-with-reserve account (round admitted it, gate
+   * accepted it), the hysteresis has served its purpose. Left armed,
+   * the serving path's lock-first floor check (checkQuotaFloor) walls
+   * the very next request and fails over away again — the ping-pong
+   * loop this fix exists for. Floors stay active; a real
+   * floor hit later re-arms the lock normally. */
+  clearMessageResumeLocks(accountId: string): void {
+    this.ensureLoaded();
+    const account = this.ledger.accounts[accountId];
+    if (!account) return;
+    let changed = false;
+    for (const name of MESSAGE_BUCKETS) {
+      const b = account.buckets[name];
+      if (b.lockedAt !== null || b.resumeTarget !== null) {
+        b.lockedAt = null;
+        b.resumeTarget = null;
+        changed = true;
+      }
+    }
+    if (changed) this.persist();
+  }
+
   /** True when the LAST observation showed remaining rising — quota is
    * trickling back into this bucket. A soft signal: candidates are
    * deprioritized, never excluded (the observation is this box's view
@@ -397,6 +514,28 @@ export class QuotaTracker {
       this.isBucketLocked(accountId, "max") ||
       this.isBucketLocked(accountId, "lite")
     );
+  }
+
+  /** Record a FAILED contact attempt (probe/completion error) without
+   * touching the bucket values — they are simply not known right now.
+   * The card keeps its last real values but shows the error + age, so a
+   * "frozen" account is visibly broken instead of silently stale. */
+  /** Stamp the most recent FAILED contact attempt: reason + when. The
+   * card shows the error with the attempt time; the next success clears
+   * both (see observe). */
+  markCheckFailed(accountId: string, reason: string): void {
+    this.ensureLoaded();
+    const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
+    account.checkError = reason.slice(0, 200);
+    account.checkErrorAt = Date.now();
+    this.persist();
+  }
+
+  /** Last healthy contact (epoch ms); 0 when the account was never
+   * successfully observed. */
+  lastCheckedAt(accountId: string): number {
+    this.ensureLoaded();
+    return this.ledger.accounts[accountId]?.checkedAt ?? 0;
   }
 
   /** Explicit depletion mark for the HTTP-429 path (no usage chunk came
@@ -449,105 +588,45 @@ export class QuotaTracker {
     if (changed) this.persist();
   }
 
-  eta(accountId: string, bucket: QuotaBucketName): QuotaEta {
-    this.ensureLoaded();
-    const b = this.ledger.accounts[accountId]?.buckets[bucket];
-    if (!b) return { readyAt: null, learned: null };
-    if (b.remaining === null || b.remaining > DEPLETED_THRESHOLD) {
-      return { readyAt: null, learned: null };
-    }
-    if (b.depletedAt === null) return { readyAt: null, learned: null };
-    if (b.observedCycleMs.length > 0) {
-      const sorted = [...b.observedCycleMs].sort((x, y) => x - y);
-      const median = sorted[Math.floor(sorted.length / 2)];
-      return { readyAt: b.depletedAt + median, learned: true };
-    }
-    return { readyAt: b.depletedAt + ASSUMED_CYCLE_MS[bucket], learned: false };
+  private static emptyBucketView(): TrackerBucketView {
+    return {
+      remaining: null,
+      updatedAt: 0,
+      maxObserved: 0,
+      officialTotal: null,
+      percent: null,
+      denominator: null,
+      plan: null,
+      lockedAt: null,
+      resumeTarget: null,
+      refreshing: false,
+      unlimited: false,
+    };
   }
 
-  snapshot(accountId: string): {
-    buckets: Record<
-      QuotaBucketName,
-      {
-        remaining: number | null;
-        updatedAt: number;
-        maxObserved: number;
-        /** Official Proton entitlement total for this bucket, when the
-         * entitlements explorer has fed it; null otherwise. */
-        officialTotal: number | null;
-        /** remaining/denominator*100 rounded; null when unknowable. */
-        percent: number | null;
-        /** Denominator actually used (official total or learned
-         * high-water mark — whichever is greater). */
-        denominator: number | null;
-        /** Plan label inferred from the learned high-water mark; null
-         * while nothing fits (mid-window). */
-        plan: PlanName | null;
-        /** epoch ms when the resume-lock armed; null when unlocked. */
-        lockedAt: number | null;
-        /** Remaining count that releases the lock; null when unlocked. */
-        resumeTarget: number | null;
-        /** True when the last observation showed remaining rising —
-         * quota is trickling back; failover deprioritizes this bucket. */
-        refreshing: boolean;
-        /** True when upstream reports this bucket without a limit
-         * (null remaining — business plans). */
-        unlimited: boolean;
-        eta: QuotaEta;
-      }
-    >;
-  } {
+  private emptyBucketsView(): TrackerSnapshotView["buckets"] {
+    const out = {} as TrackerSnapshotView["buckets"];
+    for (const name of QUOTA_BUCKETS) {
+      out[name] = QuotaTracker.emptyBucketView();
+    }
+    return out;
+  }
+
+  snapshot(accountId: string): TrackerSnapshotView {
     this.ensureLoaded();
     const account = this.ledger.accounts[accountId];
     if (!account) {
+      // Never observed: pristine empty view per bucket (QUOTA_BUCKETS
+      // driven), account-level contact fields at their zero/null
+      // "never heard from" values.
       return {
-        buckets: {
-          lite: {
-            remaining: null,
-            updatedAt: 0,
-            maxObserved: 0,
-            officialTotal: null,
-            percent: null,
-            denominator: null,
-            plan: null,
-            lockedAt: null,
-            resumeTarget: null,
-            refreshing: false,
-            unlimited: false,
-            eta: { readyAt: null, learned: null },
-          },
-          max: {
-            remaining: null,
-            updatedAt: 0,
-            maxObserved: 0,
-            officialTotal: null,
-            percent: null,
-            denominator: null,
-            plan: null,
-            lockedAt: null,
-            resumeTarget: null,
-            refreshing: false,
-            unlimited: false,
-            eta: { readyAt: null, learned: null },
-          },
-          images: {
-            remaining: null,
-            updatedAt: 0,
-            maxObserved: 0,
-            officialTotal: null,
-            percent: null,
-            denominator: null,
-            plan: null,
-            lockedAt: null,
-            resumeTarget: null,
-            refreshing: false,
-            unlimited: false,
-            eta: { readyAt: null, learned: null },
-          },
-        },
+        checkedAt: 0,
+        checkError: null,
+        checkErrorAt: 0,
+        buckets: this.emptyBucketsView(),
       };
     }
-    const out = {} as ReturnType<QuotaTracker["snapshot"]>["buckets"];
+    const out = {} as TrackerSnapshotView["buckets"];
     const plan = inferPlan(account.buckets.max.maxObserved);
     for (const name of QUOTA_BUCKETS) {
       // Tolerant-read ledgers may carry fewer buckets than QUOTA_BUCKETS:
@@ -563,18 +642,23 @@ export class QuotaTracker {
         maxObserved: b.maxObserved,
         officialTotal: b.officialTotal,
         percent:
-          b.remaining !== null && finalDenominator > 0
-            ? Math.round((b.remaining / finalDenominator) * 100)
+          b.remaining !== null && b.officialTotal !== null
+            ? Math.round((b.remaining / b.officialTotal) * 100)
             : null,
-        denominator: finalDenominator > 0 ? finalDenominator : null,
+        denominator:
+          b.officialTotal ?? (b.maxObserved > 0 ? b.maxObserved : null),
         plan,
         lockedAt: b.lockedAt,
         resumeTarget: b.resumeTarget,
         refreshing: b.refreshingAt !== null,
         unlimited: b.unlimited,
-        eta: this.eta(accountId, name),
       };
     }
-    return { buckets: out };
+    return {
+      checkedAt: account.checkedAt ?? 0,
+      checkError: account.checkError ?? null,
+      checkErrorAt: account.checkErrorAt ?? 0,
+      buckets: out,
+    };
   }
 }

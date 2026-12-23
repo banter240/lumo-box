@@ -55,4 +55,33 @@ describe("decryptToolCallFrame", () => {
     const out = await decryptToolCallFrame(frame, async () => "[]");
     expect(JSON.parse(out)).toEqual({ id: "call_1", name: "t", arguments: [] });
   });
+
+  it("unwraps double-encoded {value} frames: the JSON string becomes real arguments", async () => {
+    const frame = JSON.stringify({
+      name: "user:shell",
+      value: '{"command":"ls -la"}',
+    });
+    const out = await decryptToolCallFrame(frame, okDecrypt);
+    expect(JSON.parse(out)).toEqual({
+      name: "user:shell",
+      arguments: { command: "ls -la" },
+    });
+  });
+
+  it("strips the value field when unwrapping (no wrapper residue in history)", async () => {
+    const frame = JSON.stringify({
+      id: "c1",
+      name: "t",
+      value: '{"a":1}',
+    });
+    const out = await decryptToolCallFrame(frame, okDecrypt);
+    const parsed = JSON.parse(out) as Record<string, unknown>;
+    expect(parsed.arguments).toEqual({ a: 1 });
+    expect("value" in parsed).toBe(false);
+  });
+
+  it("passes {value} frames through when the payload is not a JSON object", async () => {
+    const frame = JSON.stringify({ name: "t", value: "plain text" });
+    expect(await decryptToolCallFrame(frame, okDecrypt)).toBe(frame);
+  });
 });

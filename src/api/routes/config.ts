@@ -652,8 +652,9 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
         });
       });
       // Visibility cascades: a child only shows when its parent row is
-      // visible too, so enable-chains (pacing > circadian > multiplier)
-      // collapse together instead of leaving orphaned grandchildren.
+      // visible too, so enable-chains (e.g. pacing > typingPause >
+      // charsPerSec) collapse together instead of leaving orphaned
+      // grandchildren.
       const updateChild = (childPath) => {
         const depInfo = DEPS[childPath];
         const parentEl = formEl.querySelector('[data-path="' + depInfo.parent + '"]');
@@ -1157,6 +1158,37 @@ export function createConfigRouter(
     res.json(snapshot);
   });
 
+  /** ZodError -> the flat "Invalid config: a.b: msg; c.d: msg" body
+   * shared by import and PUT (single format for config validation). */
+  const formatZodIssues = (error: ZodError): { error: string } => ({
+    error: `Invalid config: ${error.issues
+      .map((e) => `${e.path.join(".")}: ${e.message}`)
+      .join("; ")}`,
+  });
+
+  /** Shared save tail of both routes: validated edits -> YAML write ->
+   * in-memory hot-reload (a failed reload keeps the saved YAML; the
+   * process re-reads it on next start). Throws upward for the route
+   * catch blocks. */
+  const saveEditsAndReload = (edits: ConfigEdits): void => {
+    const defaults = loadDefaultsYaml();
+    const next = applyConfigEdits(loadConfigYaml(), defaults, edits);
+    parseServerUserConfig(next);
+    updateConfigYaml((doc) => {
+      applyEditsToDocument(doc, defaults, edits);
+    });
+    try {
+      reloadConfig();
+      resetUpdateCache();
+      if (getConfigMode() === "server") startUpdateChecker();
+    } catch (error) {
+      logger.warn(
+        { error },
+        "Saved YAML but could not hot-reload in-memory config",
+      );
+    }
+  };
+
   router.post("/v1/config/import", (req: Request, res: Response) => {
     if (!allowSave.allow(clientIp(req))) {
       res
@@ -1194,21 +1226,7 @@ export function createConfigRouter(
         res.json({ dryRun: true, report });
         return;
       }
-      const next = applyConfigEdits(loadConfigYaml(), defaults, edits);
-      parseServerUserConfig(next);
-      updateConfigYaml((doc) => {
-        applyEditsToDocument(doc, defaults, edits);
-      });
-      try {
-        reloadConfig();
-        resetUpdateCache();
-        if (getConfigMode() === "server") startUpdateChecker();
-      } catch (error) {
-        logger.warn(
-          { error },
-          "Saved YAML but could not hot-reload in-memory config",
-        );
-      }
+      saveEditsAndReload(edits);
       logger.info(
         {
           imported: report.imported.length,
@@ -1220,10 +1238,7 @@ export function createConfigRouter(
       res.json({ success: true, message: "Imported.", report });
     } catch (error) {
       if (error instanceof ZodError) {
-        const details = error.issues
-          .map((e) => `${e.path.join(".")}: ${e.message}`)
-          .join("; ");
-        res.status(400).json({ error: `Invalid config: ${details}` });
+        res.status(400).json(formatZodIssues(error));
         return;
       }
       const message = error instanceof Error ? error.message : "Import failed";
@@ -1273,8 +1288,7 @@ export function createConfigRouter(
           .json({ error: `${HOST_ONLY_MESSAGE} (${blocked.join(", ")})` });
         return;
       }
-      const next = applyConfigEdits(loadConfigYaml(), defaults, edits);
-      parseServerUserConfig(next);
+      saveEditsAndReload(edits);
       const changedPaths =
         body.resetAll === true
           ? ["resetAll"]
@@ -1282,19 +1296,6 @@ export function createConfigRouter(
               ...Object.keys(edits.changes ?? {}),
               ...(edits.resets ?? []).map((p) => `reset:${p}`),
             ];
-      updateConfigYaml((doc) => {
-        applyEditsToDocument(doc, defaults, edits);
-      });
-      try {
-        reloadConfig();
-        resetUpdateCache();
-        if (getConfigMode() === "server") startUpdateChecker();
-      } catch (error) {
-        logger.warn(
-          { error },
-          "Saved YAML but could not hot-reload in-memory config",
-        );
-      }
       logger.info({ paths: changedPaths }, "Config updated via /config");
 
       res.json({
@@ -1303,10 +1304,7 @@ export function createConfigRouter(
       });
     } catch (error) {
       if (error instanceof ZodError) {
-        const details = error.issues
-          .map((e) => `${e.path.join(".")}: ${e.message}`)
-          .join("; ");
-        res.status(400).json({ error: `Invalid config: ${details}` });
+        res.status(400).json(formatZodIssues(error));
         return;
       }
       const message = error instanceof Error ? error.message : "Save failed";

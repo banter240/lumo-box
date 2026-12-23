@@ -1,6 +1,6 @@
 /**
  * Regression tests for the IndexedDB transaction healing added after the
- * slot-3020 production crash:
+ * a production crash:
  *
  *   TransactionInactiveError: update message failed — a push saga used a
  *   shared tx that indexeddbshim had already auto-committed during the
@@ -111,7 +111,7 @@ function deadTxNoFlags(): IDBTransaction {
   return { objectStore: boom } as unknown as IDBTransaction;
 }
 
-describe("StoreOperations transaction healing (slot-3020 crash)", () => {
+describe("StoreOperations transaction healing (production crash)", () => {
   it("updateMessage recovers from a shim-flagged dead shared tx", async () => {
     const { message } = await seed();
     await expect(

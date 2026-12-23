@@ -147,9 +147,12 @@ export class StreamingToolDetector {
     return "json-tag-before-payload";
   }
 
-  /** First backtick run that actually opens a fence, or null. */
+  /** First backtick run that actually opens a fence, or null. Tag is
+   * case-insensitive and tolerates variant spellings (```JSON, ```jsonc,
+   * ```javascript) — the payload check downstream decides if it is a tool
+   * call; over-strict tags let the fenced JSON leak to the user as text. */
   private findFenceOpener(): { index: number; matched: string } | null {
-    const re = /```(?:json)?\s*\n?/g;
+    const re = /```(?:json[a-z]*)?\s*\n?/gi;
     for (const m of this.pendingText.matchAll(re)) {
       if (m.index !== undefined && this.opensFenceAt(m.index, m[0])) {
         return { index: m.index, matched: m[0] };
@@ -311,20 +314,17 @@ export class StreamingToolDetector {
       return;
     }
 
-    // No pattern found - emit all but keep last few chars for partial match detection
-    // Long enough for `Tool Call: name` / ```json / `{"name":` across chunk boundaries
-    const keepChars = 64;
+    // No pattern found - emit all but keep the tail that could still turn
+    // into an opener across chunk boundaries. The longest lead-ins we match:
+    // `[Tool Call: <name>]` (~20 chars incl. punctuation prefix), ```json
+    // and `{"name":` (~12). Holding the previous 64 caused visible
+    // end-of-answer stutter because finalize() only flushed it at stream end.
+    const keepChars = 20;
     if (this.pendingText.length > keepChars) {
       result.textToEmit += this.pendingText.slice(0, -keepChars);
       this.pendingText = this.pendingText.slice(-keepChars);
-    } else {
-      // Not enough chars to be safe, emit nothing and wait for more
-      // Actually, emit it all since we're likely at the end
-      // result.textToEmit = "";
-      // result.textToEmit += this.pendingText;
-      // this.pendingText = '';
-      // BUG: last 3 letters are dropped
     }
+    // Shorter than the keep window: hold — an opener may still be forming.
   }
 
   /**
@@ -425,6 +425,26 @@ export class StreamingToolDetector {
       logger.debug("[tools] dropped empty json fence");
     } else {
       this.dropHeader(result);
+      // Malformed call attempt: body is JSON-shaped and carries the call
+      // wire keys (name/arguments) but does not parse. Re-emitting verbatim
+      // leaks hundreds of raw JSON chars into the user-facing answer. Emit a
+      // terse system note instead so the model can re-issue the call next
+      // turn. Generic arg keys (command/path) are NOT enough — prose example
+      // fences like ```json {"command": "ls"} ``` under explanatory text
+      // must keep rendering as markdown (pinned by the detector tests).
+      const looksLikeCallAttempt =
+        /^\s*[\[{]/.test(this.buffer) &&
+        /"(?:name|arguments)"\s*:/.test(this.buffer);
+      if (looksLikeCallAttempt) {
+        logger.warn(
+          { snippet: this.buffer.replace(/\n/g, " ").substring(0, 120) },
+          "[tools] malformed JSON in tool fence — emitting terse note instead of leaking raw body",
+        );
+        result.textToEmit +=
+          "[System] A tool call block contained invalid JSON and was not executed. Re-issue the call with syntactically valid JSON.";
+        this.buffer = "";
+        return;
+      }
       logger.debug(
         {
           reason: "no tool call in fence body",

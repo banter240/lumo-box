@@ -3,7 +3,7 @@
  * persistence and client setup once, one context for both modes.
  */
 
-import { existsSync, readFileSync } from "fs";
+import { existsSync } from "fs";
 import { join } from "path";
 import {
   getConversationsConfig,
@@ -19,16 +19,25 @@ import {
   AuthManager,
   deleteTokenCache,
   isPermanentRefreshFailure,
-  refreshWithRefreshToken,
   SESSION_EXPIRED_NOTICE,
   AuthProvider,
   type ProtonApi,
+  type StoredTokens,
 } from "../auth/index.js";
+import {
+  refreshStoredTokens,
+  isRefreshDeadMessage,
+} from "../auth/token-refresh.js";
 import {
   AccountStore,
   accountIdFromTokens,
+  chooseBootAccountId,
   accountStorePaths,
   readManifest,
+  isBreakerTripped,
+  isBreakerCooldownElapsed,
+  isHalfOpenRetryInFlight,
+  type AccountMeta,
 } from "../auth/accounts/index.js";
 import { readVault } from "../auth/vault/index.js";
 import {
@@ -42,6 +51,7 @@ import {
   FallbackStore,
 } from "../conversations/index.js";
 import { createMockProtonApi } from "../mock/mock-api.js";
+import { dropBindingsFor } from "../conversations/affinity.js";
 import {
   QuotaTracker,
   detectPlanFromEntitlements,
@@ -51,10 +61,20 @@ import {
   fetchRaw,
   fetchUsageLimits,
   extractOfficialTotals,
+  extractCatalogTotals,
+  anyMessageBucketDepletedFor,
+  MESSAGE_BUCKETS,
   ENDPOINT_ENTITLEMENTS,
+  ENDPOINT_PLAN_CATALOG,
   SINGLE_ACCOUNT_LEDGER_ID,
   type SessionApi,
 } from "../auth/accounts/plans.js";
+import { feedPlanCatalogTotals } from "../auth/accounts/quota-tracker.js";
+import {
+  isBucketServedBy,
+  servingFromActive,
+  type ServingMap,
+} from "../auth/accounts/serving.js";
 import {
   QuotaReprobeScanner,
   type ProbeAccount,
@@ -94,8 +114,10 @@ function asEntitlementList(value: unknown): {
 export function isRecoverableAuthError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
   // Vault / session errors that mean "needs re-login" rather than fatal crash
-  return /Vault not found|No secure key storage|Cannot generate vault key|Failed to decrypt vault|Vault key file |Invalid vault key|Key file exists but is invalid|is a directory|Token file missing|wrong key or corrupted|Run: lumo_box auth|Token refresh failed|No refresh token available|No access token in refresh response/i.test(
-    msg,
+  return (
+    /Vault not found|No secure key storage|Cannot generate vault key|Failed to decrypt vault|Vault key file |Invalid vault key|Key file exists but is invalid|is a directory|Token file missing|wrong key or corrupted|Run: lumo_box auth/i.test(
+      msg,
+    ) || isRefreshDeadMessage(msg)
   );
 }
 
@@ -106,8 +128,28 @@ export class Application {
   private protonApi?: ProtonApi;
   private uid?: string;
   private syncInitialized = false;
+  /** Whether the plan-catalog explorer already fed the live signature
+   * table this process (one GET per boot; account-independent data). */
+  private catalogFed = false;
   private cleanupFetchAdapter?: () => void;
   private onSessionInvalidCb?: () => void;
+  /** Server hook: re-activate a recovered account after a re-probe find. */
+  onQuotaSwap?: (id: string) => Promise<void>;
+
+  /** Reservation floors of the ACTIVE account from the live manifest
+   * (floors decide depletion alongside the tracker snapshot). */
+  private activeAccountFloors():
+    { max?: number; lite?: number; images?: number } | undefined {
+    try {
+      const manifest = safeReadManifest(accountStorePaths().manifestPath);
+      const meta = (manifest?.accounts ?? []).find(
+        (a) => a.id === this.activeAccountId,
+      );
+      return meta?.floors;
+    } catch {
+      return undefined;
+    }
+  }
   private sessionNotice: string | null = null;
   private activeAccountId?: string | null = null;
   private pendingAccountId?: string;
@@ -119,6 +161,35 @@ export class Application {
   /** Active multi-account id (null when disabled / unauthenticated). */
   getActiveAccountId(): string | null {
     return this.activeAccountId ?? null;
+  }
+
+  /** Serving map with lazy manifest derivation: absent/partial serving
+   * keys collapse to activeId (account semantics). */
+  async getServingState(): Promise<{
+    serving: ServingMap;
+    activeId: string | null;
+  }> {
+    const activeId = this.getActiveAccountId();
+    if (!this.accountStore)
+      return { serving: servingFromActive(activeId), activeId };
+    const manifestActive = await this.accountStore.getActiveAccountId();
+    const servingRaw = await this.accountStore.getServingMap();
+    return {
+      serving: servingRaw,
+      activeId: manifestActive ?? activeId,
+    };
+  }
+
+  /** Is this account currently serving requests (home or any per-tier
+   * pointer)? Serving accounts own a live session and are skipped by the
+   * inactive-refresh rotation (their tokens age under load, faster than
+   * the idle horizon). Collapses to activeId under account routing. */
+  async isServingAccount(accountId: string): Promise<boolean> {
+    const routing = getMultiAccountConfig().routing;
+    const state = await this.getServingState();
+    return MESSAGE_BUCKETS.some((b) =>
+      isBucketServedBy(routing, b, accountId, state),
+    );
   }
 
   /** The shared AccountStore (multi-account; unused when disabled). */
@@ -173,7 +244,7 @@ export class Application {
       if (!isRecoverableAuthError(error)) throw error;
       const refreshDead =
         isPermanentRefreshFailure(error) ||
-        /Token refresh failed|No refresh token available|No access token in refresh/i.test(
+        isRefreshDeadMessage(
           error instanceof Error ? error.message : String(error),
         );
       if (refreshDead) {
@@ -195,23 +266,22 @@ export class Application {
   }
 
   private vaultExists(): boolean {
-    if (getMultiAccountConfig().enabled) {
-      const store = this.multiAccountStore();
-      // vaultExists is sync by contract; probe the manifest on disk
-      // without triggering the async migration.
-      const manifest = safeReadManifest(store.manifestPath());
-      if (manifest?.activeId) {
-        return existsSync(store.vaultPathFor(manifest.activeId));
-      }
-      return existsSync(resolveDataPath(authConfig.vault.path));
-    }
-    // multiAccount off, but a manifest may still point at a valid slot
+    // vaultExists is sync by contract; probe the manifest on disk
+    // without triggering the async migration. Even with multiAccount
+    // off, a manifest may still point at a valid slot
     // (initializeAuth adopts it read-only) — count it here or the boot
     // drops a healthy session.
-    const manifest = safeReadManifest(accountStorePaths().manifestPath);
-    if (manifest?.activeId) {
-      return existsSync(
-        join(accountStorePaths().accountsDir, manifest.activeId, "vault.enc"),
+    //
+    // Any account with a vault slot counts, not just activeId: the active
+    // account's vault can be deleted (invalidateSession leaves the
+    // manifest entry behind) while the other accounts are still healthy.
+    // initializeAuth then falls back to the first readable slot and
+    // prunes the dead entry.
+    const { manifestPath, accountsDir } = accountStorePaths();
+    const manifest = safeReadManifest(manifestPath);
+    if (manifest?.accounts?.length) {
+      return manifest.accounts.some((a) =>
+        existsSync(join(accountsDir, a.id, "vault.enc")),
       );
     }
     return existsSync(resolveDataPath(authConfig.vault.path));
@@ -308,6 +378,16 @@ export class Application {
     }
     const wasActive = this.activeAccountId === id;
     await store.deleteAccount(id);
+    // Manifest + vault are gone — the quota ledger entry must not
+    // outlive the account either: orphan keys would pollute failover
+    // walks, roster cards and statistics with phantom quota. The
+    // tracker lives on the application layer (the store cannot reach
+    // it), so the ledger cleanup is orchestrated here, right after the
+    // store teardown, in the SAME code path as the manifest removal.
+    this.quotaTracker?.removeAccount(id);
+    // Conversations pinned to the removed account drop their binding now
+    // instead of degrading lazily on next lookup.
+    dropBindingsFor(id);
     const next = await store.getActiveAccountId();
     if (wasActive) {
       if (next) {
@@ -365,30 +445,37 @@ export class Application {
     let vaultPath = resolveDataPath(authConfig.vault.path);
     let tokens;
 
-    if (multiAccount.enabled) {
+    // Both modes read through the AccountStore (single-account mode:
+    // sign-ins write slots, so the manifest's active entry IS the
+    // login; reading through the store also runs the legacy migration
+    // on the first boot after the multi-account flip).
+    {
       const store = this.multiAccountStore();
-      const targetId =
-        this.pendingAccountId ?? (await store.getActiveAccountId());
+      // Manifest entries without a vault slot file are stale (e.g. the
+      // active account's vault was deleted on session invalidation and the
+      // manifest was never updated). Prune them before choosing a target
+      // so a dead entry can neither block boot nor linger in the roster.
+      await store.pruneDeadAccounts();
+      const requestedId = this.pendingAccountId;
       this.pendingAccountId = undefined;
-      if (targetId) {
-        tokens = await store.readVaultFor(targetId);
-        vaultPath = store.vaultPathFor(targetId);
-        this.activeAccountId = targetId;
+      const targetId = chooseBootAccountId(
+        await store.list(),
+        await store.getActiveAccountId(),
+        (id) => store.hasVault(id),
+        requestedId,
+      );
+      if (requestedId && targetId !== requestedId) {
+        logger.warn(
+          { requestedId, targetId },
+          "Requested account vault missing; falling back to the next readable slot",
+        );
       }
-    } else {
-      // Single-account mode: the AccountStore is the source of truth —
-      // sign-ins write slots, so the manifest's active entry IS the
-      // login. Reading through the store also runs the legacy migration
-      // on the first boot after the multi-account flip.
-      const store = this.multiAccountStore();
-      const targetId =
-        this.pendingAccountId ?? (await store.getActiveAccountId());
-      this.pendingAccountId = undefined;
       if (targetId) {
+        if ((await store.getActiveAccountId()) !== targetId) {
+          await store.activate(targetId);
+        }
         tokens = await store.readVaultFor(targetId);
         vaultPath = store.vaultPathFor(targetId);
-        // Only truly legacy-less installs fall back to the reserved
-        // pseudo-id.
         this.activeAccountId = targetId;
       }
     }
@@ -409,8 +496,30 @@ export class Application {
         onError: autoRefreshConfig.onError,
       },
       onSessionInvalid: (reason?: string) => {
+        const deadAccountId = this.activeAccountId;
         this.clearAuth(reason ?? SESSION_EXPIRED_NOTICE);
         this.onSessionInvalidCb?.();
+        // invalidateSession deleted the active slot's vault file; drop its
+        // manifest entry now so the roster (and the next boot) never sees a
+        // dangling account that has no vault behind it.
+        if (deadAccountId) {
+          void this.multiAccountStore()
+            .pruneDeadAccounts()
+            .then((removed) => {
+              if (removed.length) {
+                logger.info(
+                  { removed },
+                  "Pruned the invalidated account from the roster",
+                );
+              }
+            })
+            .catch((error) => {
+              logger.warn(
+                { error, accountId: deadAccountId },
+                "Could not prune the invalidated account",
+              );
+            });
+        }
       },
     });
 
@@ -496,27 +605,53 @@ export class Application {
       idlePollMinutes: number;
     };
   }): void {
+    // Boot-amplification guard: an account SWITCH re-boots the session
+    // and re-enters initializeAuth. Rebuilding tracker + scanner here
+    // would re-seed (a free probe sweep per switch) and re-explore —
+    // with several switches in quick succession that IS the failure
+    // (a boot-storm against Proton). The 15-min idle poll covers
+    // freshness once the infra exists.
+    if (this.quotaTracker) {
+      logger.debug("Quota infrastructure already initialized; keeping it");
+      return;
+    }
+    this.quotaTracker = new QuotaTracker({
+      manifestPath: accountStorePaths().manifestPath,
+      accountsDir: "",
+      legacyVaultPath: "",
+    });
+    // Boot-time ledger sweep (Fix for the manifest-vs-ledger drift):
+    // entries whose account no longer exists in the manifest are
+    // phantom-quota orphans (failover walks, cards, statistics). The
+    // sweep runs on EVERY boot, is idempotent and cheap; the reserved
+    // single-account pseudo-id survives by design (sweepOrphans).
+    // Manually deleted accounts never leave orphans anymore (the
+    // removeAccount path cleans the ledger), so this catches anything
+    // that slipped through crashes or older versions.
+    try {
+      const manifest = safeReadManifest(accountStorePaths().manifestPath);
+      const dropped = this.quotaTracker.sweepOrphans(
+        (manifest?.accounts ?? []).map((a) => a.id),
+      );
+      if (dropped.length) {
+        logger.info(
+          { dropped },
+          "Quota ledger swept (orphaned entries removed)",
+        );
+      }
+    } catch (error) {
+      // Bookkeeping hygiene must never block boot.
+      logger.warn({ error }, "Quota ledger sweep failed");
+    }
     // Single-account mode: the tracker observes the one booted account
-    // (manifest id or reserved pseudo-id). Hunting stays off (no probe
-    // traffic, no session churn), but the explorer runs: official totals
-    // + plan detection are valuable with one account too, and the boot
-    // seed fills the card before the first completion.
+    // (manifest id or reserved pseudo-id). No re-probe scanner, but the
+    // boot seed fills the card before the first completion.
     if (!multiAccount.enabled) {
-      this.quotaTracker = new QuotaTracker({
-        manifestPath: resolveDataPath(join("sessions", "accounts.json")),
-        accountsDir: "",
-        legacyVaultPath: "",
-      });
       logger.info("Quota tracker initialized (single-account mode)");
       void this.seedSingleAccountQuota();
       return;
     }
     const store = this.multiAccountStore();
-    this.quotaTracker = new QuotaTracker({
-      manifestPath: resolveDataPath(join("sessions", "accounts.json")),
-      accountsDir: "",
-      legacyVaultPath: "",
-    });
     logger.info("Quota tracker initialized");
 
     this.reprobeScanner = new QuotaReprobeScanner({
@@ -529,23 +664,13 @@ export class Application {
       // Built lazily per tick from the LIVE manifest; probe closures
       // read each account's vault on demand (no token caching across
       // ticks — refreshes swap tokens under us).
-      const metas: {
-        id: string;
-        label: string;
-        addedAt: string;
-        lastRefreshAt: string;
-        lastRefreshOk: boolean;
-        floors?: Partial<Record<QuotaBucketName, number>>;
-        failover?: boolean;
-      }[] = [];
+      const metas: AccountMeta[] = [];
       // The store's enqueue is async-only; re-derive from disk on each
       // tick.
       try {
-        const manifestPath = resolveDataPath(join("sessions", "accounts.json"));
-        if (existsSync(manifestPath)) {
-          const raw = JSON.parse(readFileSync(manifestPath, "utf8"));
-          metas.push(...(raw.accounts ?? []));
-        }
+        const manifestPath = accountStorePaths().manifestPath;
+        const manifest = safeReadManifest(manifestPath);
+        if (manifest) metas.push(...(manifest.accounts ?? []));
       } catch (error) {
         logger.warn({ error }, "Re-probe: manifest read failed");
         return [];
@@ -553,21 +678,24 @@ export class Application {
       // Failover opt-out: opted-out accounts never join the recovery
       // hunt either. Their quota still updates on idle probes + any
       // completion they serve while active.
+      // Dead-vault breaker: a tripped account is OUT of the whole
+      // roster (idle poll AND hunt) — its refresh token is declared
+      // dead, and every probe through it is two wasted requests that
+      // read as bot traffic. After the cooldown it re-enters via the
+      // ONE half-open retry in the inactive refresh loop, not here.
+      // Silent skip by design: the trip itself logged once (recordRefresh).
       return metas
         .filter((meta) => meta.failover !== false)
+        .filter((meta) => !isBreakerTripped(meta))
         .map((meta): ProbeAccount => ({
-          meta: meta as never,
+          meta,
           floors: meta.floors,
           isLocked: (bucket) =>
             this.quotaTracker?.isBucketLocked(meta.id, bucket) ?? false,
           probe: async () => {
-            const tokens = await store.readVaultFor(meta.id);
-            if (!tokens) {
-              logger.warn({ accountId: meta.id }, "Re-probe: vault unreadable");
-              return null;
-            }
-            const api = await this.sessionApiFor(tokens);
-            const limits = await fetchUsageLimits(api);
+            const limits = (await this.probeVaultAccount(meta.id, (api) =>
+              fetchUsageLimits(api),
+            )) as Record<string, number | null> | null;
             logger.info({ accountId: meta.id, limits }, "Quota probe result");
             return limits;
           },
@@ -576,11 +704,36 @@ export class Application {
     this.reprobeScanner.onLimits = (accountId, limits) => {
       this.observeQuota(accountId, limits);
     };
-    this.reprobeScanner.onRecovered = (accountId) => {
+    this.reprobeScanner.onRecovered = async (accountId) => {
+      // Auto-swap instead of operator-notification: the active bucket
+      // is walled (resume-locked or depleted) while this account just
+      // proved recoverable via a LIVE probe — the hunt's whole purpose
+      // is to get the box unstuck, so re-activate it and let the next
+      // live request serve from it. Guards mirror attemptQuotaFailover:
+      // never bounce onto the already-active account, and only swap
+      // when the active one really is walled (otherwise a recovering
+      // OTHER account must not preempt a healthy active one).
+      // Returns false to keep the hunt alive when no swap happened.
+      const activeId = this.activeAccountId;
+      if (activeId && activeId !== accountId) {
+        const tracker = this.getQuotaTracker();
+        const snap = tracker?.snapshot(activeId);
+        const activeFloors = this.activeAccountFloors();
+        const activeWalled =
+          Boolean(tracker?.isAnyBucketLocked(activeId)) ||
+          anyMessageBucketDepletedFor(snap?.buckets, activeFloors);
+        if (activeWalled && this.onQuotaSwap) {
+          await this.onQuotaSwap(accountId);
+          return true;
+        }
+        if (!activeWalled) return false;
+        return false;
+      }
       logger.info(
-        { accountId, activeId: this.activeAccountId ?? null },
+        { accountId, activeId: activeId ?? null },
         "Re-probe: quota recovered on an account — leaving the switch decision to the operator (or a live request will pick it up via the normal failover path)",
       );
+      return true;
     };
     logger.info(
       {
@@ -600,15 +753,124 @@ export class Application {
 
   /** Session API for stored tokens — fresh per call: token refreshes
    * swap credentials constantly, caching here would leak stale ones. */
-  private async sessionApiFor(tokens: {
-    uid: string;
-    accessToken: string;
-  }): Promise<SessionApi> {
+  private async sessionApiFor(
+    tokens: StoredTokens,
+    onStaleCredentials?: (fresh: StoredTokens) => Promise<void>,
+  ): Promise<SessionApi> {
     const { createProtonApi } = await import("../auth/api-factory.js");
     return createProtonApi({
       uid: tokens.uid,
       accessToken: tokens.accessToken,
+      // 401 self-healing for stored-token probes: an idle account's
+      // access token dies ~24h after its vault was last written; without
+      // this hook the probe fails silently forever and the roster card
+      // freezes on the last real observation. The factory swaps the
+      // fresh credentials into THIS request; persisting them is the
+      // caller's job (vault write, races concurrent probes are fine -
+      // saveAccount is replace-by-id).
+      ...(tokens.refreshToken && onStaleCredentials
+        ? {
+            onAuthError: async () => {
+              const { refreshStoredTokens } =
+                await import("../auth/token-refresh.js");
+              try {
+                // Shared refresh+merge (refreshStoredTokens): same
+                // policy every stored-token refresh site uses. The
+                // FULL merged tokens reach the caller so the rotated
+                // refresh token gets persisted, not just uid/access.
+                const refreshed = await refreshStoredTokens({
+                  ...tokens,
+                  refreshToken: tokens.refreshToken!,
+                });
+                const next = {
+                  uid: refreshed.uid ?? tokens.uid,
+                  accessToken: refreshed.accessToken ?? "",
+                };
+                if (!next.accessToken) return null;
+                await onStaleCredentials(refreshed);
+                return next;
+              } catch {
+                return null;
+              }
+            },
+          }
+        : {}),
     });
+  }
+
+  /**
+   * The ONE vault-read + probe pipeline (SSOT): every stored-token GET
+   * (idle poll, hunt, failover pre-check, entitlements explorer) goes
+   * through here, so 401 self-healing and vault persistence exist once.
+   * A rotated access token is saved back into the vault before the
+   * caller sees limits - concurrent probes racing the same refresh are
+   * benign (saveAccount is replace-by-id, Proton rotates refresh tokens
+   * atomically, a loser just writes the slightly older pair).
+   * Returns null when the vault is unreadable or the GET ultimately
+   * fails; callers treat that as "unusable, retry later".
+   */
+  private async probeVaultAccount(
+    accountId: string,
+    request: (api: SessionApi) => Promise<unknown>,
+  ): Promise<unknown | null> {
+    const store = this.multiAccountStore();
+    const tokens = await store.readVaultFor(accountId);
+    if (!tokens) {
+      logger.warn({ accountId }, "Stored vault unreadable");
+      // Unreadable vault = no contact possible; surface it on the card
+      // (a silently frozen roster entry is the dead-vault symptom).
+      this.quotaTracker?.markCheckFailed(accountId, "vault unreadable");
+      return null;
+    }
+    const persistFresh = (fresh: StoredTokens): Promise<void> =>
+      this.persistFreshVault(accountId, fresh, tokens);
+    const api = await this.sessionApiFor(tokens, persistFresh);
+    try {
+      return await request(api);
+    } catch (error) {
+      // Contact ATTEMPTED and failed (dead refresh token → 401 → heal
+      // refused, network, upstream 5xx): record WHY on the card instead
+      // of leaving it silently stale. observe()/a later success clears.
+      const message = error instanceof Error ? error.message : String(error);
+      this.quotaTracker?.markCheckFailed(
+        accountId,
+        message.slice(0, 200) || "probe failed",
+      );
+      return null;
+    }
+  }
+
+  /** Canonical persistence for a rotated token pair learned during a
+   * stored-token request (probe or pooled session): merge over the
+   * freshest vault state, keep the NEWEST refresh token any side holds,
+   * never let a failed write kill the in-flight request. */
+  async persistFreshVault(
+    accountId: string,
+    fresh: StoredTokens,
+    tokens: StoredTokens,
+  ): Promise<void> {
+    const store = this.multiAccountStore();
+    try {
+      const current = await store.readVaultFor(accountId);
+      await store.saveAccount({
+        ...(current ?? tokens),
+        ...fresh,
+        // Rotating refresh tokens die otherwise: keep the newest one
+        // the refresh flow handed back (fresh.refreshToken, merged by
+        // refreshStoredTokens), fall back to what the vault/propose
+        // already had.
+        refreshToken:
+          fresh.refreshToken ?? current?.refreshToken ?? tokens.refreshToken,
+      });
+      logger.info(
+        { accountId },
+        "Stale access token healed via refresh; vault updated",
+      );
+    } catch (error) {
+      // Persistence failing must not kill the in-flight request - the
+      // response is real either way; next refresh run rewrites the vault.
+      logger.warn({ error, accountId }, "Vault update after heal failed");
+    }
   }
 
   /** Live probe for ONE account (free GET ai/v1/limits on its stored
@@ -621,22 +883,97 @@ export class Application {
     accountId: string,
   ): Promise<Record<string, number | null> | null> {
     try {
-      const store = this.multiAccountStore();
-      const tokens = await store.readVaultFor(accountId);
-      if (!tokens) return null;
-      const api = await this.sessionApiFor(tokens);
-      const limits = await fetchUsageLimits(api);
-      if (Object.keys(limits).length > 0) this.observeQuota(accountId, limits);
+      const limits = (await this.probeVaultAccount(accountId, (api) =>
+        fetchUsageLimits(api),
+      )) as Record<string, number | null> | null;
+      if (limits && Object.keys(limits).length > 0)
+        this.observeQuota(accountId, limits);
       return limits;
     } catch (error) {
+      // Contact failure already recorded by probeVaultAccount's shared
+      // failure path (markCheckFailed with the reason); probeAccountQuota
+      // never throws further — quota display must not break the caller.
+      // only logs. Values stay as last seen; the next successful probe
+      // clears the flag.
       logger.warn({ error, accountId }, "Account quota probe failed");
       return null;
     }
   }
 
-  /** Single-account boot seed + entitlements explorer (GET ai/v1/limits
-   * and core/v5/entitlements through the booted session's tokens). Runs
-   * once; failures are silent — the next boot retries. */
+  /** Explorer pass for ONE account, used by the add-flow: the boot
+   * walk covers everything present at boot, but a mid-session login
+   * misses it entirely — without this run the new account never gets
+   * its plan detected nor its official totals fed, and percent falls
+   * back to the seeded maxObserved high-water mark (fresh-login 100%
+   * lie). Fire-and-forget like the boot walk; failures are logged by
+   * the explorer body itself. */
+  async runEntitlementsExplorerForAccount(accountId: string): Promise<void> {
+    const store = this.multiAccountStore();
+    const meta = (await store.list().catch(() => [])).find(
+      (a) => a.id === accountId,
+    );
+    if (!meta) return;
+    try {
+      const api = (await this.probeVaultAccount(meta.id, (api) =>
+        Promise.resolve(api),
+      )) as SessionApi | null;
+      if (!api) return;
+      await this.runEntitlementsExplorer(meta.id, api);
+    } catch (error) {
+      logger.warn(
+        { accountId, error },
+        "Entitlements explorer: failed for this account",
+      );
+    }
+  }
+
+  /** Shared context for the quota wrappers: look up the account's manifest
+   * floors and the configured resume percents (same source every time).
+   * Null when the manifest lookup fails — callers degrade to floorless
+   * accounting (classic behavior). */
+  private async quotaLockContext(accountId: string): Promise<{
+    floors?: Partial<Record<QuotaBucketName, number>>;
+    resumePercent: Partial<Record<QuotaBucketName, number>>;
+  } | null> {
+    const store = this.multiAccountStore();
+    const meta = (await store.list()).find((a) => a.id === accountId);
+    const cfg = getMultiAccountConfig();
+    return {
+      floors: meta?.floors,
+      resumePercent: {
+        lite: cfg.resumeLitePercent,
+        max: cfg.resumeMaxPercent,
+        images: cfg.resumeImagesPercent,
+      },
+    };
+  }
+
+  /** Public seams over the private quota wrappers — consumed by the
+   * session pool so pooled clients credit usage to their OWN frozen
+   * account id (same machinery, no duplicated lock-context logic). */
+  observePublicQuota(
+    accountId: string,
+    limits: Record<string, number | null>,
+  ): void {
+    this.observeQuota(accountId, limits);
+  }
+
+  markDepletedWithLocksPublic(
+    accountId: string,
+    bucket: QuotaBucketName,
+  ): void {
+    this.markDepletedWithLocks(accountId, bucket);
+  }
+
+  /** Stored-token SessionApi with 401 self-heal, public seam for the
+   * session pool (same builder the probe pipeline uses). */
+  sessionApiForStoredTokens(
+    tokens: StoredTokens,
+    onStaleCredentials?: (fresh: StoredTokens) => Promise<void>,
+  ): Promise<SessionApi> {
+    return this.sessionApiFor(tokens, onStaleCredentials);
+  }
+
   /** 429-path depletion with resume-lock context (floors + percents from
    * the manifest/config, same source as observeQuota). */
   private markDepletedWithLocks(
@@ -646,17 +983,15 @@ export class Application {
     if (!this.quotaTracker) return;
     void (async () => {
       try {
-        const store = this.multiAccountStore();
-        const meta = (await store.list()).find((a) => a.id === accountId);
-        const cfg = getMultiAccountConfig();
+        const ctx = await this.quotaLockContext(accountId);
         this.quotaTracker?.markDepleted(accountId, bucket, {
-          floor: meta?.floors?.[bucket],
+          floor: ctx?.floors?.[bucket],
           resumePercent:
             bucket === "lite"
-              ? cfg.resumeLitePercent
+              ? ctx?.resumePercent.lite
               : bucket === "max"
-                ? cfg.resumeMaxPercent
-                : cfg.resumeImagesPercent,
+                ? ctx?.resumePercent.max
+                : ctx?.resumePercent.images,
         });
       } catch {
         this.quotaTracker?.markDepleted(accountId, bucket);
@@ -675,16 +1010,10 @@ export class Application {
     if (!this.quotaTracker) return;
     void (async () => {
       try {
-        const store = this.multiAccountStore();
-        const meta = (await store.list()).find((a) => a.id === accountId);
-        const cfg = getMultiAccountConfig();
+        const ctx = await this.quotaLockContext(accountId);
         this.quotaTracker?.observe(accountId, limits, {
-          floors: meta?.floors,
-          resumePercent: {
-            lite: cfg.resumeLitePercent,
-            max: cfg.resumeMaxPercent,
-            images: cfg.resumeImagesPercent,
-          },
+          floors: ctx?.floors,
+          resumePercent: ctx?.resumePercent,
         });
       } catch {
         this.quotaTracker?.observe(accountId, limits);
@@ -692,13 +1021,25 @@ export class Application {
     })();
   }
 
+  /** Single-account boot seed + entitlements explorer (GET ai/v1/limits
+   * and core/v5/entitlements through the booted session's tokens). Runs
+   * once; failures are silent — the next boot retries. */
   private async seedSingleAccountQuota(): Promise<void> {
     const id = this.activeAccountId ?? SINGLE_ACCOUNT_QUOTA_ID;
     try {
       const uid = this.authProvider?.getUid?.();
       const accessToken = this.authProvider?.getAccessToken?.();
       if (!uid || !accessToken) return;
-      const api = await this.sessionApiFor({ uid, accessToken });
+      // Minimal credential view: the booted session's tokens come from
+      // the live auth manager, not a stored vault - no refreshToken to
+      // self-heal with, so this stays a plain read (single-account mode
+      // has no roster to keep fresh anyway).
+      const api = await this.sessionApiFor({
+        method: "login",
+        uid,
+        accessToken,
+        extractedAt: new Date().toISOString(),
+      });
       try {
         const limits = await fetchUsageLimits(api);
         logger.info({ accountId: id, limits }, "Quota seed (single-account)");
@@ -723,9 +1064,10 @@ export class Application {
     const metas = await store.list().catch(() => []);
     for (const meta of metas) {
       try {
-        const tokens = await store.readVaultFor(meta.id);
-        if (!tokens) continue;
-        const api = await this.sessionApiFor(tokens);
+        const api = (await this.probeVaultAccount(meta.id, (api) =>
+          Promise.resolve(api),
+        )) as SessionApi | null;
+        if (!api) continue;
         await this.runEntitlementsExplorer(meta.id, api);
       } catch (error) {
         logger.warn(
@@ -751,7 +1093,21 @@ export class Application {
     }) => Promise<unknown>,
   ): Promise<void> {
     try {
-      // 1) What this account holds (core/v5/entitlements).
+      // One catalog fetch per process: account-independent pricing data
+      // that feeds the live plan-signature table (rescale-proof
+      // detection). Skipped silently once a previous explorer run fed it.
+      if (!this.catalogFed) {
+        const catalog = await fetchRaw(api, ENDPOINT_PLAN_CATALOG);
+        const rows = extractCatalogTotals(catalog);
+        if (Object.keys(rows).length > 0) {
+          feedPlanCatalogTotals(rows);
+          this.catalogFed = true;
+          logger.info(
+            { rows },
+            "Plan catalog explorer: live plan totals fed to tracker",
+          );
+        }
+      }
       const held = await fetchRaw(api, ENDPOINT_ENTITLEMENTS);
       const lists = [
         asEntitlementList(held.UserEntitlements),
@@ -815,8 +1171,22 @@ export class Application {
    * autoRefresh interval, one timer for the whole roster.
    */
   private startInactiveRefreshLoop(): void {
-    this.stopInactiveRefreshLoop();
+    // Idempotence: an account switch re-runs initializeAuth while the
+    // previous loop's timer is STILL ALIVE (dropSession only stops it
+    // later, and the boot kick below fires synchronously). Without this
+    // guard every switch would stack another timer AND re-kick the whole
+    // roster immediately (dozens of
+    // token rotations within a minute of switches). One loop per process.
+    if (this.inactiveRefreshTimer) {
+      logger.debug("Inactive-account refresh loop already running");
+      return;
+    }
     const intervalMs = authConfig.autoRefresh.intervalHours * 60 * 60 * 1000;
+    // Boot kick: a server that restarts more often than the interval
+    // would NEVER rotate inactive refresh tokens on the timer alone.
+    // The kick goes through refreshInactiveAccounts, whose freshness
+    // guard skips anything already rotated inside the interval window.
+    void this.refreshInactiveAccounts();
     this.inactiveRefreshTimer = setInterval(() => {
       void this.refreshInactiveAccounts();
     }, intervalMs);
@@ -837,22 +1207,67 @@ export class Application {
   private async refreshInactiveAccounts(): Promise<void> {
     const store = this.multiAccountStore();
     const accounts = await store.list();
+    // Freshness horizon: anything rotated more recently than the loop
+    // interval is skipped. Rapid boots / account switches re-enter this
+    // walk constantly; without the guard each entry re-rotates every
+    // vault in reach — rotation churn with zero information gain.
+    const intervalMs = authConfig.autoRefresh.intervalHours * 60 * 60 * 1000;
+    const freshHorizon = Date.now() - intervalMs;
     for (const account of accounts) {
-      if (account.id === this.activeAccountId) continue;
+      if (await this.isServingAccount(account.id)) continue;
+      if (
+        account.lastRefreshAt &&
+        Date.parse(account.lastRefreshAt) > freshHorizon
+      ) {
+        continue;
+      }
+      // Dead-vault breaker: a tripped account gets NO roster ticker
+      // (idle poll excludes it in getAccounts; this is the inactive
+      // refresh leg). It gets exactly ONE half-open retry after the
+      // cooldown; a miss re-trips (via recordRefresh), a hit resets.
+      if (isBreakerTripped(account)) {
+        if (
+          !isBreakerCooldownElapsed(account) ||
+          isHalfOpenRetryInFlight(account)
+        ) {
+          continue;
+        }
+        // Grant the single half-open retry NOW: stamp the lease so a
+        // racing second walk cannot double-fire, then fall through to
+        // the normal refresh below.
+        await store.stampHalfOpenRetry(account.id).catch(() => {});
+        logger.info(
+          { accountId: account.id },
+          "Dead-vault breaker half-open: single retry granted",
+        );
+      }
+      const tokens = await store.readVaultFor(account.id);
+      if (!tokens) {
+        // No vault = nothing to refresh = nothing that could ever trip
+        // or clear the breaker; clear the half-open lease so a later
+        // appearing vault gets its retry instead of being locked out.
+        if (isBreakerTripped(account)) {
+          await store.clearRefreshBreaker(account.id).catch(() => {});
+        }
+        continue;
+      }
       try {
-        const tokens = await store.readVaultFor(account.id);
-        if (!tokens) continue;
-        const refreshed = await refreshWithRefreshToken(tokens);
-        await store.saveAccount({
-          ...tokens,
-          ...refreshed,
-          refreshToken: refreshed.refreshToken ?? tokens.refreshToken,
-        });
+        // Shared refresh+merge+save (refreshStoredTokens owns the
+        // newest-refresh-token policy); recordRefresh bookkeeps after.
+        // saveAccount (upsert) resets the breaker counter on success.
+        await store.saveAccount(await refreshStoredTokens(tokens));
         await store.recordRefresh(account.id, true);
         logger.info({ accountId: account.id }, "Inactive account refreshed");
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         await store.recordRefresh(account.id, false, reason).catch(() => {});
+        // Surface rotation deaths (Proton 400s the old refresh token
+        // when the same account logs in elsewhere) on the card: the
+        // roster is the operator's only probe of a dead vault.
+        this.quotaTracker?.markCheckFailed(
+          account.id,
+          `token refresh failed: ${reason.slice(0, 160)}`,
+        );
         logger.warn(
           { accountId: account.id, error },
           "Inactive account refresh failed",

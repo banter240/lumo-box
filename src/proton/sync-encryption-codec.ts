@@ -15,23 +15,44 @@
 import stableStringify from "json-stable-stringify";
 import { logger } from "../app/logger.js";
 import { encryptData, decryptData } from "@proton/crypto/lib/subtle/aesGcm";
-import { Role } from "@lumo/types.js";
 import type {
   Message,
   ProjectSpace,
   ConversationPriv,
   MessagePrivate,
 } from "../conversations/types.js";
+import { persistableRoleString } from "../conversations/role-mapping.js";
 
-// Role mapping for AD construction
-// Maps internal roles to API-compatible roles (user/assistant)
-const RoleToApiInt: Record<Role, number> = {
-  [Role.User]: 1,
-  [Role.Assistant]: 2,
-  [Role.System]: 1, // Treat system as user for storage
-  [Role.ToolCall]: 2, // Tool calls are assistant messages
-  [Role.ToolResult]: 1, // Tool results are user messages
-};
+// Per-entity AD builders: one place per shape, shared by encrypt and
+// decrypt. Mirroring the literals by hand drifted easily and a mismatch
+// means silent AEAD failure.
+
+const spaceAd = (id: string) => ({
+  app: "lumo",
+  type: "space",
+  id,
+});
+
+const conversationAd = (id: string, spaceId: string) => ({
+  app: "lumo",
+  type: "conversation",
+  id,
+  spaceId,
+});
+
+const messageAd = (
+  id: string,
+  role: string,
+  conversationId: string,
+  parentId?: string,
+) => ({
+  app: "lumo",
+  type: "message",
+  id,
+  role,
+  parentId,
+  conversationId,
+});
 
 /**
  * Encryption Codec
@@ -99,11 +120,7 @@ export class EncryptionCodec {
   // --- Space ---
 
   async encryptSpace(data: ProjectSpace, spaceId: string): Promise<string> {
-    return this.encrypt(data, {
-      app: "lumo",
-      type: "space",
-      id: spaceId,
-    });
+    return this.encrypt(data, spaceAd(spaceId));
   }
 
   async decryptSpace(
@@ -112,11 +129,7 @@ export class EncryptionCodec {
   ): Promise<ProjectSpace | null> {
     return this.decrypt<ProjectSpace>(
       encryptedBase64,
-      {
-        app: "lumo",
-        type: "space",
-        id: spaceId,
-      },
+      spaceAd(spaceId),
       "space",
       spaceId,
     );
@@ -129,12 +142,7 @@ export class EncryptionCodec {
     conversationId: string,
     spaceId: string,
   ): Promise<string> {
-    return this.encrypt(data, {
-      app: "lumo",
-      type: "conversation",
-      id: conversationId,
-      spaceId: spaceId,
-    });
+    return this.encrypt(data, conversationAd(conversationId, spaceId));
   }
 
   async decryptConversation(
@@ -144,12 +152,7 @@ export class EncryptionCodec {
   ): Promise<ConversationPriv | null> {
     return this.decrypt<ConversationPriv>(
       encryptedBase64,
-      {
-        app: "lumo",
-        type: "conversation",
-        id: conversationId,
-        spaceId: spaceId,
-      },
+      conversationAd(conversationId, spaceId),
       "conversation",
       conversationId,
     );
@@ -168,18 +171,14 @@ export class EncryptionCodec {
     message: Message,
     effectiveParentId?: string,
   ): Promise<string> {
-    // Map our internal role to the role the WebClient will use for AD reconstruction
-    const roleInt = RoleToApiInt[message.role] ?? 1;
-    const adRole = roleInt === 2 ? "assistant" : "user";
+    // AD role: the mapped speaker the WebClient reconstructs from the
+    // Role integer field, NOT our internal role name.
+    const adRole = persistableRoleString(message.role);
 
-    return this.encrypt(data, {
-      app: "lumo",
-      type: "message",
-      id: message.id,
-      role: adRole,
-      parentId: effectiveParentId,
-      conversationId: message.conversationId,
-    });
+    return this.encrypt(
+      data,
+      messageAd(message.id, adRole, message.conversationId, effectiveParentId),
+    );
   }
 
   /**
@@ -196,14 +195,7 @@ export class EncryptionCodec {
   ): Promise<MessagePrivate | null> {
     return this.decrypt<MessagePrivate>(
       encryptedBase64,
-      {
-        app: "lumo",
-        type: "message",
-        id: messageId,
-        role: role,
-        parentId: parentId,
-        conversationId: conversationId,
-      },
+      messageAd(messageId, role, conversationId, parentId),
       "message",
       messageId,
     );

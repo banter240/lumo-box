@@ -4,7 +4,7 @@
  * Tests ID generators, accumulating tool processor, and persistence helpers.
  */
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   generateResponseId,
   generateItemId,
@@ -35,6 +35,9 @@ vi.mock("../../src/app/config.js", async (importOriginal) => {
       ...(mockToolMode ? { mode: mockToolMode } : {}),
     }),
   };
+});
+afterEach(() => {
+  mockToolMode = undefined;
 });
 
 describe("ID generators", () => {
@@ -136,6 +139,83 @@ describe("ID generators", () => {
     expect(flattenAndTrackClientTools(items)).toEqual(items);
   });
 
+  it("flattenAndTrackClientTools drops a duplicated function_call_output (same call_id) within one batch", () => {
+    mockToolMode = undefined;
+    const items = [
+      {
+        type: "function_call_output",
+        call_id: "call_dup1",
+        name: "read",
+        output: "first",
+      },
+      {
+        type: "function_call_output",
+        call_id: "call_dup1",
+        name: "read",
+        output: "second copy",
+      },
+      { role: "tool", tool_call_id: "call_ok", content: "kept" },
+    ];
+    const result = flattenAndTrackClientTools(items);
+    expect(result).toHaveLength(2);
+    expect(result[0]).toMatchObject({ call_id: "call_dup1", output: "first" });
+    expect(result[1]).toMatchObject({ tool_call_id: "call_ok" });
+  });
+
+  it("flattenAndTrackClientTools collapses a Responses function_call duplicated by an assistant tool_calls entry", () => {
+    mockToolMode = undefined;
+    const items = [
+      { role: "user", content: "hi" },
+      {
+        role: "assistant",
+        tool_calls: [{ id: "call_x1", function: { name: "read", arguments: "{}" } }],
+      },
+      { type: "function_call", call_id: "call_x1", name: "read", arguments: "{}" },
+      {
+        type: "function_call_output",
+        call_id: "call_x1",
+        output: "done",
+      },
+    ];
+    const result = flattenAndTrackClientTools(items);
+    // The assistant item claims call_x1 first; the duplicate function_call item goes.
+    expect(result).toHaveLength(3);
+    expect(result[0]).toMatchObject({ role: "user" });
+    expect(result[1]).toMatchObject({ role: "assistant" });
+    expect(result[2]).toMatchObject({
+      type: "function_call_output",
+      call_id: "call_x1",
+    });
+  });
+
+  it("keeps two legitimately different calls with distinct ids", () => {
+    mockToolMode = undefined;
+    const items = [
+      {
+        type: "function_call_output",
+        call_id: "call_a",
+        output: "1",
+      },
+      {
+        type: "function_call_output",
+        call_id: "call_b",
+        output: "2",
+      },
+    ];
+    expect(flattenAndTrackClientTools(items)).toHaveLength(2);
+  });
+
+  it("drops duplicates before the legacy flatten as well", () => {
+    mockToolMode = "legacy";
+    const items = [
+      { role: "tool", tool_call_id: "call_d", content: "x" },
+      { role: "tool", tool_call_id: "call_d", content: "x" },
+    ];
+    const result = flattenAndTrackClientTools(items);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ role: "user" });
+  });
+
   it("nativeToolCallContent uses the upstream id-parity frame form", async () => {
     // Parity pin: upstream lumo-api-client core/client.ts appendClientToolResults
     // builds the canonical tool_call frame as {"id","name","arguments"}. Our
@@ -187,6 +267,62 @@ describe("ID generators", () => {
     // Whitespace-only counts as empty.
     expect(nativeToolResultContent("grep", "   \n  ")).toBe(
       nativeToolResultContent("grep", ""),
+    );
+  });
+
+  it("nativeToolCallContent never emits the {value} wrapper (corruption guard)", async () => {
+    // Regression pin: argsToObject historically wrapped non-JSON strings as
+    // {value: "..."}, and the model imitates replayed history verbatim — one
+    // wrapped frame taught the wrapper back into live calls. Non-object
+    // payloads now land under the neutral `input` key instead.
+    const { nativeToolCallContent } =
+      await import("../../src/api/tools/call-id.js");
+
+    // Plain text argument: neutral key, never `value`.
+    expect(nativeToolCallContent("shell", "just text", "call_a")).toBe(
+      '{"id":"call_a","name":"shell","arguments":{"input":"just text"}}',
+    );
+
+    // Double-encoded JSON string: unwrapped to the real object.
+    expect(nativeToolCallContent("shell", '{"command":"ls"}', "call_b")).toBe(
+      '{"id":"call_b","name":"shell","arguments":{"command":"ls"}}',
+    );
+
+    // The historical corruption itself — {value: "{json}"} — must be
+    // flattened when it reaches us through replay, so it dies here.
+    const corrupt = await import("../../src/api/tools/call-id.js");
+    const frame = JSON.parse(
+      corrupt.nativeToolCallContent(
+        "shell",
+        { value: '{"command":"ls"}' },
+        "call_c",
+      ),
+    ) as Record<string, unknown>;
+    expect(frame.arguments).toEqual({ command: "ls" });
+  });
+
+  it("legacy formatClientToolCall keeps the pinned coercion (generation split)", async () => {
+    // Generation-aware split: the legacy JSON-in-text protocol owns its own
+    // pinned coercion. It must not change when the native wire contract
+    // evolves — the fence payload keeps the exact same shape as before the
+    // split (including neutral-key flattening, identical to native today,
+    // but decoupled: native may tighten without touching legacy).
+    const { formatClientToolCall } =
+      await import("../../src/api/tools/call-id.js");
+
+    // Object args ride as-is.
+    expect(formatClientToolCall("search", { q: "x" })).toBe(
+      '```json\n{"name":"user:search","arguments":{"q":"x"}}\n```',
+    );
+
+    // JSON-string args parse to the object (legacy parity with native).
+    expect(formatClientToolCall("shell", '{"command":"ls"}')).toBe(
+      '```json\n{"name":"user:shell","arguments":{"command":"ls"}}\n```',
+    );
+
+    // Plain-text args land under the neutral input key (not `value`).
+    expect(formatClientToolCall("shell", "just text")).toBe(
+      '```json\n{"name":"user:shell","arguments":{"input":"just text"}}\n```',
     );
   });
 
@@ -399,7 +535,7 @@ describe("toOpenAIChatUsage", () => {
   });
 
   it("passes through real prompt_tokens and prefers the backend total", () => {
-    // Shape observed on the wire (slot-3040 log): prompt_tokens real,
+    // Shape on the wire: prompt_tokens real,
     // total = prompt + completion, prompt_tokens_details.cached_tokens set.
     expect(
       toOpenAIChatUsage({

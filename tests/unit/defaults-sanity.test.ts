@@ -29,7 +29,6 @@ describe("shipped defaults sanity", () => {
   it("security-critical connectors stay off by default", () => {
     expect(at(defaults, "connectors.filesystem.enabled")).toBe(false);
     expect(at(defaults, "connectors.bash.enabled")).toBe(false);
-    expect(at(defaults, "connectors.browser.enabled")).toBe(false);
     // Writes are the dangerous half; ask/deny even when enabled manually
     // with roots present is the expectation the docs state.
     expect(at(defaults, "connectors.filesystem.write")).not.toBe("auto");

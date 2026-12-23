@@ -8,11 +8,14 @@
 
 import * as readline from "readline";
 import { parseRcloneSection } from "./parser.js";
-import { AUTH } from "../../app/const.js";
 import { logger } from "../../app/logger.js";
 import { getMultiAccountConfig } from "../../app/config.js";
-import { readVault, writeVault, configuredVault } from "../vault/index.js";
+import { readVault, configuredVault } from "../vault/index.js";
 import { AccountStore } from "../accounts/index.js";
+import {
+  finalizeAuthTokens,
+  persistExtractedTokens,
+} from "../accounts/store.js";
 import type { StoredTokens } from "../types.js";
 import { print } from "../../app/terminal.js";
 
@@ -91,23 +94,12 @@ export async function runRcloneAuthentication(): Promise<void> {
     refreshToken: rcloneTokens.refreshToken,
     keyPassword: rcloneTokens.keyPassword,
     extractedAt,
-    // Set expiresAt for unified validity checking (conservative 12h estimate)
-    expiresAt: new Date(
-      Date.now() + AUTH.DEFAULT_ACCESS_TOKEN_TTL_SEC * 1000,
-    ).toISOString(),
     userKeys: existingTokens.userKeys,
     masterKeys: existingTokens.masterKeys,
   };
 
-  // Generate local keys if no existing keys and keyPassword available
-  // These enable local persistence without sync capability
-  if (!tokens.userKeys?.length && tokens.keyPassword) {
-    const { generateLocalKeys } = await import("../key-generator.js");
-    const generated = await generateLocalKeys(tokens.keyPassword);
-    tokens.userKeys = generated.userKeys;
-    tokens.masterKeys = generated.masterKeys;
-    logger.info("Generated local encryption keys (sync disabled)");
-  }
+  // Shared finalization: default-expiry stamp + local-key fallback.
+  await finalizeAuthTokens(tokens, tokens.keyPassword);
 
   const multiAccount = getMultiAccountConfig();
   if (multiAccount.enabled) {
@@ -132,35 +124,21 @@ export async function runRcloneAuthentication(): Promise<void> {
         break;
       }
     }
-    const { id } = await store.saveAccount(tokens, reuseId);
     const preservedSyncData =
       existingTokens.userKeys?.length || existingTokens.masterKeys?.length;
-    logger.info({ accountId: id }, "Tokens saved to encrypted vault");
-    logger.info(
-      {
-        uid: tokens.uid.slice(0, 12) + "...",
-        hasKeyPassword: !!tokens.keyPassword,
-        preservedSyncData: !!preservedSyncData,
-      },
-      "Extraction complete",
-    );
+    await persistExtractedTokens(tokens, {
+      reuseId,
+      logFields: { preservedSyncData: !!preservedSyncData },
+    });
     return;
   }
 
-  await writeVault(vaultPath, tokens, keyConfig);
-
   const preservedSyncData =
     existingTokens.userKeys?.length || existingTokens.masterKeys?.length;
-
-  logger.info({ vaultPath }, "Tokens saved to encrypted vault");
-  logger.info(
-    {
-      uid: tokens.uid.slice(0, 12) + "...",
-      hasKeyPassword: !!tokens.keyPassword,
-      preservedSyncData: !!preservedSyncData,
-    },
-    "Extraction complete",
-  );
+  await persistExtractedTokens(tokens, {
+    legacyVault: true,
+    logFields: { preservedSyncData: !!preservedSyncData },
+  });
 }
 
 // Only run when invoked directly (not when imported)

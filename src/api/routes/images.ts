@@ -18,7 +18,10 @@ import {
   lumoImageMarker,
 } from "../../proton/image-encryption.js";
 import { nowEpoch } from "./shared.js";
-import { isQueueFullError } from "../error-handler.js";
+import {
+  isQueueFullError,
+  sendInvalidRequestWithStatus,
+} from "../error-handler.js";
 
 interface GenerationsRequestBody {
   prompt?: string;
@@ -28,22 +31,6 @@ interface GenerationsRequestBody {
 interface EditsRequestBody {
   prompt?: string;
   image?: string;
-}
-
-function invalidRequest(
-  res: Response,
-  status: number,
-  message: string,
-  param?: string,
-): void {
-  res.status(status).json({
-    error: {
-      message,
-      type: "invalid_request_error",
-      param: param ?? null,
-      code: null,
-    },
-  });
 }
 
 /** One native image-tool completion; returns the raw base64 images. */
@@ -93,19 +80,35 @@ async function runImageTool(
 export function createImagesRouter(deps: EndpointDependencies): Router {
   const router = Router();
 
-  router.post("/v1/images/generations", async (req: Request, res: Response) => {
+  /** Shared pre-flight of both image routes: the enablement gate (403)
+   * and the prompt requirement (400). The body cast stays route-local. */
+  const gateImageRequest = (
+    req: Request,
+    res: Response,
+  ): { prompt: string } | undefined => {
     if (!getEnableImageTools()) {
-      invalidRequest(res, 403, "Image tools are disabled (enableImageTools)");
-      return;
+      sendInvalidRequestWithStatus(
+        res,
+        403,
+        "Image tools are disabled (enableImageTools)",
+      );
+      return undefined;
     }
-    const body = (req.body ?? {}) as GenerationsRequestBody;
+    const body = (req.body ?? {}) as { prompt?: unknown };
     if (typeof body.prompt !== "string" || body.prompt.trim() === "") {
-      invalidRequest(res, 400, "prompt is required", "prompt");
-      return;
+      sendInvalidRequestWithStatus(res, 400, "prompt is required", "prompt");
+      return undefined;
     }
+    return { prompt: body.prompt };
+  };
+
+  router.post("/v1/images/generations", async (req: Request, res: Response) => {
+    const gated = gateImageRequest(req, res);
+    if (!gated) return;
+    const body = (req.body ?? {}) as GenerationsRequestBody;
     const n = body.n ?? 1;
     if (!Number.isInteger(n) || n < 1 || n > 10) {
-      invalidRequest(res, 400, "n must be an integer between 1 and 10", "n");
+      sendInvalidRequestWithStatus(res, 400, "n must be an integer between 1 and 10", "n");
       return;
     }
 
@@ -139,18 +142,12 @@ export function createImagesRouter(deps: EndpointDependencies): Router {
   });
 
   router.post("/v1/images/edits", async (req: Request, res: Response) => {
-    if (!getEnableImageTools()) {
-      invalidRequest(res, 403, "Image tools are disabled (enableImageTools)");
-      return;
-    }
+    const gated = gateImageRequest(req, res);
+    if (!gated) return;
     const body = (req.body ?? {}) as EditsRequestBody;
-    if (typeof body.prompt !== "string" || body.prompt.trim() === "") {
-      invalidRequest(res, 400, "prompt is required", "prompt");
-      return;
-    }
     const parsed = parseImageUrl(body.image);
     if (!parsed.ok) {
-      invalidRequest(res, 400, `image: ${parsed.reason}`, "image");
+      sendInvalidRequestWithStatus(res, 400, `image: ${parsed.reason}`, "image");
       return;
     }
     // Same shape the message converter builds: marker names the image for

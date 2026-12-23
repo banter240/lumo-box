@@ -315,11 +315,6 @@ export function parseStringList(path: string, raw: string): string[] {
     .filter(Boolean);
 }
 
-export function formatStringList(path: string, value: unknown): string {
-  if (!Array.isArray(value)) return "";
-  return path.includes(".executors.") ? value.join(" ") : value.join(", ");
-}
-
 export function coerceFieldValue(
   path: string,
   defaultValue: unknown,

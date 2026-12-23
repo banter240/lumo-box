@@ -30,6 +30,11 @@ export class MetricsService {
   // Tool call metrics
   readonly toolCallsTotal: Counter;
 
+  // Legacy-mode bounce funnel: fired, recovered (call came back) or
+  // exhausted (depth cap reached, honest give-up). result=recovered used to
+  // be invisible — a second misroute ended the turn silently.
+  readonly toolBouncesTotal: Counter;
+
   // Error/warning metrics
   readonly errorsTotal: Counter;
   readonly warningsTotal: Counter;
@@ -124,6 +129,16 @@ export class MetricsService {
       name: `${prefix}tool_calls_total`,
       help: "Total tool calls",
       labelNames: ["type", "status", "tool_name"],
+      registers: [this.registry],
+    });
+
+    // Legacy-mode bounce funnel: fired, recovered (call came back) or
+    // exhausted (depth cap reached, honest give-up). result=recovered used to
+    // be invisible — a second misroute ended the turn silently.
+    this.toolBouncesTotal = new Counter({
+      name: `${prefix}tool_bounces_total`,
+      help: "Legacy-mode corrective bounces by kind and outcome",
+      labelNames: ["kind", "result"],
       registers: [this.registry],
     });
 
@@ -233,7 +248,7 @@ export class MetricsService {
     this.accountFailoversTotal = new Counter({
       name: `${prefix}account_failovers_total`,
       help: "Quota-failover account switches (from the exhausted account to the activated one)",
-      labelNames: ["from", "to"],
+      labelNames: ["from", "to", "reason"],
       registers: [this.registry],
     });
 

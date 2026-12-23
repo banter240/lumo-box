@@ -22,9 +22,9 @@ const cfg = (over: Partial<PacingConfig> = {}): PacingConfig => ({
   longPauseMinMs: 0,
   longPauseMaxMs: 0,
   readingPause: { enabled: false, charsPerSec: 100, maxMs: 0 },
-  circadian: { enabled: false, multiplier: 2, startHour: 23, endHour: 7 },
   typingPause: { enabled: false, charsPerSec: 200, maxMs: 0 },
   processingPause: { enabled: false, minMs: 500, maxMs: 2500 },
+    identitySwitch: { enabled: false, minMs: 3000, maxMs: 8000 },
   burst: {
     enabled: false,
     gapMs: 180000,

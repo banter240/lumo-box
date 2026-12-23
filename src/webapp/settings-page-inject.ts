@@ -5,6 +5,7 @@
  * directory browser backed by box_list_directory serves it.
  */
 import "./tauri-transport.js";
+import { installTauriGlobals } from "./tauri-globals.js";
 
 (function () {
   "use strict";
@@ -15,6 +16,7 @@ import "./tauri-transport.js";
     cmd: string,
     args?: Record<string, unknown>,
   ) => Promise<T>;
+  const rawListen = internals?.event?.listen?.bind(internals.event);
 
   function wrappedInvoke<T = unknown>(
     cmd: string,
@@ -115,9 +117,19 @@ import "./tauri-transport.js";
     });
   }
 
+  const listenFn = rawListen as (
+    name: string,
+    handler: (event: { event: string; payload?: unknown }) => void,
+  ) => Promise<() => void>;
+
   internals.invoke = wrappedInvoke;
-  window.__TAURI__ = {
-    core: { invoke: wrappedInvoke },
-    event: internals.event,
-  };
+  if (listenFn) {
+    installTauriGlobals(
+      wrappedInvoke as <T = unknown>(
+        cmd: string,
+        args?: Record<string, unknown>,
+      ) => Promise<T>,
+      listenFn,
+    );
+  }
 })();

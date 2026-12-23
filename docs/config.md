@@ -45,6 +45,8 @@ server:
 
 Common sections: `auth`, `server`, `cli`, `log`, `conversations`, `commands`, `updates`. See the defaults file for every key.
 
+Dependency note: `auth.multiAccount.routing: "bucket"` (per-tier serving pools) requires `auth.multiAccount.enabled: true` — the server refuses to start otherwise.
+
 ## Remote devices and TLS
 
 The proxied web app encrypts end-to-end in the browser with WebCrypto, which browsers only provide in **secure contexts**: `https://` or `localhost`. Opening `http://<lan-ip>:3003` from another device therefore shows the app's "Unsupported browser" page — the browser is fine, the origin is not.

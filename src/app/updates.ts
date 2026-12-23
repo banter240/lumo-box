@@ -88,10 +88,6 @@ export function channelImageTag(
     : DOCKER_UPDATE.DEV_TAG;
 }
 
-export function channelFromImageTag(tag: string): UpdateChannel {
-  return tag === DOCKER_UPDATE.DEV_TAG ? "dev" : "stable";
-}
-
 export function targetImageRef(
   repository: string,
   channel: UpdateChannel,
@@ -184,49 +180,46 @@ function applyHint(opts: {
   return bits.length ? bits.join(" ") : null;
 }
 
-export function emptyStatus(error: string | null = null): UpdateStatus {
-  let cfg: UpdatesConfig;
-  try {
-    cfg = getUpdatesConfig();
-  } catch {
-    const imageTag = imageTagFromRef(runningImageRef());
-    return {
-      enabled: false,
-      current: VERSION,
-      latest: null,
-      latestUrl: null,
-      available: false,
-      action: "none",
-      channel: "stable",
-      runningChannel: channelFromVersion(VERSION),
-      repository: APP.GITHUB_REPO,
-      imageTag,
-      channelTag: DOCKER_UPDATE.STABLE_TAG,
-      canApply: false,
-      applyHint: error,
-      checkedAt: null,
-      error,
-    };
-  }
-  const imageTag = imageTagFromRef(runningImageRef());
-  const channelTag = channelImageTag(cfg.channel);
+/** Base UpdateStatus: "nothing known yet" values for every field;
+ * callers spread overrides on top. */
+function baseStatus(overrides: Partial<UpdateStatus>): UpdateStatus {
   return {
-    enabled: cfg.enabled,
+    enabled: false,
     current: VERSION,
     latest: null,
     latestUrl: null,
     available: false,
     action: "none",
-    channel: cfg.channel,
+    channel: "stable",
     runningChannel: channelFromVersion(VERSION),
-    repository: cfg.repository,
-    imageTag,
-    channelTag,
+    repository: APP.GITHUB_REPO,
+    imageTag: imageTagFromRef(runningImageRef()),
+    channelTag: DOCKER_UPDATE.STABLE_TAG,
     canApply: false,
     applyHint: null,
-    checkedAt: cached?.checkedAt ?? null,
-    error,
+    checkedAt: null,
+    error: null,
+    ...overrides,
   };
+}
+
+export function emptyStatus(error: string | null = null): UpdateStatus {
+  try {
+    const cfg = getUpdatesConfig();
+    return baseStatus({
+      enabled: cfg.enabled,
+      channel: cfg.channel,
+      repository: cfg.repository,
+      imageTag: imageTagFromRef(runningImageRef()),
+      channelTag: channelImageTag(cfg.channel),
+      applyHint: error,
+      checkedAt: cached?.checkedAt ?? null,
+      error,
+    });
+  } catch {
+    // config not loaded: run the defaults-only baseline
+    return baseStatus({ enabled: false, applyHint: error, error });
+  }
 }
 
 /** Bearer auth when a GitHub token is configured (config first, then GITHUB_TOKEN env). */

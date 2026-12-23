@@ -131,3 +131,12 @@ export const AUTO_SYNC = {
   MIN_INTERVAL_MS: 30_000,
   MAX_DELAY_MS: 60_000,
 } as const;
+
+/** Legacy-mode bounce policy: how many corrective retries a single request
+ * may take when the model misroutes a tool call (or repeats a failure mode).
+ * 1 = today's behavior (single shot); 2 = one extra chance, then give up
+ * honestly with a visible footer. Single source of truth — client.ts, the
+ * detector and the tests all read this. */
+export const TOOL_BOUNCE = {
+  MAX_DEPTH: 2,
+} as const;

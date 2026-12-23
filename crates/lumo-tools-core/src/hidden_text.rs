@@ -97,11 +97,18 @@ pub(crate) fn strip_smuggled(text: &str) -> String {
         .collect()
 }
 
+// Adoption: upstream strips smuggled text in its approval flow; the
+// embedding server has not wired approval previews yet. Kept verbatim.
+#[allow(dead_code)]
 pub(crate) fn strip_smuggled_value(value: &mut Value) {
     map_strings(value, &strip_smuggled);
 }
 
 /// Writes each hidden character as a visible `[U+XXXX]`, for text a person is asked to approve.
+// Adoption: upstream surfaces revealed tool inputs in its approval flow
+// (approvals.rs/downloads.rs, Tauri-side); the embedding server has not
+// wired an approval preview yet. Kept verbatim for parity.
+#[allow(dead_code)]
 pub(crate) fn reveal(value: &Value) -> Value {
     let mut revealed = value.clone();
     map_strings(&mut revealed, &|text| {
@@ -133,6 +140,3 @@ fn map_strings(value: &mut Value, f: &dyn Fn(&str) -> String) {
         _ => {}
     }
 }
-
-
-

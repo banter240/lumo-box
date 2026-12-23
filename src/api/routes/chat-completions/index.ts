@@ -18,14 +18,10 @@ import {
 import { getMetrics } from "../../../app/metrics.js";
 import { ChatCompletionEventEmitter, toOpenAiFinishReason } from "./events.js";
 import type { Turn } from "../../../lumo-client/index.js";
-import { backoffSleep } from "../../../lumo-client/pacer.js";
 import type { FinishState } from "../../../lumo-client/types.js";
 import {
-  FAILOVER_RETRY_DELAY_MS,
   FINISH_STATE_LIMIT_REACHED,
-  OPENAI_ERROR_TYPE_RATE_LIMIT,
   QUOTA_EXHAUSTED_MESSAGE,
-  WIRE_ERROR_CODE_LIMIT_REACHED,
 } from "../../../lumo-client/wire-constants.js";
 import type { FunctionTool } from "../../../proton/chat-completions-body.js";
 import type { ConversationId } from "../../../conversations/types.js";
@@ -48,6 +44,10 @@ import {
   nowEpoch,
   runCompletionAndPersist,
   mapClientToolCalls,
+  runWithQuotaFailover,
+  attachDisconnectAbort,
+  quotaExhaustedErrorBody,
+  type QuotaFailoverCallbacks,
 } from "../shared.js";
 import {
   resolveRouteConversation,
@@ -288,22 +288,8 @@ async function handleChatRequest(
     setSSEHeaders(res);
   }
 
-  // Client-disconnect abort (ESC/stop in the host UI): the agent drops the
-  // SSE connection, but the generation must not keep streaming "to nobody"
-  // upstream — it burns tokens and, worse, HOLDS THE CONVERSATION LANE in
-  // the request queue, so the user's edited/follow-up message waits behind
-  // a turn nobody is reading anymore. req "close" fires for both the
-  // non-streaming and SSE path once the client goes away; the AbortSignal
-  // travels chatWithHistory -> runCompletion -> postWithRetry -> fetch.
-  const abortController = new AbortController();
-  req.on("close", () => {
-    // Responses are already fully written: nothing to abort.
-    if (res.writableEnded) return;
-    abortController.abort(
-      new Error("Client disconnected; generation cancelled"),
-    );
-  });
-  const signal = abortController.signal;
+  // Client-disconnect abort (ESC/stop): see attachDisconnectAbort.
+  const signal = attachDisconnectAbort(req, res);
 
   let accumulatedText = "";
   let reasoningContent: string | undefined;
@@ -339,37 +325,17 @@ async function handleChatRequest(
       emitter?.emitContentDelta(accumulatedText);
     }
   } else {
-    // Normal flow: call Lumo. May run TWICE: after a quota-exhausted first
-    // finish, a request with nothing emitted yet retries ONCE on the
-    // failover account (deps.accountFailover, multi-account only). A
-    // second quota hit is surfaced like today, never chained.
-    for (let attempt = 0; ; attempt++) {
-      if (attempt > 0) {
-        // Second attempt on the failover account: reset accumulation state
-        // so nothing from the quota-dead run leaks into the retried one.
-        accumulatedText = "";
-        reasoningContent = undefined;
-        toolCalls = undefined;
-        usage = toOpenAIChatUsage();
-        finishState = undefined;
-        processor = newProcessor();
-      }
-      try {
-        // Reservation-floor pre-flight (auth quota floors): when the
-        // user reserves quota on this account for OTHER clients (phone
-        // app, web), stop BEFORE calling Proton and render the exact
-        // same unavailable_limit_reached outcome — the failover retry
-        // and the 429 rate_limit_error below treat it identically to a
-        // real exhaustion, so agents (OpenCode) keep their auto backoff
-        // and repeat behavior instead of burning reserved quota.
-        const floorHit = await deps.quotaFloorCheck?.(tier);
-        if (floorHit?.depleted) {
-          logger.info(
-            { bucket: floorHit.bucket, remaining: floorHit.remaining },
-            "Reservation floor reached — not calling upstream",
-          );
-          finishState = FINISH_STATE_LIMIT_REACHED;
-        } else {
+    // Normal flow: call Lumo; the shared failover skeleton owns the
+    // reservation-floor pre-flight and the single retry on the failover
+    // account (nothing emitted yet).
+    const outcome = await runWithQuotaFailover(
+      deps,
+      tier,
+      conversationId ?? null,
+      {
+        // Full upstream attempt + post-processing; sets the outer
+        // accumulation state (deltas have already streamed by now).
+        runAttempt: async () => {
           const result = await runSkillCompletionLoop(
             deps,
             ctx,
@@ -392,7 +358,6 @@ async function handleChatRequest(
               signal,
             },
           );
-
           if (surfaceThinking && !streaming && result.reasoning) {
             reasoningContent = result.reasoning;
           }
@@ -420,37 +385,36 @@ async function handleChatRequest(
           }
           usage = toOpenAIChatUsage(result.usage);
           finishState = result.finishState;
-        }
-
-        // Quota failover (multi-account): when the account ran dry and
-        // NOTHING has been written to the client yet (no deltas, no tool
-        // calls, no reasoning — otherwise a retry would duplicate output),
-        // switch to the next stored account and retry exactly once. A
-        // second quota hit is surfaced like today, never chained.
-        if (
-          finishState === FINISH_STATE_LIMIT_REACHED &&
+          return result.finishState ?? "stop";
+        },
+        // Floor sentinel: never calls upstream; finishState alone signals
+        // the wall (rendering below keys off it).
+        runFloor: () => {
+          finishState = FINISH_STATE_LIMIT_REACHED;
+          return FINISH_STATE_LIMIT_REACHED;
+        },
+        isQuotaWall: (fs) => fs === FINISH_STATE_LIMIT_REACHED,
+        // Retry only when NOTHING reached the client yet — a retry after
+        // any emission would duplicate output.
+        canRetry: () =>
           !accumulatedText &&
           processor.toolCallsEmitted.length === 0 &&
           !reasoningContent &&
-          !commandResult
-        ) {
-          const nextId = await deps.accountFailover?.();
-          if (nextId && attempt === 0) {
-            // Breather between switch and retry: the failover just
-            // re-booted the whole session on the new account (token
-            // refresh, key manager, fetch adapter); hammering the very
-            // next upstream call immediately doubles the burst Proton
-            // sees from this box.
-            await backoffSleep(FAILOVER_RETRY_DELAY_MS);
-            continue;
-          }
-        }
-      } catch (error) {
-        respondToRouteError(res, error, { emitter });
-        return;
-      }
-      break;
-    }
+          !commandResult,
+        resetForRetry: () => {
+          accumulatedText = "";
+          reasoningContent = undefined;
+          toolCalls = undefined;
+          usage = toOpenAIChatUsage();
+          finishState = undefined;
+          processor = newProcessor();
+        },
+        respondError: (error) => {
+          respondToRouteError(res, error, { emitter });
+        },
+      } satisfies QuotaFailoverCallbacks<FinishState>,
+    );
+    if (outcome === undefined) return; // exhausted or errored: rendered
   }
 
   try {
@@ -474,13 +438,7 @@ async function handleChatRequest(
       // Quota exhausted: 429 with the OpenAI rate-limit error shape, so
       // non-streaming agents back off instead of treating it as success.
       if (finishState === FINISH_STATE_LIMIT_REACHED) {
-        res.status(429).json({
-          error: {
-            message: QUOTA_EXHAUSTED_MESSAGE,
-            type: OPENAI_ERROR_TYPE_RATE_LIMIT,
-            code: WIRE_ERROR_CODE_LIMIT_REACHED,
-          },
-        });
+        res.status(429).json(quotaExhaustedErrorBody());
         return;
       }
       const response: OpenAIChatResponse = {

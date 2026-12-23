@@ -20,15 +20,10 @@ import type {
 } from "../../types.js";
 import { SpaceManager } from "./space-manager.js";
 import { isConversationPrivate } from "../../privacy.js";
+import { ROLE_TO_PERSISTABLE_INT } from "../../role-mapping.js";
 
 // Role mapping: our internal roles to API integer values
-const RoleToInt: Record<Role, number> = {
-  [Role.User]: RoleInt.User,
-  [Role.Assistant]: RoleInt.Assistant,
-  [Role.System]: RoleInt.User,
-  [Role.ToolCall]: RoleInt.Assistant,
-  [Role.ToolResult]: RoleInt.User,
-};
+const RoleToInt: Record<Role, number> = ROLE_TO_PERSISTABLE_INT;
 
 // Status mapping: our internal status to API integer values
 const StatusToInt: Record<Status, number> = {

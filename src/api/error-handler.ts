@@ -34,6 +34,24 @@ export function sendInvalidRequest(
   });
 }
 
+/** sendInvalidRequest with an explicit status and code:null (image-route
+ * 403 enablement gate; same body family as the 400 helper). */
+export function sendInvalidRequestWithStatus(
+  res: Response,
+  status: number,
+  message: string,
+  param: string | null = null,
+): Response<OpenAIErrorBody> {
+  return res.status(status).json({
+    error: {
+      message,
+      type: "invalid_request_error",
+      param,
+      code: null,
+    },
+  });
+}
+
 export function sendServerError(
   res: Response,
   message = "The server encountered an error while processing your request.",
@@ -78,16 +96,37 @@ function isInvalidJsonBody(err: unknown): boolean {
 
 export type AuthRequestLike = Pick<ExpressRequest, "protocol" | "get">;
 
+/** SSOT origin derivation (`proto://host`): auth-error messages, webapp
+ * CSP/Location rewrites, and ready-gate hints must agree on it. */
+export function requestOrigin(
+  req: Pick<ExpressRequest, "protocol" | "get">,
+): string {
+  return `${req.protocol || "http"}://${req.get?.("host") ?? ""}`;
+}
+
+/** Webapp config getters throw while config.yaml is unreadable/mid-edit;
+ * routes must keep serving with the fallback instead of crashing. */
+export function safeConfig<T>(fn: () => T, fallback: T): T {
+  try {
+    return fn();
+  } catch {
+    return fallback;
+  }
+}
+
+/** Relative /auth hint when no Host header is available. */
+export function authUrl(req: Pick<ExpressRequest, "protocol" | "get">): string {
+  return req.get?.("host") ? `${requestOrigin(req)}/auth` : "/auth";
+}
+
 export function sendAuthRequired(
   req: AuthRequestLike,
   res: Response,
 ): Response<OpenAIErrorBody> {
-  const host = req.get?.("host");
-  const proto = req.protocol || "http";
-  const authUrl = host ? `${proto}://${host}/auth` : "/auth";
+  const authUrlForReq = authUrl(req);
   return res.status(401).json({
     error: {
-      message: `Authentication expired or invalid. Open ${authUrl} in your browser and log in to Proton again.`,
+      message: `Authentication expired or invalid. Open ${authUrlForReq} in your browser and log in to Proton again.`,
       type: "invalid_request_error",
       param: null,
       code: "auth_required",

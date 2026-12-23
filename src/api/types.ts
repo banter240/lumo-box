@@ -31,18 +31,42 @@ export interface EndpointDependencies {
    */
   maybeRebalance?: () => void;
   /**
-   * Pre-flight reservation-floor gate: checks the ACTIVE account's ledger
-   * against its per-bucket floors BEFORE the upstream call. Returns
-   * "depleted" when the billed bucket is at/below the floor — the caller
-   * then takes the same path as a real upstream unavailable_limit_reached
-   * (failover retry, then 429), so agents apply their standard backoff
-   * instead of hitting Proton and burning reserved quota.
+   * Pre-flight reservation-floor gate: checks the ledger of the account
+   * that actually serves this tier for this conversation (affinity
+   * binding first, then the bucket pointer; the active account under
+   * account routing) against its per-bucket floors BEFORE the upstream
+   * call. Returns "depleted" when the billed bucket is at/below the
+   * floor — the caller then takes the same path as a real upstream
+   * unavailable_limit_reached (failover retry, then 429), so agents
+   * apply their standard backoff instead of hitting Proton and
+   * burning reserved quota.
    */
-  quotaFloorCheck?: (tier: string) => Promise<{
+  quotaFloorCheck?: (
+    tier: string,
+    conversationId: string | null | undefined,
+  ) => Promise<{
     depleted: boolean;
     bucket: string;
     remaining: number | null;
   } | null>;
+  /**
+   * Per-tier routing resolution (auth.multiAccount.routing: "bucket"):
+   * resolves the account AND client a request's tier must run on —
+   * conversation-affinity first, then the bucket pointer. Undefined
+   * under account routing: deps.lumoClient is the one and only client.
+   */
+  resolveRequestAccount?: (
+    tier: string,
+    conversationId: string | null | undefined,
+  ) => Promise<RequestAccountResolution | null>;
+}
+
+/** Result of the per-tier routing resolution point. */
+export interface RequestAccountResolution {
+  accountId: string;
+  client: LumoClient;
+  /** Pacer lane for this account (per-identity pacing). */
+  pacerLane: string;
 }
 
 // Chat Completions API types
@@ -95,9 +119,9 @@ export interface OpenAIChatRequest {
   temperature?: number;
   max_tokens?: number;
   max_completion_tokens?: number;
-  // Thinking mode: 'none' disables; 'low'/'medium'/'high' enable reasoning.
-  reasoning_effort?:
-    "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "default" | null;
+  // Thinking mode: 'none' = fast, 'high' = thinking (binary wire); other
+  // OpenAI effort grades fail validation with HTTP 400. 'default' = configured.
+  reasoning_effort?: "none" | "high" | "default" | null;
   tools?: OpenAITool[];
   tool_choice?:
     | "none"
@@ -209,7 +233,7 @@ export interface OpenAIResponseRequest {
   input?: string | Array<OpenAIResponseMessage>;
   instructions?: string;
   // Thinking mode (Responses API places effort under reasoning.effort).
-  reasoning?: { effort?: "none" | "low" | "medium" | "high" | null };
+  reasoning?: { effort?: "none" | "high" | "default" | null };
   stream?: boolean;
   temperature?: number;
   max_output_tokens?: number;

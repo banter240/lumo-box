@@ -16,10 +16,7 @@ import { existsSync } from "fs";
 import { logger } from "../../app/logger.js";
 import { getConversationsConfig } from "../../app/config.js";
 import { createProtonApi } from "../api-factory.js";
-import {
-  refreshWithRefreshToken,
-  canRefreshWithToken,
-} from "../token-refresh.js";
+import { refreshStoredTokens, canRefreshWithToken } from "../token-refresh.js";
 import { readVault, writeVault, configuredVault } from "../vault/index.js";
 import type { VaultKeyConfig } from "../vault/index.js";
 import { hasProtonSyncKeys } from "../sync-capability.js";
@@ -232,8 +229,10 @@ export class AuthProvider implements IAuthProvider {
       throw new Error("No refresh token available");
     }
 
-    const refreshed = await refreshWithRefreshToken(this.tokens);
-    this.tokens = { ...this.tokens, ...refreshed };
+    // Refresh + merge (keeps the newest refresh token) — the shared
+    // refreshStoredTokens helper owns the merge policy for every
+    // stored-token refresh site (vault, roster, 401 self-heal).
+    this.tokens = await refreshStoredTokens(this.tokens);
 
     await this.saveTokensToVault();
 

@@ -5,9 +5,13 @@
  * math — continuation validation, dedup, semantic ids, titles — does not.
  */
 
+import { randomUUID } from "crypto";
+
 import { Role } from "@lumo/types.js";
 import { logger } from "../app/logger.js";
 import { getMetrics } from "../app/metrics.js";
+import { persistableRole } from "./role-mapping.js";
+export { persistableRole };
 import {
   findNewMessages,
   hashMessage,
@@ -45,7 +49,10 @@ export function semanticIdFor(
   content: string | undefined,
   providedId?: string,
 ): string {
-  return providedId ?? hashMessage(role, content ?? "").slice(0, SEMANTIC_ID_HEX_CHARS);
+  return (
+    providedId ??
+    hashMessage(role, content ?? "").slice(0, SEMANTIC_ID_HEX_CHARS)
+  );
 }
 
 /** Parent of a new message: the last stored message, if any. */
@@ -65,16 +72,6 @@ export function serializeToolCall(tc: {
     name: tc.name,
     arguments: tc.arguments,
   });
-}
-
-/** Role actually persisted/uploaded. The Lumo backend API only knows
- * user/assistant RoleInts (convertRoleToApi throws otherwise); the
- * fallback sync maps the same way. Webapp parity: tool traffic persists
- * as speaker-role messages carrying the tool JSON as content. */
-export function persistableRole(role: Role): Role {
-  if (role === Role.ToolCall) return Role.Assistant;
-  if (role === Role.ToolResult || role === Role.System) return Role.User;
-  return role;
 }
 
 /** Continuation validation + dedup. Returns [] when nothing is new. */
@@ -130,6 +127,179 @@ export interface AppendCapableStore {
     status: "succeeded" | "failed",
     semanticId?: string,
   ): unknown;
+}
+
+/**
+ * View of a conversation plus the backend-specific persistence hook.
+ * Both store backends share the append math; only how a message lands
+ * in storage differs (Redux dispatches vs in-memory push + markDirty),
+ * so it is injected as a callback.
+ */
+export interface AppendContext<S> {
+  store: S;
+  /** Backend id for logging. */
+  conversationId: ConversationId;
+  /** Already-loaded conversation state (messages array). */
+  messages: Message[];
+  /** Persist one built message; returns the id to chain as parentId. */
+  persist(message: Message): string;
+}
+
+/**
+ * Shared implementation of appendMessages: continuation validation,
+ * dedup, semantic ids, role collapse, metrics, logging.
+ */
+export function appendMessagesImpl<S>(
+  ctx: AppendContext<S>,
+  incoming: MessageForStore[],
+): Message[] {
+  const { conversationId: id, messages: stored } = ctx;
+  const newMessages = findAppendableMessages(id, incoming, stored);
+  if (newMessages.length === 0) {
+    return [];
+  }
+
+  const now = new Date();
+  let parentId = lastMessageId(stored);
+
+  const addedMessages: Message[] = [];
+
+  for (const msg of newMessages) {
+    const messageId = randomUUID();
+    const persistRole = persistableRole(msg.role);
+    const semanticId = semanticIdFor(persistRole, msg.content, msg.id);
+
+    const message: Message = {
+      id: messageId,
+      conversationId: id,
+      createdAt: now.toISOString(),
+      role: persistRole,
+      parentId,
+      status: "succeeded",
+      content: msg.content,
+      semanticId,
+    };
+
+    const persistedId = ctx.persist(message);
+    if (persistedId) {
+      message.id = persistedId;
+    }
+    addedMessages.push(message);
+    parentId = message.id;
+  }
+
+  const metrics = getMetrics();
+  if (metrics) {
+    for (const msg of addedMessages) {
+      metrics.messagesTotal.inc({ role: msg.role });
+    }
+  }
+
+  logger.debug(
+    {
+      conversationId: id,
+      addedCount: addedMessages.length,
+      totalCount: stored.length + addedMessages.length,
+    },
+    "Appended messages",
+  );
+
+  return addedMessages;
+}
+
+/**
+ * Shared implementation of appendAssistantResponse: semantic id, parent
+ * chaining, metrics, logging. The backend persists the built message
+ * through ctx.persist.
+ */
+export function appendAssistantResponseImpl<S>(
+  ctx: AppendContext<S>,
+  messageData: { content: string; toolCall?: string; toolResult?: string },
+  status: "succeeded" | "failed",
+  semanticId?: string,
+): Message {
+  const { conversationId: id } = ctx;
+  const now = new Date();
+  const effectiveSemanticId = semanticIdFor(
+    Role.Assistant,
+    messageData.content,
+    semanticId,
+  );
+
+  const message: Message = {
+    id: randomUUID(),
+    conversationId: id,
+    createdAt: now.toISOString(),
+    role: Role.Assistant,
+    parentId: lastMessageId(ctx.messages),
+    status,
+    content: messageData.content,
+    toolCall: messageData.toolCall,
+    toolResult: messageData.toolResult,
+    semanticId: effectiveSemanticId,
+  };
+
+  // Backends may substitute the id (e.g. dispatch under their own UUID);
+  // the returned message must report what was actually persisted.
+  const persistedId = ctx.persist(message);
+  if (persistedId && persistedId !== message.id) {
+    message.id = persistedId;
+  }
+
+  getMetrics()?.messagesTotal.inc({ role: Role.Assistant });
+
+  logger.debug(
+    {
+      conversationId: id,
+      messageId: message.id,
+      contentLength: messageData.content.length,
+      hasToolCall: !!messageData.toolCall,
+      hasToolResult: !!messageData.toolResult,
+    },
+    "Appended assistant response",
+  );
+
+  return message;
+}
+
+/**
+ * Shared implementation of appendUserMessage (CLI mode): semantic id,
+ * parent chaining, logging.
+ */
+export function appendUserMessageImpl<S>(
+  ctx: AppendContext<S>,
+  content: string,
+): Message {
+  const { conversationId: id } = ctx;
+  const now = new Date();
+
+  const message: Message = {
+    id: randomUUID(),
+    conversationId: id,
+    createdAt: now.toISOString(),
+    role: Role.User,
+    parentId: lastMessageId(ctx.messages),
+    status: "succeeded",
+    content,
+    semanticId: semanticIdFor(Role.User, content),
+  };
+
+  // Backends may substitute the id; mirror what was actually persisted.
+  const persistedId = ctx.persist(message);
+  if (persistedId && persistedId !== message.id) {
+    message.id = persistedId;
+  }
+
+  logger.debug(
+    {
+      conversationId: id,
+      messageId: message.id,
+      contentLength: content.length,
+    },
+    "Appended user message",
+  );
+
+  return message;
 }
 
 /**

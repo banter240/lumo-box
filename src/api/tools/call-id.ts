@@ -79,7 +79,12 @@ export function formatClientToolCall(toolName: string, args?: unknown): string {
   const prefix = getCustomToolsConfig().prefix;
   const name =
     prefix && !toolName.startsWith(prefix) ? `${prefix}${toolName}` : toolName;
-  const payload = JSON.stringify({ name, arguments: argsToObject(args) });
+  // Legacy JSON-in-text protocol: pinned behavior, untouched by native
+  // evolution (generation-aware split).
+  const payload = JSON.stringify({
+    name,
+    arguments: argsToObject(args, { native: false }),
+  });
   return "```json\n" + payload + "\n```";
 }
 
@@ -104,7 +109,9 @@ export function nativeToolCallContent(
 ): string {
   const frame: Record<string, unknown> = {
     name: toolName,
-    arguments: argsToObject(args),
+    // Native frames ride the strict wire contract: arguments must be a
+    // real object (recursively repaired from string/double-encoded input).
+    arguments: argsToObject(args, { native: true }),
   };
   if (callId && !isSyntheticCallId(callId)) {
     return JSON.stringify({ id: callId, ...frame });
@@ -134,25 +141,63 @@ export function isNativeToolMode(): boolean {
   }
 }
 
-function argsToObject(args: unknown): Record<string, unknown> {
+/**
+ * Coerce a client-supplied argument blob into the object shape Proton's
+ * encoder requires (`arguments` MUST be the real object). Two generations
+ * share this coercion, and their contracts differ:
+ *
+ * - `native: true` — STRICT wire parity (desktop-lumo contract). The frame
+ *   leaving the box must carry `arguments` as a real JSON object, so every
+ *   string payload is parsed (recursively unwrapping the double-encoded
+ *   `{value: "{...}"}` corruption before it can enter replayed history —
+ *   the model imitates history verbatim). Anything that cannot become an
+ *   object lands under the neutral `input` key, never under a format the
+ *   upstream encoder or the model could learn as a shape.
+ * - `native: false` — LEGACY, pinned: exactly the behavior the legacy
+ *   JSON-in-text protocol has shipped forever. Left untouched so the
+ *   frozen legacy path cannot drift when native evolves.
+ */
+function argsToObject(
+  args: unknown,
+  opts: { native: boolean } = { native: true },
+): Record<string, unknown> {
   if (args === undefined || args === null) return {};
   if (typeof args === "string") {
-    const trimmed = args.trim();
-    if (!trimmed || trimmed === "{}" || trimmed === "null") return {};
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // keep as a single value
-    }
-    return { value: trimmed };
+    return coerceArgsString(args, opts);
   }
   if (typeof args === "object" && !Array.isArray(args)) {
-    return args as Record<string, unknown>;
+    const obj = args as Record<string, unknown>;
+    const keys = Object.keys(obj);
+    // {value: X} with no siblings: flatten when X carries the payload —
+    // the historical wrapper this function itself produced.
+    if (
+      keys.length === 1 &&
+      keys[0] === "value" &&
+      (typeof obj.value === "string" || typeof obj.value === "object")
+    ) {
+      return argsToObject(obj.value, opts);
+    }
+    return obj;
   }
-  return { value: args };
+  return { input: args };
+}
+
+function coerceArgsString(
+  raw: string,
+  opts: { native: boolean },
+): Record<string, unknown> {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "{}" || trimmed === "null") return {};
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return argsToObject(parsed, opts);
+    }
+    return { input: parsed };
+  } catch {
+    // Plain text (not JSON): keep readable under the neutral key.
+    return { input: trimmed };
+  }
 }
 
 /** Best-effort name from a client call_id / name field. */
@@ -330,28 +375,83 @@ export function flattenClientToolItems<T>(items: T[]): T[] {
   return result;
 }
 
-function clientToolCallId(item: unknown): string | undefined {
-  if (typeof item !== "object" || item === null) return undefined;
+/** ALL call ids one OpenAI item carries: result items (function_call_output,
+ * role:"tool") AND call items (function_call, assistant.tool_calls[]).
+ * Single source of truth for in-batch tool-item dedup keying. */
+function clientToolCallIds(item: unknown): string[] {
+  if (typeof item !== "object" || item === null) return [];
   const obj = item as Record<string, unknown>;
   if (typeof obj.call_id === "string" && obj.type === "function_call_output")
-    return obj.call_id;
+    return [obj.call_id];
   if (typeof obj.tool_call_id === "string" && obj.role === "tool")
-    return obj.tool_call_id;
-  return undefined;
+    return [obj.tool_call_id];
+  if (typeof obj.call_id === "string" && obj.type === "function_call")
+    return [obj.call_id];
+  if (obj.role === "assistant" && Array.isArray(obj.tool_calls)) {
+    return (obj.tool_calls as Array<{ id?: unknown }>)
+      .map((tc) => (typeof tc.id === "string" ? tc.id : undefined))
+      .filter((id): id is string => id !== undefined);
+  }
+  return [];
+}
+
+/** First call id on an item (completion tracking keeps its per-result view). */
+function clientToolCallId(item: unknown): string | undefined {
+  return clientToolCallIds(item)[0];
+}
+
+/** True for RESULT items (function_call_output / role:"tool"): these are the
+ * complements of call items and legitimately share their call_id. */
+function isToolResultItem(item: unknown): boolean {
+  if (typeof item !== "object" || item === null) return false;
+  const obj = item as Record<string, unknown>;
+  return (
+    (obj.type === "function_call_output" && typeof obj.call_id === "string") ||
+    (obj.role === "tool" && typeof obj.tool_call_id === "string")
+  );
+}
+
+/** Drop tool items whose call id already appeared EARLIER IN THE SAME
+ * request batch — a client sending the same call twice (e.g. an assistant
+ * tool_calls message AND the Responses function_call item for the same
+ * call, or a duplicated function_call_output) would otherwise double-feed
+ * the model and double-append the store. First occurrence wins; items
+ * without call ids pass through untouched (text, images, empty turns).
+ * Calls and results are deduped in SEPARATE namespaces: a call and its
+ * matching result legitimately share one call_id — only a second CALL or
+ * a second RESULT for an already-seen id is a ghost. Mirrors the two-stage
+ * stream dedup in NativeToolCallProcessor: same id twice in one batch,
+ * within its kind, is never legitimate. */
+function dedupeToolItemsInBatch<T>(items: T[]): T[] {
+  const seenCallIds = new Set<string>();
+  const seenResultIds = new Set<string>();
+  return items.filter((item) => {
+    const ids = clientToolCallIds(item);
+    if (ids.length === 0) return true;
+    const seen = isToolResultItem(item) ? seenResultIds : seenCallIds;
+    const fresh = ids.filter((id) => !seen.has(id));
+    if (fresh.length === 0) return false;
+    for (const id of ids) seen.add(id);
+    return true;
+  });
 }
 
 /**
- * Track completed client tool ids, then flatten toward the Lumo turn
- * shape. NATIVE mode passes through: the wire mapping happens once in the
- * message converter, and route validation must still see the original
- * OpenAI shapes (role:"tool" / type:"function_call_output").
+ * Track completed client tool ids, dedupe duplicate tool items within this
+ * request batch, then flatten toward the Lumo turn shape. NATIVE mode passes
+ * through (deduped): the wire mapping happens once in the message converter,
+ * and route validation must still see the original OpenAI shapes (role:"tool"
+ * / type:"function_call_output").
  */
 export function flattenAndTrackClientTools<T>(items: T[]): T[] {
-  for (const item of items) {
+  const deduped = dedupeToolItemsInBatch(items);
+  for (const item of deduped) {
     const callId = clientToolCallId(item);
     if (callId) trackCustomToolCompletion(callId);
   }
-  return isNativeToolMode() ? items : flattenClientToolItems(items);
+  return isNativeToolMode()
+    ? deduped
+    : flattenClientToolItems(deduped);
 }
 
 // ── Completion tracking ───────────────────────────────────────────────

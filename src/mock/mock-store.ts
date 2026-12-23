@@ -16,6 +16,7 @@ import createSagaMiddleware from "redux-saga";
 
 import { logger } from "../app/logger.js";
 import { ConversationStore } from "../conversations/store.js";
+import { waitForReduxLoaded } from "../conversations/wait-for-redux.js";
 
 import { DbApi } from "@lumo/indexedDb/db.js";
 import { LumoApi } from "@lumo/remote/api.js";
@@ -89,7 +90,11 @@ export async function initializeMockStore(
   );
 
   // Wait for Redux to load from IDB
-  await waitForReduxLoaded(store);
+  await waitForReduxLoaded(store, {
+    timeoutMs: 3000,
+    pollMs: 50,
+    timeoutMessage: "Redux IDB load timeout (fresh database)",
+  });
 
   // Create space with spaceKey (enables encryption in sagas)
   const now = new Date().toISOString();
@@ -118,25 +123,4 @@ export async function initializeMockStore(
   );
 
   return { store, conversationStore, dbApi, cleanup };
-}
-
-/**
- * Wait for Redux state to be loaded from IndexedDB.
- * For a fresh IDB, this will timeout and proceed (expected behavior).
- */
-async function waitForReduxLoaded(
-  store: LumoStore,
-  timeoutMs = 3000,
-): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const state = store.getState();
-    if (state.initialization?.reduxLoadedFromIdb) {
-      logger.debug("Redux loaded from IDB");
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  // Proceed anyway - fresh IDB has no data to load
-  logger.debug("Redux IDB load timeout (fresh database)");
 }

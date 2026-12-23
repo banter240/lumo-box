@@ -46,6 +46,10 @@ services:
       # So Updates knows which GHCR tag this container is pinned to.
       - BOX_IMAGE=${BOX_IMAGE:-ghcr.io/banter240/lumo-box:latest}
       - BOX_CONTAINER_NAME=lumo-box
+      # Desktop wire identity: version the real Lumo Desktop pins
+      # (see DESKTOP_APP_VERSION in src/lumo-client/wire-constants.ts).
+      # Without it the box speaks as web-lumo@5.0.0 (the browser app).
+      - LUMO_DESKTOP_VERSION=${LUMO_DESKTOP_VERSION:-0.5.12}
     restart: unless-stopped
 
   # Optional: Open WebUI for testing

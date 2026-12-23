@@ -53,6 +53,29 @@ const echo = (value: string) => value.slice(0, MAX_ECHOED_CHARS);
 const normalizeHandle = (name: string) =>
   name.trim().replace(/^\//, "").toLowerCase();
 
+/** Look up an enabled skill by normalized handle; null yields the shared
+ * "Unknown skill ... Use one of: ..." error message. */
+function resolveSkill(
+  skills: SyncedSkill[],
+  rawName: string,
+): SyncedSkill | string {
+  const handle = normalizeHandle(rawName);
+  const skill = skills.find(
+    ({ enabled, name }) => enabled && normalizeHandle(name) === handle,
+  );
+  if (!skill) {
+    const known = skills
+      .filter(({ enabled }) => enabled)
+      .map(({ name }) => normalizeHandle(name))
+      .join(", ");
+    return (
+      `Unknown skill "${echo(rawName)}".` +
+      (known ? ` Use one of: ${known}` : "")
+    );
+  }
+  return skill;
+}
+
 // ── Schemas (upstream useSkillTool / readSkillFileTool / executeScriptTool) ──
 // Skill names are private; tool definitions travel outside the encrypted
 // turns, so the schemas must never list them.
@@ -232,7 +255,7 @@ export function skillResultTurns(
         ? args
         : args === undefined || args === null
           ? {}
-          : { value: args },
+          : { input: args },
   };
   const toolCall: Turn = {
     role: Role.ToolCall,
@@ -254,20 +277,10 @@ function runUseSkill(args: ToolCallArgs, skills: SyncedSkill[]): string {
   if (typeof args.name !== "string") {
     return errorResult('arguments: expected {"name": "<skill name>"}');
   }
+  const resolved = resolveSkill(skills, args.name);
+  if (typeof resolved === "string") return errorResult(resolved);
+  const skill = resolved;
   const handle = normalizeHandle(args.name);
-  const skill = skills.find(
-    ({ enabled, name }) => enabled && normalizeHandle(name) === handle,
-  );
-  if (!skill) {
-    const known = skills
-      .filter(({ enabled }) => enabled)
-      .map(({ name }) => normalizeHandle(name))
-      .join(", ");
-    return errorResult(
-      `Unknown skill "${echo(args.name)}".` +
-        (known ? ` Use one of: ${known}` : ""),
-    );
-  }
   const instructions = skill.instructions.slice(0, MAX_INSTRUCTIONS_CHARS);
   const files = skill.files.filter((p) => p !== "SKILL.md");
   return JSON.stringify({
@@ -294,11 +307,10 @@ async function runReadFile(
       'arguments: expected {"skill": "<skill name>", "path": "<file path>"}',
     );
   }
+  const resolved = resolveSkill(skills, args.skill);
+  if (typeof resolved === "string") return errorResult(resolved);
+  const skill = resolved;
   const handle = normalizeHandle(args.skill);
-  const skill = skills.find(
-    ({ enabled, name }) => enabled && normalizeHandle(name) === handle,
-  );
-  if (!skill) return errorResult(`Unknown skill "${echo(args.skill)}".`);
   const path = args.path.slice(0, MAX_PATH_CHARS);
   if (!skill.files.includes(path)) {
     return errorResult(
@@ -350,20 +362,10 @@ async function runScript(
       "Expected skill, path, and an array of string arguments",
     );
   }
+  const resolved = resolveSkill(skills, args.skill);
+  if (typeof resolved === "string") return errorResult(resolved);
+  const skill = resolved;
   const handle = normalizeHandle(args.skill);
-  const skill = skills.find(
-    ({ enabled, name }) => enabled && normalizeHandle(name) === handle,
-  );
-  if (!skill) {
-    const known = skills
-      .filter(({ enabled }) => enabled)
-      .map(({ name }) => normalizeHandle(name))
-      .join(", ");
-    return errorResult(
-      `Unknown skill "${echo(args.skill)}".` +
-        (known ? ` Use one of: ${known}` : ""),
-    );
-  }
   const scriptPath = args.path.slice(0, MAX_PATH_CHARS);
   if (!skill.files.includes(scriptPath)) {
     return errorResult(

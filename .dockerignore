@@ -9,3 +9,9 @@ README.md
 crates/*/target
 .cargo
 build
+dev
+.local
+sessions
+.lumo
+.worktrees
+.ruff_cache

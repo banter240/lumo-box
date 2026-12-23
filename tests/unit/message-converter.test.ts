@@ -246,10 +246,11 @@ describe('convertToolMessage', () => {
     });
 
     // Frame form parity: upstream appendClientToolResults (core/client.ts)
-    // emits {"id","name","arguments"} for real (client-issued) ids.
+    // emits {"id","name","arguments"} for real (client-issued) ids. The
+    // stored row also carries the callId (call_id-keyed semanticId dedup).
     expect(result).toEqual([
-      { role: 'tool_call', content: '{"id":"call_1","name":"get_weather","arguments":{"city":"NYC"}}' },
-      { role: 'tool_call', content: '{"id":"call_2","name":"get_time","arguments":{}}' },
+      { role: 'tool_call', content: '{"id":"call_1","name":"get_weather","arguments":{"city":"NYC"}}', id: 'call_1' },
+      { role: 'tool_call', content: '{"id":"call_2","name":"get_time","arguments":{}}', id: 'call_2' },
     ]);
   });
 
@@ -262,7 +263,8 @@ describe('convertToolMessage', () => {
       ],
     });
 
-    // Synthetic (lumo-box-minted) ids are omitted consistently.
+    // Synthetic (lumo-box-minted) ids are omitted consistently — from the
+    // frame AND the stored row (they dedup nothing).
     expect(result).toEqual({
       role: 'tool_call',
       content: '{"name":"read","arguments":{"path":"a"}}',
@@ -280,6 +282,7 @@ describe('convertToolMessage', () => {
     expect(result).toEqual({
       role: 'tool_call',
       content: '{"id":"call_xyz","name":"search","arguments":{"query":"test"}}',
+      id: 'call_xyz',
     });
   });
 

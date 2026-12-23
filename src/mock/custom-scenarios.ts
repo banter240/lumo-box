@@ -10,13 +10,14 @@ import {
   type Turn,
   type ProtonApiOptions,
 } from "../lumo-client/types.js";
-import { formatSSEMessage, delay, type ScenarioGenerator } from "./mock-api.js";
+import {
+  formatSSEMessage,
+  delay,
+  v2chunk,
+  type ScenarioGenerator,
+} from "./mock-api.js";
 import { messageRole } from "../proton/chat-completions-body.js";
 
-/** Raw v2 wire chunk (the scenarios speak v2 directly when the translator
- * has no legacy equivalent - e.g. delta.tool_calls frames). */
-const v2chunkLike = (fields: Record<string, unknown>) =>
-  `data: ${JSON.stringify({ object: "CompletionChunk", model: "lumo-mock", ...fields })}\n\n`;
 import {
   getServerInstructionsConfig,
   getCustomToolsConfig,
@@ -45,6 +46,50 @@ function lastTurnWithRole(turns: Turn[], role: Turn["role"]): Turn | undefined {
     if (turns[i].role === role) return turns[i];
   }
 }
+
+/** Shared skill-loop generator: round 1 emits the given tool_calls; once
+ * a ToolResult turn is present, answer quoting its content. The wire
+ * roles are what LumoClient serializes loop turns to
+ * (chat-completions-body.ts messageRole): Role.ToolResult -> "tool". */
+const skillLoopScenario = (
+  answerPrefix: string,
+  toolCalls: Array<{
+    index: number;
+    function: { name: string; arguments: string };
+  }>,
+): ScenarioGenerator =>
+  async function* (options) {
+    const turns = getTurns(options);
+    const sawSkillResult = turns.some(
+      (t) =>
+        (t as { role: string }).role === messageRole(Role.ToolResult) &&
+        !!t.content,
+    );
+    yield formatSSEMessage({ type: "ingesting", target: "message" });
+    await delay(100);
+    if (!sawSkillResult) {
+      yield v2chunk({
+        choices: [{ index: 0, delta: { tool_calls: toolCalls } }],
+      });
+      yield formatSSEMessage({ type: "done" });
+      return;
+    }
+    // Follow-up: quote the tool result content so tests can assert the
+    // executed skill output reached Lumo as a native tool_result turn.
+    const resultTurn = turns.find(
+      (t) =>
+        (t as { role: string }).role === messageRole(Role.ToolResult) &&
+        !!t.content,
+    );
+    const snippet = (resultTurn?.content ?? "").slice(0, 120);
+    yield formatSSEMessage({
+      type: "token_data",
+      target: "message",
+      count: 0,
+      content: `${answerPrefix}${snippet}`,
+    });
+    yield formatSSEMessage({ type: "done" });
+  };
 
 export const customScenarios: Record<string, ScenarioGenerator> = {
   misroutedToolCall: async function* (options) {
@@ -214,7 +259,7 @@ export const customScenarios: Record<string, ScenarioGenerator> = {
   nativeClientToolCall: async function* () {
     yield formatSSEMessage({ type: "ingesting", target: "message" });
     await delay(100);
-    yield v2chunkLike({
+    yield v2chunk({
       choices: [
         {
           index: 0,
@@ -243,113 +288,27 @@ export const customScenarios: Record<string, ScenarioGenerator> = {
    * Round 1: Lumo emits a native tool_call for skill_list (the tool the
    * box itself executes). Round 2+: normal text answer that quotes the
    * tool_result turn it received, so a caller can assert the loop fed
-   * the executed result back through the native wire roles.
-   *
-   * Phase detection uses the WIRE roles the LumoClient serializes loop
-   * turns to (chat-completions-body.ts messageRole): Role.ToolResult ->
-   * "tool", Role.ToolCall -> "lumo_tool_call" — not the enum names. */
-  skillToolCall: async function* (options) {
-    const turns = getTurns(options);
-    // getTurns returns wire roles (strings), typed loosely as Turn["role"];
-    // compare against the serialized wire role of Role.ToolResult ("tool").
-    const sawSkillResult = turns.some(
-      (t) =>
-        (t as { role: string }).role === messageRole(Role.ToolResult) &&
-        !!t.content,
-    );
-    yield formatSSEMessage({ type: "ingesting", target: "message" });
-    await delay(100);
-    if (!sawSkillResult) {
-      yield v2chunkLike({
-        choices: [
-          {
-            index: 0,
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  function: {
-                    name: "use_skill",
-                    arguments: '{"name":"Demo Skill"}',
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      });
-      yield formatSSEMessage({ type: "done" });
-      return;
-    }
-    // Follow-up: quote the tool result content so tests can assert the
-    // executed skill output reached Lumo as a native tool_result turn.
-    const resultTurn = turns.find(
-      (t) =>
-        (t as { role: string }).role === messageRole(Role.ToolResult) &&
-        !!t.content,
-    );
-    const snippet = (resultTurn?.content ?? "").slice(0, 120);
-    yield formatSSEMessage({
-      type: "token_data",
-      target: "message",
-      count: 0,
-      content: `(Mocked) skills: ${snippet}`,
-    });
-    yield formatSSEMessage({ type: "done" });
-  },
+   * the executed result back through the native wire roles. */
+  skillToolCall: skillLoopScenario("(Mocked) skills: ", [
+    {
+      index: 0,
+      function: { name: "use_skill", arguments: '{"name":"Demo Skill"}' },
+    },
+  ]),
 
   /** mixedClientSkillCall: merge-gate scenario. Round 1 emits BOTH a
    * client tool call (GetLiveContext) and a server-executed skill call
    * (skill_list) in one delta; the loop must eat only the skill call,
    * keep executing, and return the client call alongside the final
    * text answer in Round 2+. */
-  mixedClientSkillCall: async function* (options) {
-    const turns = getTurns(options);
-    const sawSkillResult = turns.some(
-      (t) =>
-        (t as { role: string }).role === messageRole(Role.ToolResult) &&
-        !!t.content,
-    );
-    yield formatSSEMessage({ type: "ingesting", target: "message" });
-    await delay(100);
-    if (!sawSkillResult) {
-      yield v2chunkLike({
-        choices: [
-          {
-            index: 0,
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  function: { name: "GetLiveContext", arguments: "{}" },
-                },
-                {
-                  index: 1,
-                  function: {
-                    name: "use_skill",
-                    arguments: '{"name":"Demo Skill"}',
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      });
-      yield formatSSEMessage({ type: "done" });
-      return;
-    }
-    const resultTurn = turns.find(
-      (t) =>
-        (t as { role: string }).role === messageRole(Role.ToolResult) &&
-        !!t.content,
-    );
-    const snippet = (resultTurn?.content ?? "").slice(0, 120);
-    yield formatSSEMessage({
-      type: "token_data",
-      target: "message",
-      count: 0,
-      content: `(Mocked) mixed skills: ${snippet}`,
-    });
-    yield formatSSEMessage({ type: "done" });
-  },
+  mixedClientSkillCall: skillLoopScenario("(Mocked) mixed skills: ", [
+    {
+      index: 0,
+      function: { name: "GetLiveContext", arguments: "{}" },
+    },
+    {
+      index: 1,
+      function: { name: "use_skill", arguments: '{"name":"Demo Skill"}' },
+    },
+  ]),
 };

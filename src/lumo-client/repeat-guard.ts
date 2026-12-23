@@ -18,6 +18,7 @@
  */
 
 import { Role, type Turn } from "./types.js";
+import stableStringify from "../shims/json-stable-stringify.js";
 
 /**
  * Call shapes that EXPECT repetition because they wait for an external
@@ -110,28 +111,11 @@ function parseCallFrame(content: string): CallRound | null {
   }
 }
 
-/** Structural JSON equality: recursive key sort before comparing. */
-function normalizeJson(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(normalizeJson);
-  }
-  if (value && typeof value === "object") {
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[key] = normalizeJson((value as Record<string, unknown>)[key]);
-    }
-    return sorted;
-  }
-  return value;
-}
-
+/** Structural JSON equality via the vendored stable-stringify shim. */
 function sameJson(a: string, b: string): boolean {
   if (a === b) return true;
   try {
-    return (
-      JSON.stringify(normalizeJson(JSON.parse(a))) ===
-      JSON.stringify(normalizeJson(JSON.parse(b)))
-    );
+    return stableStringify(JSON.parse(a)) === stableStringify(JSON.parse(b));
   } catch {
     return false;
   }
@@ -153,6 +137,43 @@ export interface RepeatedCall {
 }
 
 /**
+ * Walk the trailing call rounds: [..., ToolCall, ToolResult]* at the end.
+ * Tolerant walk: parallel batches mean several tool_call/tool results in a
+ * row, and a stray user/assistant turn between batches should not cut a
+ * genuine repeat streak — only UNPARSED tail shapes end the walk. Collects
+ * at most `max` rounds, newest first. Single source of truth for the round
+ * walk used by exact-repeat, near-repeat and fuse counting.
+ */
+function collectTrailingRounds(turns: Turn[], max: number): CallRound[] {
+  const rounds: CallRound[] = [];
+  for (let i = turns.length - 1; i >= 1; i--) {
+    const result = turns[i];
+    const call = turns[i - 1];
+    if (result?.role === Role.ToolResult && call?.role === Role.ToolCall) {
+      const frame = parseCallFrame(call.content ?? "");
+      if (!frame) break;
+      frame.result = result.content ?? "";
+      rounds.push(frame);
+      if (rounds.length >= max) break;
+      i--; // consumed the pair; step past the call turn too
+      continue;
+    }
+    // Not a strict pair: keep walking only while text turns sit between
+    // rounds (parallel batches echo several results before the next call).
+    if (rounds.length === 0) break;
+    if (
+      result?.role === Role.User ||
+      result?.role === Role.Assistant ||
+      result?.role === Role.System
+    ) {
+      continue;
+    }
+    break;
+  }
+  return rounds;
+}
+
+/**
  * Detect a stuck loop: the trailing rounds of the history repeat one exact
  * call (same name + structurally equal arguments) `threshold` times or
  * more, and every repeated round's result is one the model can act on
@@ -169,36 +190,7 @@ export function detectRepeatedToolCall(
   threshold: number,
 ): RepeatedCall | null {
   if (threshold <= 0 || turns.length < 2) return null;
-
-  // Walk the trailing call rounds: [..., ToolCall, ToolResult]* at the end.
-  // Tolerant walk: parallel batches mean several tool_call/tool results in a
-  // row, and a stray user/assistant turn between batches should not cut a
-  // genuine repeat streak — only UNPARSED tail shapes end the walk.
-  const rounds: CallRound[] = [];
-  for (let i = turns.length - 1; i >= 1; i--) {
-    const result = turns[i];
-    const call = turns[i - 1];
-    if (result?.role === Role.ToolResult && call?.role === Role.ToolCall) {
-      const frame = parseCallFrame(call.content ?? "");
-      if (!frame) break;
-      frame.result = result.content ?? "";
-      rounds.push(frame);
-      if (rounds.length >= threshold) break;
-      i--; // consumed the pair; step past the call turn too
-      continue;
-    }
-    // Not a strict pair: keep walking only while text turns sit between
-    // rounds (parallel batches echo several results before the next call).
-    if (rounds.length === 0) break;
-    if (
-      result?.role === Role.User ||
-      result?.role === Role.Assistant ||
-      result?.role === Role.System
-    ) {
-      continue;
-    }
-    break;
-  }
+  const rounds = collectTrailingRounds(turns, threshold);
   if (rounds.length < threshold) return null;
 
   // Waiting tools never count — matched on the NAME only (see WAITING_TOOL_RE).
@@ -234,14 +226,332 @@ export function detectRepeatedToolCall(
 }
 
 /**
+ * Breaker mode: after the advisory warning was proven ignorable at
+ * scale, the identical call is BLOCKED — a breaker tool-result turn is
+ * appended to the non-persisted copy (the verbatim result stays
+ * untouched as evidence). Wording alone does not stop a determined loop,
+ * so the guard escalates to enforcement once escalationLevel proves the
+ * warning is being ignored.
+ */
+/** Consecutive detections of the SAME call before the breaker arms
+ * (escalation 1-2 = advisory warnings, 3 = advisory proven ignored twice). */
+export const BREAKER_ESCALATION_LEVEL = 3;
+
+/**
+ * True when the detected repeated call crosses from advisory into breaker
+ * territory: long enough streak, an actionable result kind (inconclusive
+ * repeats stay legal — legitimate waits), and the escalation history shows
+ * the advisory warning was already ignored repeatedly. Pure predicate.
+ */
+export function shouldBreakRepetition(
+  detection: RepeatedCall,
+  escalationLevel: number,
+  threshold: number,
+): boolean {
+  if (threshold <= 0) return false;
+  if (detection.kind === "inconclusive") return false; // unreachable via detectRepeatedToolCall; kept explicit
+  return (
+    detection.count >= threshold && escalationLevel >= BREAKER_ESCALATION_LEVEL
+  );
+}
+
+/** The breaker tool-result payload (skill-loop decline style: structured,
+ * flat, names the way out). Appended as an EXTRA tool_result turn — the
+ * model keeps its verbatim evidence and reads the refusal next to it. */
+export function buildBreakerResult(call: RepeatedCall): string {
+  return JSON.stringify({
+    error: "repetition_breaker",
+    detail:
+      `tool '${call.name}' issued ${call.count} times with identical/effectively identical arguments. ` +
+      "Further identical calls are blocked. Change approach, change arguments, or report the blocker to the user.",
+  });
+}
+
+// Variation-tolerant near-repeat detection
+
+/**
+ * Trivial difference between two argument strings: tiny edit distance on
+ * the serialized form, OR equality up to one short differing suffix token
+ * (pagination pages, incrementing counters, trailing indices). No external
+ * lib — bounded plain Levenshtein, early exit far above tolerance.
+ */
+function nearSameArgs(a: string, b: string): boolean {
+  if (sameJson(a, b)) return true;
+  // Suffix-token shape: shared prefix, then a short numeric-ish tail each.
+  let p = 0;
+  const min = Math.min(a.length, b.length);
+  while (p < min && a[p] === b[p]) p++;
+  const suffixA = a.slice(p);
+  const suffixB = b.slice(p);
+  if (
+    suffixA.length <= 8 &&
+    suffixB.length <= 8 &&
+    /^\d+$/.test(suffixA) &&
+    /^\d+$/.test(suffixB)
+  ) {
+    return true;
+  }
+  // Bounded Levenshtein ≤ 2 on the serialized strings (single-row DP).
+  if (Math.abs(a.length - b.length) > 2) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const curr = [i];
+    for (let j = 1; j <= b.length; j++) {
+      curr[j] = Math.min(
+        prev[j] + 1,
+        curr[j - 1] + 1,
+        prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    if (Math.min(...curr) > 2) return false;
+    prev = curr;
+  }
+  return prev[b.length] <= 2;
+}
+
+export interface NearRepeatedCall {
+  name: string;
+  /** Representative serialized args of the varying call family. */
+  args: string;
+  count: number;
+  /** Serialized argument forms seen across the streak (deduped). */
+  argVariants: string[];
+}
+
+/**
+ * Near-repeat detection: the trailing rounds repeat the SAME TOOL with
+ * arguments that differ only trivially (Levenshtein ≤ 2 or a short
+ * numeric-suffix bump). Softer than detectRepeatedToolCall: one ADVISORY
+ * pre-warning max, never a breaker — a legit iteration loop (paging
+ * through results, retrying with nudged flags) must not be blocked.
+ *
+ * Returns null when below the threshold, when a waiting tool is involved,
+ * or when the rounds are exact repeats (detectRepeatedToolCall owns that).
+ */
+export function detectNearRepeatedToolCall(
+  turns: Turn[],
+  threshold: number,
+): NearRepeatedCall | null {
+  if (threshold <= 0 || turns.length < 2) return null;
+  const rounds = collectTrailingRounds(turns, threshold);
+  if (rounds.length < threshold) return null;
+  if (rounds.some((r) => WAITING_TOOL_RE.test(r.name))) return null;
+
+  const [latest] = rounds;
+  // Exact repeats belong to detectRepeatedToolCall — avoid double-reporting.
+  const exact = rounds.every(
+    (r) => r.name === latest.name && sameJson(r.args, latest.args),
+  );
+  if (exact) return null;
+
+  // All rounds same tool, every pair only trivially different.
+  const variants = rounds.map((r) => r.args);
+  const near = rounds.every(
+    (r) => r.name === latest.name && nearSameArgs(r.args, latest.args),
+  );
+  if (!near) return null;
+
+  return {
+    name: latest.name,
+    args: latest.args,
+    count: rounds.length,
+    argVariants: [...new Set(variants)],
+  };
+}
+
+// Variation-tolerant FAMILY escalation (breaker-reachable)
+
+/**
+ * Streak-level threshold for the near-repeat FAMILY to become
+ * breaker-eligible. Deliberately higher than the exact-repeat threshold:
+ * variation-tolerant matching has more legitimate shapes (paging,
+ * counters, retries with nudged flags), so the family must prove the loop
+ * harder before enforcement is even considered.
+ */
+export const NEAR_FAMILY_BREAKER_THRESHOLD = 5;
+
+/**
+ * Normalize a result for the STUCK-signature comparison: volatile detail
+ * that changes between identical runs must not make distinct outcomes look
+ * alike (or vice versa). Masked away: durations, timestamps/epoch numbers,
+ * byte sizes, counters (progress "x of y"), percentages, ISO dates,
+ * clock times.
+ */
+function normalizeResultText(raw: string): string {
+  return (
+    raw
+      .replace(
+        /\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|min|mins|minutes|h|hrs|hours)\b/gi,
+        "<dur>",
+      )
+      .replace(/\b\d{10,13}\b/g, "<epoch>")
+      .replace(
+        /\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b/g,
+        "<date>",
+      )
+      .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, "<clock>")
+      .replace(/\b\d+(?:\.\d+)?\s*(?:KB|MB|GB|TB|B)\b/gi, "<size>")
+      .replace(/\b\d+(?:\.\d+)?\s*%/g, "<pct>")
+      .replace(/\b\d+\s+of\s+\d+\b/g, "N of N")
+      // No leading word-boundary here: counters glued to words (halt1,
+      // file2.txt, v3) are exactly the trivial jitter this masks away.
+      .replace(/\d+(?:\.\d+)?/g, "<num>")
+  );
+}
+
+/** The trailing rounds carry the SAME normalized result — no new
+ * information between iterations. The signal for "variation family,
+ * stuck": identical calls modulo volatile noise still yield equivalent
+ * outcomes. Legitimate reads (different files → different content)
+ * diverge after normalization and never qualify. */
+function sameNormalizedResult(rounds: CallRound[]): boolean {
+  if (rounds.length === 0) return false;
+  const [latest] = rounds;
+  const norm = normalizeResultText(latest.result);
+  if (norm.trim() === "") return false; // empty stays empty-success territory
+  return rounds.every((r) => normalizeResultText(r.result) === norm);
+}
+
+/**
+ * Family-repetition detection — the BREAKER-eligible tier of
+ * variation-tolerant matching. Fires when the trailing rounds repeat one
+ * tool in trivially-varied forms AND every result is informationally
+ * identical after normalization (durations, timestamps, counters masked).
+ * This is the vitest-loop shape: same command (modulo argument jitter),
+ * same verdict each time, grind forever. Distinct results (paging through
+ * real data, reading different files) never arm it.
+ *
+ * Returns null below the family threshold or when the results diverge.
+ */
+export function detectRepeatedFamily(
+  turns: Turn[],
+  threshold: number,
+): NearRepeatedCall | null {
+  if (threshold <= 0 || turns.length < 2) return null;
+  const rounds = collectTrailingRounds(turns, threshold);
+  if (rounds.length < threshold) return null;
+  if (rounds.some((r) => WAITING_TOOL_RE.test(r.name))) return null;
+
+  const [latest] = rounds;
+  const variants = rounds.map((r) => r.args);
+  const near = rounds.every(
+    (r) => r.name === latest.name && nearSameArgs(r.args, latest.args),
+  );
+  if (!near) return null;
+
+  // Result signal: every round equivalent after volatile-noise masking.
+  // This is the distinction between stuck and iterating: iterating
+  // produces NEW information, stuck produces the same verdict on repeat.
+  if (!sameNormalizedResult(rounds)) return null;
+
+  // Inconclusive results keep their legitimate-wait exemption.
+  const kinds = new Set(rounds.map((r) => classifyResult(r.result)));
+  if (kinds.has("inconclusive")) return null;
+
+  return {
+    name: latest.name,
+    args: latest.args,
+    count: rounds.length,
+    argVariants: [...new Set(variants)],
+  };
+}
+
+/** Breaker result for the repeated-family shape. */
+export function buildFamilyBreakerResult(call: NearRepeatedCall): string {
+  return JSON.stringify({
+    error: "repetition_breaker",
+    detail:
+      `tool '${call.name}' issued ${call.count} times with effectively identical arguments (${call.argVariants.length} slight variants) ` +
+      "and informationally identical results each time. Further variants of this call are blocked. " +
+      "Change approach, or report the blocker to the user.",
+  });
+}
+
+/** Advisory-to-imperative warning for the repeated-family shape. Levels
+ * mirror buildStuckWarning: 1 observation, 2 reinforced, 3+ imperative —
+ * enforcement (buildFamilyBreakerResult) arms at level 3 via the same
+ * shared escalation key (conversation + tool). */
+export function buildFamilyStuckWarning(
+  call: NearRepeatedCall,
+  level = 1,
+): string {
+  const lead =
+    level >= 3
+      ? `[lumo-box] STOP. You have issued ${JSON.stringify(call.name)} ${call.count} times in a row with only trivially varied arguments (${call.argVariants.length} variants), and every run returned the same information. This warning has fired ${level} consecutive times. You MUST NOT issue this call again. The repeated result is the answer — continue the task with it, or report to the user what keeps coming back and why that blocks you.`
+      : level === 2
+        ? `[lumo-box] Reminder (repeated): ${JSON.stringify(call.name)} ${call.count} times in a row with trivially varied arguments, same result each time. Unless the next run will genuinely differ, stop repeating it — continue with the result you have, or change approach and report what blocks you.`
+        : `[lumo-box] Observation: ${JSON.stringify(call.name)} ${call.count} times in a row with trivially varied arguments, and the results carry no new information. If the variations are deliberate iteration toward a different outcome, continue. If not, use the result you have and move on.`;
+  return lead;
+}
+
+/** Advisory pre-warning for a NEAR-repeat streak (variations on one call).
+ * Explicitly NOT a block — the model may legitimately be iterating. */
+export function buildNearRepeatWarning(call: NearRepeatedCall): string {
+  return (
+    `[lumo-box] Pre-warning: you have called ${JSON.stringify(call.name)} ${call.count} times in a row ` +
+    `with arguments that differ only trivially (${call.argVariants.length} distinct variants, e.g. ${JSON.stringify(call.argVariants[0])}). ` +
+    "If you are iterating deliberately (paging, retrying with a small change), continue — nothing is blocked. " +
+    "If the variations are not moving you forward, step back and change the approach."
+  );
+}
+
+// Round fuse
+
+/** Hard cap on trailing consecutive tool rounds forwarded to Lumo in one
+ * request. A fuse, not a guard: past this the history IS a runaway loop no
+ * matter how the results read, and forwarding burns quota on a request the
+ * model cannot meaningfully continue. Deliberately a module constant, not
+ * config (YAGNI). Bounce roundtrips (synthetic user instruction between
+ * rounds) restart the trailing count — a bounce resets the TAIL, the fuse
+ * counts only uninterrupted trailing tool rounds. */
+export const ROUND_FUSE_LIMIT = 40;
+
+/**
+ * Count trailing consecutive tool rounds in the incoming history:
+ * strict (ToolCall, ToolResult) pairs at the very end; the FIRST text turn
+ * (bounce instruction, user reply, narration) ends the count. That is the
+ * deliberate Bounce interaction: bounceOnce APPENDS an assistant reply and
+ * a synthetic user instruction, so a bounced roundtrip's history no longer
+ * ends in tool pairs and the fuse never inflates across bounce attempts —
+ * it measures only the model's own uninterrupted tool tail.
+ */
+export function countTrailingToolRounds(turns: Turn[]): number {
+  let count = 0;
+  for (let i = turns.length - 1; i >= 1; i -= 2) {
+    const result = turns[i];
+    const call = turns[i - 1];
+    if (result?.role === Role.ToolResult && call?.role === Role.ToolCall) {
+      count++;
+      continue;
+    }
+    break;
+  }
+  return count;
+}
+
+/** Fuse-exceeded refusal in the breaker result family: the request is NOT
+ * forwarded; the caller turns this into an assistant-visible failure. */
+export function buildRoundFuseResult(count: number): string {
+  return JSON.stringify({
+    error: "round_fuse",
+    detail:
+      `request rejected: history ends with ${count} consecutive tool rounds (limit ${ROUND_FUSE_LIMIT}). ` +
+      "The tool loop has runaway. Start a fresh approach; do not append more tool rounds to this history.",
+  });
+}
+
+/**
  * Warning appended to the (non-persisted) instructions: nudges the model
  * out of the loop without touching conversation history.
  *
  * Escalation levels (consecutive detections of the SAME call in the SAME
- * conversation): 1 = observation, 2 = reinforced, 3+ = imperative. Always
- * advisory — a repeated call can be a legitimate wait the result text merely
- * fails to phrase; the inconclusive exemption covers the phrased ones, but
- * mis-phrased waits exist, so the wording never claims certainty about kind.
+ * conversation): 1 = observation, 2 = reinforced, 3+ = imperative. This
+ * instruction STAYS advisory — the breaker (shouldBreakRepetition) is the
+ * separate enforcement stage that arms at level 3 and appends a blocking
+ * tool-result next to it. A repeated call can be a legitimate wait the
+ * result text merely fails to phrase; the inconclusive exemption covers the
+ * phrased ones, but mis-phrased waits exist, so the wording never claims
+ * certainty about kind.
  */
 export function buildStuckWarning(call: RepeatedCall, level = 1): string {
   // Evidence over verdict: the model judges the false-flag risk itself.

@@ -5,9 +5,55 @@
 ```bash
 npm install
 npm run build
+../.venv/bin/pre-commit install   # commit gate: tsc + unit + integration + e2e + cargo + clippy
 ```
 
-CI and the Docker image use Node 22. User files (`config.yaml`, `sessions/`, logs) live next to the install by default; override with `BOX_HOME` or `lumo_box --home /path`.
+**Install the git hooks.** Fresh clones have no `.git/hooks/pre-commit` —
+without it, commits leave the machine unchecked, and the GitHub CI finds
+what the working copy hid. Both gates together mirror the remote CI
+end-to-end, so a locally green push is a green run:
+
+- **pre-commit** (`scripts/ci-local.sh`): the full test chain on every
+  commit. Ambient env (`BOX_HOME`, `BOX_VAULT_KEY_FILE`, …) is stripped
+  inside the test setup (`tests/setup-env.ts`) before any config module
+  loads — local runs behave like the keychain-less CI runner, no shadow
+  production config can mask failures.
+- **pre-push** (`.git/hooks/pre-push`, copy from below): the Docker
+  release build — the one CI job the commit gate cannot cover, and the
+  profile where release-only warnings surface. Fails on any compiler
+  warning; documented adoption allowances (`#[allow(dead_code)]` with an
+  upstream pointer) pass. Pushes to `main` are refused outright.
+
+```bash
+# .git/hooks/pre-push — hooks are not tracked by git, recreate per clone
+cat > .git/hooks/pre-push <<'EOF'
+#!/bin/bash
+set -euo pipefail
+REMOTE="$1"
+if [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]; then
+  echo "pre-push: refusing to push 'main' directly" >&2; exit 1
+fi
+if [ "$REMOTE" != "origin" ] && [ "$REMOTE" != "$(git remote get-url origin)" ]; then
+  exit 0
+fi
+if ! command -v docker >/dev/null 2>&1; then exit 0; fi
+echo "== pre-push: docker release build =="
+docker build -t lumo-box:pre-push . 2>&1 | tee /tmp/lumo-box-pre-push-docker.log >/dev/null
+if grep -qE "^(warning|error):" /tmp/lumo-box-pre-push-docker.log; then
+  grep -E "^(warning|error):" /tmp/lumo-box-pre-push-docker.log | sort -u | head -10 >&2
+  echo "Fix warnings before pushing (documented adoptions: #[allow] + comment)." >&2
+  exit 1
+fi
+echo "OK — pushing."
+EOF
+chmod +x .git/hooks/pre-push
+```
+
+Skipping either gate is deliberate and visible: `git commit --no-verify`
+shows in the reflog, `git push --no-verify` builds nothing. CI and the
+Docker image use Node 22. User files (`config.yaml`, `sessions/`, logs)
+live next to the install by default; override with `BOX_HOME` or
+`lumo_box --home /path`.
 
 See the [README](../README.md) for authentication setup.
 

@@ -48,6 +48,9 @@ export default defineConfig({
       ),
       // Library shims (in shims/ directory)
       "lodash/isNil": resolve(src, "shims/lodash-isNil.ts"),
+      // keytar: in-memory stub — tests must never touch the real OS
+      // keychain (host-state leaks caused cross-run test failures)
+      keytar: resolve(src, "shims/keytar.ts"),
       // Match tsconfig baseUrl=./src for bare imports (e.g. 'app/config.js')
       app: resolve(src, "app"),
     },

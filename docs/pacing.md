@@ -17,11 +17,6 @@ server:
       enabled: true # wait as if skimming the previous reply first
       charsPerSec: 120 # simulated reading speed (chars per second)
       maxMs: 8000 # cap on the reading wait (ms)
-    circadian:
-      enabled: true # slow down during quiet hours (local time)
-      multiplier: 2.5 # wait multiplier during quiet hours
-      startHour: 23 # quiet hours begin at this local hour
-      endHour: 7 # quiet hours end at this local hour
     typingPause:
       enabled: true # wait as if typing the outgoing message first
       charsPerSec: 200 # simulated typing speed (chars per second)
@@ -48,7 +43,7 @@ server:
       intervalJitterFraction: 0.35 # +- variation on the enforced minimum interval itself
 ```
 
-The pieces stack: skewed jitter keeps most waits short with occasional dawdles, a small chance of a long distraction pause, a reading wait that scales with the previous reply, a typing wait that scales with the outgoing message, burst-aware spacing that mirrors a real back-and-forth, and a night-time multiplier. When Proton still answers with 429 or a 5xx error, the request is retried with exponential backoff instead of failing straight through, so an agent loop cannot hammer the API with immediate re-dispatches. A noise layer randomizes every otherwise-fixed component — reading and typing speed, occasional skipped pauses, even the enforced minimum interval — so observed timings neither correlate perfectly with message sizes nor repeat across sessions. The typing simulation only applies to genuine user input: bounces, title requests and tool-result continuations are machine-fed turns nobody types, so they get no typing pause at all.
+The pieces stack: skewed jitter keeps most waits short with occasional dawdles, a small chance of a long distraction pause, a reading wait that scales with the previous reply, a typing wait that scales with the outgoing message, burst-aware spacing that mirrors a real back-and-forth. When Proton still answers with 429 or a 5xx error, the request is retried with exponential backoff instead of failing straight through, so an agent loop cannot hammer the API with immediate re-dispatches. A noise layer randomizes every otherwise-fixed component — reading and typing speed, occasional skipped pauses, even the enforced minimum interval — so observed timings neither correlate perfectly with message sizes nor repeat across sessions. The typing simulation only applies to genuine user input: bounces, title requests and tool-result continuations are machine-fed turns nobody types, so they get no typing pause at all.
 
 Like `log`, `conversations` and `commands`, pacing can be overridden per mode with `server.pacing:` / `cli.pacing:` in config.yaml.
 

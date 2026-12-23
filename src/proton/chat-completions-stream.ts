@@ -12,6 +12,8 @@
  */
 
 import type { LumoUsage } from "../lumo-client/types.js";
+import { logger } from "../app/logger.js";
+import { contentForLog } from "../app/log-content.js";
 
 function pickString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -52,6 +54,10 @@ export type V2StreamMessage =
   | { type: "usage"; usage: LumoUsage }
   | { type: "harmful" }
   | { type: "error"; message?: string; code?: string }
+  /** Legacy terminal failures (types-api.ts TimeoutMessage/RejectedMessage):
+   * the server ends the stream with these instead of an OpenAI error chunk. */
+  | { type: "timeout" }
+  | { type: "rejected" }
   | { type: "done" };
 
 interface OpenAiDelta {
@@ -62,6 +68,7 @@ interface OpenAiDelta {
   target?: string;
   tool_calls?: Array<{
     index?: number;
+    id?: string;
     function?: { name?: string; arguments?: string };
   }>;
 }
@@ -73,7 +80,10 @@ interface OpenAiDelta {
 export class V2StreamProcessor {
   private buffer = "";
   /** Accumulates streamed tool-call name/arguments by index. */
-  private toolCalls = new Map<number, { name: string; arguments: string }>();
+  private toolCalls = new Map<
+    number,
+    { name: string; arguments: string; id?: string }
+  >();
 
   processChunk(chunk: string): V2StreamMessage[] {
     this.buffer += chunk;
@@ -112,13 +122,30 @@ export class V2StreamProcessor {
     try {
       obj = JSON.parse(line);
     } catch {
-      return; // ignore malformed/partial JSON lines
+      // Upstream warns on every unparsable data line (streaming.ts); silent
+      // drops hide wire corruption and schema shifts from us entirely.
+      logger.warn(
+        { raw: contentForLog(line) },
+        "Unparsable SSE data line",
+      );
+      return;
     }
     this.dispatch(obj, out);
   }
 
   private dispatch(obj: Record<string, unknown>, out: V2StreamMessage[]): void {
     const objectType = obj.object;
+
+    // Legacy terminal messages (types-api.ts): `{type:'timeout'|'rejected'}`
+    // and `{type:'harmful'}` lines end the stream without an OpenAI error
+    // chunk. Upstream classifies timeout/rejected as serverFailure; dropping
+    // them silently produced an empty "stop" completion instead of an error.
+    if (objectType === undefined && typeof obj.type === "string") {
+      if (obj.type === "timeout" || obj.type === "rejected" || obj.type === "harmful") {
+        out.push({ type: obj.type });
+        return;
+      }
+    }
 
     if (objectType === "chat.tool_call") {
       const tc = (obj.tool_call ?? {}) as {
@@ -179,6 +206,13 @@ export class V2StreamProcessor {
     // OpenAI-style completion chunk.
     if (obj.error) {
       const err = obj.error as { message?: string; code?: string };
+      // Upstream mapStreamErrorCode (generation-terminal.ts): preserve the
+      // stable terminal codes timeout/rejected instead of collapsing every
+      // failure into a generic error.
+      if (err.code === "timeout" || err.code === "rejected") {
+        out.push({ type: err.code });
+        return;
+      }
       out.push({
         type: "error",
         message: err.message ?? err.code,
@@ -246,6 +280,8 @@ export class V2StreamProcessor {
     }
     // Accumulate tool-call deltas; a single complete call is emitted in finalize()
     // so the consumer sees full arguments (not an early empty-argument snapshot).
+    // The delta's call id rides along (upstream processToolCallDelta keeps it in
+    // every emitted frame); the processor's id-based dedup relies on it.
     if (Array.isArray(delta.tool_calls)) {
       for (const tc of delta.tool_calls) {
         this.accumulateToolCall(tc);
@@ -256,10 +292,15 @@ export class V2StreamProcessor {
   /** Accumulate one streamed tool-call delta by index. */
   private accumulateToolCall(tc: {
     index?: number;
+    id?: string;
     function?: { name?: string; arguments?: string };
   }): void {
     const index = tc.index ?? 0;
-    const existing = this.toolCalls.get(index) ?? { name: "", arguments: "" };
+    const existing =
+      this.toolCalls.get(index) ?? { name: "", arguments: "" };
+    if (tc.id) {
+      existing.id = tc.id;
+    }
     if (tc.function?.name) {
       existing.name = tc.function.name;
     }
@@ -283,10 +324,17 @@ export class V2StreamProcessor {
           args = tc.arguments; // incomplete/invalid JSON: pass through raw
         }
       }
+      // Upstream parity (streaming.ts processToolCallDelta): the emitted
+      // frame carries the model-issued call id so the processor's id-based
+      // dedup stage can collapse the announce/dispatch ghost pair.
       out.push({
         type: "token_data",
         target: "tool_call",
-        content: JSON.stringify({ name: tc.name, arguments: args }),
+        content: JSON.stringify({
+          ...(tc.id ? { id: tc.id } : {}),
+          name: tc.name,
+          arguments: args,
+        }),
       });
     }
     this.toolCalls.clear();

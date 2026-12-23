@@ -6,10 +6,9 @@
  * Two layers:
  *   1. Always-on: our crate (crates/lumo-tools-core, in git) must ship the
  *      exact fragments — this runs in CI everywhere.
- *   2. Optional: when the pinned reference clone (dev/workspace/filebox)
- *      is present, upstream must still contain the same fragments —
- *      early warning that a refresh would need attention. Skips silently
- *      otherwise (fresh machines without filebox).
+ *   2. Optional: when the pinned reference clone is present, upstream must
+ *      still contain the same fragments — early warning that a refresh would
+ *      need attention. Skips silently otherwise.
  */
 
 import { describe, it, expect } from "vitest";

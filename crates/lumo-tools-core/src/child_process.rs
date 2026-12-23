@@ -19,6 +19,9 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 /// Runs first at startup. On macOS, a process Lumo started to launch a tool becomes that tool
 /// here, and otherwise later tool processes are set to launch that way, so that none of them
 /// can use the privacy permissions the user granted Lumo.
+// Adoption: upstream calls this from the Tauri app setup (app.rs); the
+// embedding server has no app setup, so it stays verbatim-but-unwired.
+#[allow(dead_code)]
 pub(crate) fn prepare_tool_processes() {
     #[cfg(target_os = "macos")]
     disclaim::start();
@@ -28,6 +31,9 @@ pub(crate) fn prepare_tool_processes() {
 pub(super) enum Environment {
     Inherited,
     /// Only the variables programs need to run; see [`env`].
+    // Adoption: constructed by the upstream downloads flow (dedicated tool
+    // processes); not reachable from the embedding server today.
+    #[allow(dead_code)]
     Allowlisted,
 }
 
@@ -44,6 +50,9 @@ pub(super) fn tool_process(program: impl AsRef<OsStr>, environment: Environment)
 }
 
 /// On macOS, keeps the helper that tool processes run under in `data_dir`.
+// Adoption: upstream installs from the Tauri setup (app.rs); the embedding
+// server keeps the helper machinery verbatim but unwired.
+#[allow(dead_code)]
 pub(crate) fn install_tool_helper(data_dir: &std::path::Path) {
     #[cfg(target_os = "macos")]
     if let Err(error) = helper::install(data_dir) {

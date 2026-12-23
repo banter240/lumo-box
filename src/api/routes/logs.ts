@@ -16,6 +16,8 @@ import { htmlPage } from "../web-ui.js";
 import { isLocalRequest } from "../access.js";
 import { VERSION } from "../../app/version.js";
 import { redactString } from "../../app/log-redact.js";
+import { setSSEHeaders } from "./shared.js";
+import { ESCAPE_JS } from "../web-ui.js";
 
 export function createLogsRouter() {
   const router = Router();
@@ -29,10 +31,7 @@ export function createLogsRouter() {
         .send("Invalid level. Allowed: " + LOG_LEVELS.join(", "));
     }
 
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
+    setSSEHeaders(res, true);
 
     // Send recent entries first
     for (const entry of recentEntries()) {
@@ -128,11 +127,10 @@ export function createLogsRouter() {
       </div>
       <div class="paused-overlay" id="pausedOverlay">Paused</div>
       <script>
+        ${ESCAPE_JS}
         (function(){
           const feed = document.getElementById('feed');
-          function esc(s) {
-            return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');
-          }
+          const esc = __esc;
           const levelFilter = document.getElementById('levelFilter');
           const searchBox = document.getElementById('searchBox');
           const pauseBtn = document.getElementById('pauseBtn');

@@ -21,6 +21,7 @@ import {
   FORK_CHILD_CLIENT_ID,
 } from "../../proton/webapp-fork.js";
 import { hasProtonSyncKeys } from "../../auth/sync-capability.js";
+import { escapeHtml, minimalPage } from "../web-ui.js";
 import type { AuthManager } from "../../auth/manager.js";
 import type { ProtonApi } from "../../lumo-client/types.js";
 
@@ -90,27 +91,19 @@ export function handoffPath(selector: string, key: Buffer): string {
 
 /** Holding page: sign in at account, then Continue hands off to the app. */
 function holdingPage(loginUrl: string, state: string): string {
-  const esc = (s: string) =>
-    s.replace(
-      /[&<>"]/g,
-      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!,
-    );
-  const account = esc(loginUrl);
-  const handoff = esc(
+  const account = escapeHtml(loginUrl);
+  const handoff = escapeHtml(
     `/webapp-signin/handoff?state=${encodeURIComponent(state)}`,
   );
-  return `<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in · lumo-box</title><style>
-body{font:16px/1.5 system-ui,sans-serif;background:#1b1340;color:#eee;
+  const css = `body{font:16px/1.5 system-ui,sans-serif;background:#1b1340;color:#eee;
   display:grid;place-items:center;min-height:100vh;margin:0}
 .card{background:#241a52;padding:2rem 2.5rem;border-radius:12px;max-width:26rem}
 h1{font-size:1.1rem;margin:0 0 1rem}
 a.btn,button{display:inline-block;background:#6d4aff;color:#fff;border:0;
   border-radius:8px;padding:.6rem 1.2rem;font:inherit;cursor:pointer;
   text-decoration:none;margin-top:1rem}
-#status{color:#9f97c9;margin-top:1rem;min-height:1.2em}
-</style></head><body><div class="card">
+#status{color:#9f97c9;margin-top:1rem;min-height:1.2em}`;
+  const body = `<div class="card">
 <h1>Sign in with Proton</h1>
 <ol>
 <li>Open the Proton sign-in and log in.</li>
@@ -138,7 +131,8 @@ if (document.visibilityState === "visible") {
   document.getElementById("status").textContent =
     "Waiting for Proton sign-in\u2026";
 }
-</script></div></body></html>`;
+</script></div>`;
+  return minimalPage({ title: "Sign in · lumo-box", body, extraCss: css });
 }
 
 /**

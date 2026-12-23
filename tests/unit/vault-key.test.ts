@@ -1,10 +1,14 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
-import { join } from 'path';
-import { tmpdir } from 'os';
-import { writeNewKeyFile, getVaultKey, clearKeyCache } from '../../src/auth/vault/key-provider.js';
+import { describe, it, expect, afterEach } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { join } from "path";
+import { tmpdir } from "os";
+import {
+  writeNewKeyFile,
+  getVaultKey,
+  clearKeyCache,
+} from "../../src/auth/vault/key-provider.js";
 
-describe('writeNewKeyFile', () => {
+describe("writeNewKeyFile", () => {
   const dirs: string[] = [];
 
   afterEach(() => {
@@ -14,12 +18,15 @@ describe('writeNewKeyFile', () => {
     }
   });
 
-  it('creates a 32-byte key file and getVaultKey can read it', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'lumo-vault-key-'));
+  it("creates a 32-byte key file and getVaultKey can read it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumo-vault-key-"));
     dirs.push(dir);
-    const keyFilePath = join(dir, 'nested', 'vault-key');
+    const keyFilePath = join(dir, "nested", "vault-key");
     const config = {
-      keychain: { service: 'lumo-box-test-no-such-service', account: 'vault-key' },
+      keychain: {
+        service: "lumo-box-test-no-such-service",
+        account: "vault-key",
+      },
       keyFilePath,
     };
 

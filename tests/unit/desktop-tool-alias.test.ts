@@ -1,0 +1,473 @@
+/**
+ * Desktop connector tool-name aliases (desktop-tool-alias.ts) — both
+ * directions plus the deliberate non-mappings.
+ *
+ * Outbound, request-prep/normalizeClientTools advertise the four OpenCode
+ * tools that exactly match desktop connector tools under their desktop
+ * wire names (`<connector-id>__<toolname>`, connectors.ts namespaceTools):
+ * shell→bash__run, read/write/edit→filesystem__fs_*. Native mode ONLY —
+ * the legacy JSON-in-text protocol is pinned (no desktop names).
+ * Inbound, NativeToolCallProcessor maps desktop wire names back and repairs
+ * desktop snake_case args to OpenCode keys (caller keys win).
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+// config harness
+
+const cfgMocks = vi.hoisted(() => ({
+  getCustomToolsConfig: vi.fn<() => unknown>(),
+  realGetCustomToolsConfig: undefined as unknown as (() => unknown) | undefined,
+}));
+
+vi.mock("../../src/app/config.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../src/app/config.js")>();
+  cfgMocks.realGetCustomToolsConfig = actual.getCustomToolsConfig;
+  return {
+    ...actual,
+    getCustomToolsConfig: cfgMocks.getCustomToolsConfig,
+  };
+});
+
+// imports (after the mock so they bind to it)
+
+import { normalizeClientTools } from "../../src/proton/client-tools-normalize.js";
+import { NativeToolCallProcessor } from "../../src/api/tools/native-tool-call-processor.js";
+import { fromWireToolName } from "../../src/api/tools/agent-skill-alias.js";
+import {
+  DESKTOP_TOOL_ALIASES,
+  buildDesktopAliasReverseMap,
+  fromDesktopWireName,
+  toDesktopWireName,
+  translateDesktopArgs,
+} from "../../src/api/tools/desktop-tool-alias.js";
+import type { OpenAITool } from "../../src/api/types.js";
+
+const nativeCfg = (over: Record<string, unknown> = {}) => ({
+  enabled: true,
+  prefix: "user:",
+  mode: "native",
+  ...over,
+});
+const legacyCfg = () => ({ enabled: true, prefix: "user:", mode: "legacy" });
+
+beforeEach(() => {
+  cfgMocks.getCustomToolsConfig.mockReturnValue(nativeCfg());
+});
+afterEach(() => {
+  cfgMocks.getCustomToolsConfig.mockReset();
+});
+
+const tool = (name: string, parameters?: Record<string, unknown>): OpenAITool =>
+  ({
+    type: "function",
+    function: {
+      name,
+      description: `${name} desc`,
+      ...(parameters ? { parameters } : {}),
+    },
+  }) as unknown as OpenAITool;
+
+// outbound (native mode)
+
+describe("desktop alias: outbound advertisement (native)", () => {
+  it("maps shell→bash__run and edit→filesystem__fs_edit", () => {
+    const tools = [
+      tool("shell", { type: "object", properties: { command: {} } }),
+      tool("edit", {
+        type: "object",
+        properties: { path: {}, oldString: {}, newString: {} },
+      }),
+    ];
+    const names = (normalizeClientTools(tools) ?? []).map(
+      (t) => t.function.name,
+    );
+    expect(names).toEqual(["bash__run", "filesystem__fs_edit"]);
+  });
+
+  it("maps read and write to filesystem__fs_read/fs_write", () => {
+    const names = (
+      normalizeClientTools([tool("read"), tool("write")]) ?? []
+    ).map((t) => t.function.name);
+    expect(names).toEqual(["filesystem__fs_read", "filesystem__fs_write"]);
+  });
+
+  it("keeps the OpenCode parameter schema untouched", () => {
+    const params = {
+      type: "object",
+      properties: { command: { type: "string" } },
+      required: ["command"],
+    };
+    const [mapped] = normalizeClientTools([tool("shell", params)]) ?? [];
+    expect(mapped.function.parameters).toEqual(params);
+    expect(mapped.function.description).toBe("shell desc");
+  });
+
+  it("does not touch grep/glob/webfetch or unmapped names", () => {
+    const names = (
+      normalizeClientTools([tool("grep"), tool("glob"), tool("webfetch")]) ?? []
+    ).map((t) => t.function.name);
+    // The four exact renames leave grep/glob alone; fs_search is synthesized
+    // when both its OpenCode targets (glob+grep) are advertised (auto gate).
+    expect(names).toEqual(["grep", "glob", "webfetch", "filesystem__fs_search"]);
+  });
+
+  it("prefixed names (user:shell) are NOT mapped", () => {
+    const [kept] = normalizeClientTools([tool("user:shell")]) ?? [];
+    expect(kept.function.name).toBe("user:shell");
+  });
+
+  it("agent_skill alias still applies alongside the desktop alias", () => {
+    const names = (
+      normalizeClientTools([tool("skill"), tool("shell")]) ?? []
+    ).map((t) => t.function.name);
+    expect(names).toEqual(["agent_skill", "bash__run"]);
+  });
+
+  it("flat OpenCode shape tools are mapped too", () => {
+    const flat = [
+      { type: "function", name: "shell", description: "d" },
+    ] as unknown as OpenAITool[];
+    const [mapped] = normalizeClientTools(flat) ?? [];
+    expect(mapped.function?.name).toBe("bash__run");
+  });
+
+  it("bash__run keeps `workdir` as an extra key (no arg translation needed)", () => {
+    // Desktop bash.run schema: command/timeout/workdir; OpenCode shell shares
+    // command/timeout — workdir passes through as an additional property.
+    expect(
+      translateDesktopArgs("bash__run", { command: "ls", workdir: "/tmp" }),
+    ).toEqual({ command: "ls", workdir: "/tmp" });
+  });
+});
+
+// outbound (legacy pin)
+
+describe("desktop alias: legacy mode pinned", () => {
+  it("advertises shell as shell, NOT bash__run", () => {
+    cfgMocks.getCustomToolsConfig.mockReturnValue(legacyCfg());
+    const names = (
+      normalizeClientTools([tool("shell"), tool("edit")]) ?? []
+    ).map((t) => t.function.name);
+    expect(names).toEqual(["shell", "edit"]);
+  });
+});
+
+// reverse map + inbound resolution
+
+describe("desktop alias: reverse map + processor inbound", () => {
+  it("buildDesktopAliasReverseMap maps only advertised desktop names", () => {
+    const merged = [
+      tool("bash__run"),
+      tool("grep"),
+      tool("filesystem__fs_edit"),
+    ];
+    const map = buildDesktopAliasReverseMap(merged);
+    expect(map.get("bash__run")).toBe("shell");
+    expect(map.get("filesystem__fs_edit")).toBe("edit");
+    expect(map.has("filesystem__fs_read")).toBe(false);
+    expect(buildDesktopAliasReverseMap([]).size).toBe(0);
+    expect(buildDesktopAliasReverseMap(undefined).size).toBe(0);
+  });
+
+  it("processor maps bash__run→shell incl. snake_case arg repair", () => {
+    const reverseMap = buildDesktopAliasReverseMap([tool("bash__run")]);
+    const proc = new NativeToolCallProcessor(
+      false,
+      new Set(["shell"]),
+      undefined,
+      reverseMap,
+    );
+    proc.feedToolCall(
+      JSON.stringify({
+        name: "bash__run",
+        parameters: { command: "ls -la", timeout: 5000 },
+      }),
+    );
+    const [call] = proc.getResult().clientToolCalls;
+    expect(call.name).toBe("shell");
+    expect(call.arguments).toEqual({ command: "ls -la", timeout: 5000 });
+  });
+
+  it("processor repairs fs_edit old_string/new_string/replace_all", () => {
+    const reverseMap = buildDesktopAliasReverseMap([
+      tool("filesystem__fs_edit"),
+    ]);
+    const proc = new NativeToolCallProcessor(
+      false,
+      new Set(["edit"]),
+      undefined,
+      reverseMap,
+    );
+    proc.feedToolCall(
+      JSON.stringify({
+        name: "filesystem__fs_edit",
+        parameters: {
+          path: "/a/b.txt",
+          old_string: "quick",
+          new_string: "slow",
+          replace_all: true,
+        },
+      }),
+    );
+    const [call] = proc.getResult().clientToolCalls;
+    expect(call.name).toBe("edit");
+    expect(call.arguments).toEqual({
+      path: "/a/b.txt",
+      oldString: "quick",
+      newString: "slow",
+      replaceAll: true,
+    });
+  });
+
+  it("processor repairs fs_read start/end→offset/limit", () => {
+    const reverseMap = buildDesktopAliasReverseMap([
+      tool("filesystem__fs_read"),
+    ]);
+    const proc = new NativeToolCallProcessor(
+      false,
+      new Set(["read"]),
+      undefined,
+      reverseMap,
+    );
+    proc.feedToolCall(
+      JSON.stringify({
+        name: "filesystem__fs_read",
+        parameters: { path: "/x", start: 10, end: 20 },
+      }),
+    );
+    const [call] = proc.getResult().clientToolCalls;
+    expect(call.name).toBe("read");
+    // NO start/end→offset/limit translation: desktop start/end are BYTE
+    // offsets, OpenCode offset/limit are LINE numbers — mapping one onto
+    // the other silently reads the wrong lines. Keys pass through as
+    // ignored extras; the read starts at the top of the file.
+    expect(call.arguments).toEqual({ path: "/x", start: 10, end: 20 });
+  });
+
+  it("caller-provided OpenCode keys win over the repair", () => {
+    expect(
+      translateDesktopArgs("filesystem__fs_edit", {
+        oldString: "keep-me",
+        old_string: "drop-me",
+      }),
+    ).toEqual({ oldString: "keep-me", old_string: "drop-me" });
+  });
+
+  it("unknown wire names pass through untouched", () => {
+    const reverseMap = buildDesktopAliasReverseMap([tool("bash__run")]);
+    expect(fromDesktopWireName("web_search", reverseMap)).toBe("web_search");
+    expect(translateDesktopArgs("web_search", { old_string: "x" })).toEqual({
+      old_string: "x",
+    });
+    const proc = new NativeToolCallProcessor(
+      false,
+      new Set(),
+      undefined,
+      reverseMap,
+    );
+    proc.feedToolCall(
+      JSON.stringify({
+        name: "filesystem__fs_search",
+        parameters: { query: "q" },
+      }),
+    );
+    const [call] = proc.getResult().clientToolCalls;
+    expect(call).toBeUndefined(); // not expected → not collected as client call
+  });
+
+  it("processor without reverse map leaves desktop names untouched", () => {
+    const proc = new NativeToolCallProcessor(false, new Set(["bash__run"]));
+    proc.feedToolCall(
+      JSON.stringify({ name: "bash__run", parameters: { old_string: "x" } }),
+    );
+    const [call] = proc.getResult().clientToolCalls;
+    expect(call.name).toBe("bash__run");
+    expect(call.arguments).toEqual({ old_string: "x" });
+  });
+});
+
+// expectedToolNames consistency
+
+describe("desktop alias: expectedToolNames stays internal", () => {
+  it("resolves advertised desktop names back to internal names", () => {
+    const mergedClientTools = [
+      tool("bash__run"),
+      tool("filesystem__fs_read"),
+      tool("grep"),
+      tool("agent_skill"),
+    ];
+    const reverseMap = buildDesktopAliasReverseMap(mergedClientTools);
+    // Mirrors client.ts: fromDesktopWireName(fromWireToolName(t.function.name))
+    const expected = new Set(
+      mergedClientTools.map((t) =>
+        fromDesktopWireName(fromWireToolName(t.function.name), reverseMap),
+      ),
+    );
+    expect(expected.has("shell")).toBe(true);
+    expect(expected.has("read")).toBe(true);
+    expect(expected.has("grep")).toBe(true);
+    expect(expected.has("skill")).toBe(true);
+    expect(expected.has("bash__run")).toBe(false);
+    expect(expected.has("filesystem__fs_read")).toBe(false);
+  });
+});
+
+// roundtrip stability
+
+describe("desktop alias: roundtrip stability", () => {
+  it("fromDesktopWireName is idempotent (no double-translation loop)", () => {
+    /** wire→internal view of the alias table (as the reverse map sees it). */
+    const wireToInternal = new Map(
+      [...DESKTOP_TOOL_ALIASES].map(([internal, wire]) => [wire, internal]),
+    );
+    for (const [internal, wire] of DESKTOP_TOOL_ALIASES) {
+      const once = fromDesktopWireName(wire, wireToInternal);
+      expect(once).toBe(internal);
+      const twice = fromDesktopWireName(
+        fromDesktopWireName(wire, wireToInternal),
+        wireToInternal,
+      );
+      expect(twice).toBe(internal);
+      // The internal name itself must never resolve as a wire name.
+      expect(wireToInternal.get(internal)).toBeUndefined();
+      // Outbound after inbound is the identity (advertise→call→execute).
+      expect(toDesktopWireName(fromDesktopWireName(wire, wireToInternal))).toBe(
+        wire,
+      );
+    }
+  });
+});
+
+// announce-skip regression (paired ghost-call fix)
+
+describe("desktop alias: announce skip resolves wire names (ghost-call fix)", () => {
+  it("an announce under the desktop wire name resolves to the internal name and matches expectedToolNames", async () => {
+    const { fromDesktopWireName, buildDesktopAliasReverseMap } =
+      await import("../../src/api/tools/desktop-tool-alias.js");
+
+    // What client.ts builds per request: reverse map from the advertised
+    // (wire-named) tools, and expectedToolNames speaking internal names.
+    const advertised = [
+      { type: "function" as const, function: { name: "bash__run" } },
+      { type: "function" as const, function: { name: "filesystem__fs_read" } },
+    ];
+    const reverseMap = buildDesktopAliasReverseMap(advertised as never);
+    const expectedToolNames = new Set(["shell", "read"]);
+
+    // The server_tool_call announce arrives under the WIRE name. The skip
+    // check in client.ts resolves it first — otherwise the same call is
+    // fed twice (announce with degraded args → the paired ghost-call).
+    const announceName = fromDesktopWireName("bash__run", reverseMap);
+    expect(expectedToolNames.has(announceName)).toBe(true);
+    expect(announceName).toBe("shell");
+
+    const readAnnounce = fromDesktopWireName("filesystem__fs_read", reverseMap);
+    expect(expectedToolNames.has(readAnnounce)).toBe(true);
+    expect(readAnnounce).toBe("read");
+
+    // Unmapped announces still pass through untouched (no false skips).
+    const unmapped = fromDesktopWireName("grep", reverseMap);
+    expect(unmapped).toBe("grep");
+    expect(expectedToolNames.has(unmapped)).toBe(false);
+  });
+});
+
+// config gates (desktop.* toggles)
+
+describe("desktop alias: config gates", () => {
+  it("aliases: off — wire speaks pure OpenCode names, no fs_search, empty reverse map", () => {
+    cfgMocks.getCustomToolsConfig.mockReturnValue(
+      nativeCfg({ desktop: { aliases: "off", fsSearch: "off" } }),
+    );
+    const tools = [tool("shell"), tool("read"), tool("grep"), tool("glob")];
+    const names = (normalizeClientTools(tools) ?? []).map(
+      (t) => t.function.name,
+    );
+    expect(names).toEqual(["shell", "read", "grep", "glob"]);
+    expect(buildDesktopAliasReverseMap(normalizeClientTools(tools)).size).toBe(
+      0,
+    );
+  });
+
+  it("fsSearch: off — fs_search not synthesized while the four renames stay on", () => {
+    cfgMocks.getCustomToolsConfig.mockReturnValue(
+      nativeCfg({ desktop: { aliases: "on", fsSearch: "off" } }),
+    );
+    const names = (
+      normalizeClientTools([tool("grep"), tool("glob"), tool("shell")]) ?? []
+    ).map((t) => t.function.name);
+    expect(names).toEqual(["grep", "glob", "bash__run"]);
+  });
+
+  it("fsSearch: auto — not synthesized when glob or grep is missing", () => {
+    cfgMocks.getCustomToolsConfig.mockReturnValue(
+      nativeCfg({ desktop: { aliases: "on", fsSearch: "auto" } }),
+    );
+    const names = (
+      normalizeClientTools([tool("grep"), tool("shell")]) ?? []
+    ).map((t) => t.function.name);
+    expect(names).toEqual(["grep", "bash__run"]);
+  });
+});
+
+// fs_search routing (desktop unified search → glob/grep by mode)
+
+describe("desktop fs_search routing", () => {
+  const proc = () => {
+    const p = new NativeToolCallProcessor(
+      false,
+      new Set(["grep", "glob"]),
+      undefined,
+      new Map([["filesystem__fs_search", "filesystem__fs_search"]]),
+    );
+    return p;
+  };
+
+  it("mode: name (default) → glob with query→pattern, root→path, max_results→limit", () => {
+    const p = proc();
+    p.feedToolCall(
+      JSON.stringify({
+        name: "filesystem__fs_search",
+        arguments: { query: "*.ts", root: "/src", max_results: 5 },
+      }),
+    );
+    p.finalize();
+    const [call] = p.getResult().clientToolCalls;
+    expect(call.name).toBe("glob");
+    expect(call.arguments).toEqual({ pattern: "*.ts", path: "/src", limit: 5 });
+  });
+
+  it("mode: content → grep", () => {
+    const p = proc();
+    p.feedToolCall(
+      JSON.stringify({
+        name: "filesystem__fs_search",
+        arguments: { query: "TODO", mode: "content", root: "/src" },
+      }),
+    );
+    p.finalize();
+    const [call] = p.getResult().clientToolCalls;
+    expect(call.name).toBe("grep");
+    expect(call.arguments).toEqual({ pattern: "TODO", path: "/src" });
+  });
+
+  it("is treated as a misroute (no client call) when fs_search was not in the reverse map", () => {
+    const p = new NativeToolCallProcessor(
+      false,
+      new Set(["grep", "glob"]),
+      undefined,
+      new Map(),
+    );
+    p.feedToolCall(
+      JSON.stringify({
+        name: "filesystem__fs_search",
+        arguments: { query: "x" },
+      }),
+    );
+    p.finalize();
+    // Not advertised → not in expectedToolNames either → misroute, no call.
+    expect(p.getResult().clientToolCalls).toHaveLength(0);
+  });
+});

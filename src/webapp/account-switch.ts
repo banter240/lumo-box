@@ -18,41 +18,18 @@
  */
 
 import { EVT_ACCOUNT_SWITCHED } from "./bridge-constants.js";
+import { onLoginPath, throttled } from "./session-guard.js";
 
 (function () {
   "use strict";
 
   const SWITCH_THROTTLE_MS = 60_000;
-  const SWITCH_KEY = "box-acct-switch-at";
-  let memThrottleAt = 0;
+  const switchThrottle = throttled("box-acct-switch-at", SWITCH_THROTTLE_MS);
 
   if (typeof window === "undefined") return;
   if (window.top !== window) return;
   const tauri = window.__TAURI__;
   if (!tauri?.event?.listen) return;
-
-  function onLoginPath(): boolean {
-    return window.location.pathname.startsWith("/login");
-  }
-
-  function switchedRecently(): boolean {
-    if (Date.now() - memThrottleAt < SWITCH_THROTTLE_MS) return true;
-    try {
-      const at = Number(sessionStorage.getItem(SWITCH_KEY));
-      return Number.isFinite(at) && Date.now() - at < SWITCH_THROTTLE_MS;
-    } catch {
-      return false;
-    }
-  }
-
-  function markSwitched(): void {
-    memThrottleAt = Date.now();
-    try {
-      sessionStorage.setItem(SWITCH_KEY, String(memThrottleAt));
-    } catch {
-      /* private mode: the in-memory closure above still throttles */
-    }
-  }
 
   /** Best-effort cookie expiry: app sessions ride HttpOnly cookies we
    * cannot read, but expiring everything we CAN see is still a net win
@@ -94,8 +71,8 @@ import { EVT_ACCOUNT_SWITCHED } from "./bridge-constants.js";
   void tauri.event
     .listen(EVT_ACCOUNT_SWITCHED, (event: { payload?: unknown }) => {
       if (onLoginPath()) return;
-      if (switchedRecently()) return;
-      markSwitched();
+      if (switchThrottle.throttled()) return;
+      switchThrottle.mark();
       // Server-mediated reset FIRST: HttpOnly session cookies (the app's
       // Proton slots) are unreachable from JS, so clearAppStorage() alone
       // leaves a stale session that hijacks the next redemption. The

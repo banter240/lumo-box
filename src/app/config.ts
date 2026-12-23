@@ -71,7 +71,7 @@ const liftConnectorsSection = (merged: Record<string, unknown>): void => {
 const migrateConnectorsPolicies = (merged: Record<string, unknown>): void => {
   const connectors = merged.connectors as Record<string, unknown> | undefined;
   if (!connectors) return;
-  for (const key of ["filesystem", "bash", "browser"] as const) {
+  for (const key of ["filesystem", "bash"] as const) {
     const section = connectors[key] as Record<string, unknown> | undefined;
     if (!section) continue;
     for (const field of ["read", "write", "policy"] as const) {
@@ -142,8 +142,25 @@ const customToolsConfigSchema = z.object({
     .object({ instructions: customToolsInstructionsSchema.optional() })
     .optional(),
   native: z
-    .object({ instructions: customToolsInstructionsSchema.optional() })
+    .object({
+      instructions: customToolsInstructionsSchema.optional(),
+      // Pin 'use the native function-calling mechanism, never JSON text' into
+      // every native request. Desktop parity: the desktop app sends the
+      // system prompt unmodified, so set false to measure parity (A/B).
+      toolPin: z.boolean().optional().default(true),
+    })
     .optional(),
+  // Desktop surface emulation (native mode only): rename OpenCode tools to
+  // the wire names the Lumo Desktop advertises and optionally synthesize its
+  // unified search tool. Both are measurable switches — set off and the wire
+  // speaks pure OpenCode names. See src/api/tools/desktop-tool-alias.ts.
+  desktop: z
+    .object({
+      aliases: z.enum(["on", "off"]).optional().default("on"),
+      fsSearch: z.enum(["auto", "on", "off"]).optional().default("auto"),
+    })
+    .optional()
+    .default({ aliases: "on", fsSearch: "auto" }),
   recovery: z.object({
     bounceDanglingColon: z.boolean(),
     bounceNarration: z.boolean(),
@@ -284,6 +301,15 @@ export const multiAccountConfigSchema = z.object({
   resumeLitePercent: z.number().int().min(1).max(100).default(40),
   resumeMaxPercent: z.number().int().min(1).max(100).default(40),
   resumeImagesPercent: z.number().int().min(1).max(100).default(10),
+  // How a request's account is chosen. "account" (default): one active
+  // account serves every tier — walls, rebalance and recovery swap the
+  // whole account (the original multi-account behavior). "bucket":
+  // per-tier routing — the lite and max quota pools each keep their own
+  // serving account, so a lite-model storm fails only lite traffic over
+  // while the max pool stays where it is. Conversations stay pinned to
+  // one account per pool until that pool truly walls (Proton never sees
+  // one chat continued from two accounts).
+  routing: z.enum(["account", "bucket"]).default("account"),
   // Probe rotation after every stored account hit its quota wall: the box
   // walks the roster on human-like cadence (roughly a minute apart, jittered)
   // and returns to normal once an account serves again. A full rotation
@@ -303,13 +329,13 @@ export const multiAccountConfigSchema = z.object({
       // remaining marks the bucket "refreshing" and failover leaves it
       // alone while alternatives exist — without a poll, recovery is
       // only visible when the box itself burns a turn. 0 = off.
-      idlePollMinutes: z.number().min(0).max(720).default(15),
+      idlePollMinutes: z.number().min(0).max(720).default(10),
     })
     .default({
       intervalMs: 60_000,
       idleMinutesMin: 5,
       idleMinutesMax: 15,
-      idlePollMinutes: 15,
+      idlePollMinutes: 10,
     }),
 });
 export type MultiAccountConfig = z.infer<typeof multiAccountConfigSchema>;
@@ -342,11 +368,12 @@ const authConfigSchema = z.object({
     resumeLitePercent: 40,
     resumeMaxPercent: 40,
     resumeImagesPercent: 10,
+    routing: "account",
     reprobe: {
       intervalMs: 60_000,
       idleMinutesMin: 5,
       idleMinutesMax: 15,
-      idlePollMinutes: 15,
+      idlePollMinutes: 10,
     },
   }),
 });
@@ -412,10 +439,6 @@ export const connectorsConfigSchema = z.object({
     enabled: z.boolean(),
     policy: toolPolicySchema,
   }),
-  browser: z.object({
-    enabled: z.boolean(),
-    policy: toolPolicySchema,
-  }),
   approvals: z.object({
     timeoutSec: z.number().int().positive(),
   }),
@@ -462,18 +485,22 @@ const pacingConfigSchema = z
       charsPerSec: z.number().positive(),
       maxMs: z.number().int().min(0),
     }),
-    circadian: z.object({
-      enabled: z.boolean(),
-      multiplier: z.number().min(1),
-      startHour: z.number().int().min(0).max(23),
-      endHour: z.number().int().min(0).max(23),
-    }),
     typingPause: z.object({
       enabled: z.boolean(),
       charsPerSec: z.number().positive(),
       maxMs: z.number().int().min(0),
     }),
     processingPause: z.object({
+      enabled: z.boolean(),
+      minMs: z.number().int().min(0),
+      maxMs: z.number().int().min(0),
+    }),
+    // Cross-identity hop delay: the FIRST dispatch on an identity that
+    // has never served (cold lane) waits this long when ANOTHER identity
+    // fired recently — a human switching browser profiles needs minutes
+    // of seconds, not milliseconds. Covers every hop origin (wall
+    // migration, balanced drain, failback, manual switch) at one place.
+    identitySwitch: z.object({
       enabled: z.boolean(),
       minMs: z.number().int().min(0),
       maxMs: z.number().int().min(0),
@@ -637,6 +664,10 @@ const serverMergedConfigSchema = z
     },
   );
 
+// Single-account mode (multiAccount.enabled=false): bucket routing is
+// meaningless — one account has no pools to keep apart — so a stale
+// routing value must not block saving a single-account config. Runtime
+// consumers treat routing as inert whenever multiAccount is disabled.
 const cliMergedConfigSchema = z
   .object({
     ...sharedMergedFields,
@@ -653,6 +684,8 @@ const cliMergedConfigSchema = z
     },
   );
 
+// Routing is inert when multiAccount is disabled (single-account mode):
+// see the server schema note. No cross-field refusal on the stale value.
 type ServerMergedConfig = z.infer<typeof serverMergedConfigSchema>;
 type CliMergedConfig = z.infer<typeof cliMergedConfigSchema>;
 type MergedConfig = ServerMergedConfig | CliMergedConfig;
@@ -677,38 +710,50 @@ export function isUsingConfigDefaults(): boolean {
   return usingConfigDefaults;
 }
 
+/**
+ * The shared merge pipeline: defaults + mode defaults + user config +
+ * user mode overrides, then section lifting/migration, the shared-key
+ * override pass, and server/cli section removal. `mode` selects which
+ * mode-specific layers apply; the caller validates the result with the
+ * mode's schema.
+ */
+function mergeAndLift(
+  mode: ConfigMode,
+  userConfig: Record<string, unknown>,
+): Record<string, unknown> {
+  const defaultModeConfig = (
+    mode === "server" ? configDefaults.server : configDefaults.cli
+  ) as Record<string, unknown>;
+  const userModeConfig = (
+    mode === "server" ? userConfig.server : userConfig.cli
+  ) as Record<string, unknown> | undefined;
+
+  const merged = mergeConfigLayers(
+    configDefaults,
+    defaultModeConfig,
+    userConfig,
+    userModeConfig,
+  );
+
+  liftServerSections(merged);
+  liftConnectorsSection(merged);
+  migrateConnectorsPolicies(merged);
+
+  for (const key of SHARED_KEYS) {
+    if (userModeConfig?.[key]) {
+      merged[key] = mergeConfigLayers(merged[key], userModeConfig[key]);
+    }
+  }
+
+  delete merged.server;
+  delete merged.cli;
+  return merged;
+}
+
 function loadMergedConfig(mode: ConfigMode): MergedConfig {
   try {
     const userConfig = loadUserYaml();
-    const defaultModeConfig = (
-      mode === "server" ? configDefaults.server : configDefaults.cli
-    ) as Record<string, unknown>;
-    const userModeConfig = (
-      mode === "server" ? userConfig.server : userConfig.cli
-    ) as Record<string, unknown> | undefined;
-
-    // Stage 1: defaults -> user (for all keys including mode-specific)
-    const merged = mergeConfigLayers(
-      configDefaults,
-      defaultModeConfig,
-      userConfig,
-      userModeConfig,
-    );
-
-    liftServerSections(merged as Record<string, unknown>);
-    liftConnectorsSection(merged as Record<string, unknown>);
-    migrateConnectorsPolicies(merged as Record<string, unknown>);
-
-    // Stage 2: apply user mode overrides for shared keys only
-    for (const key of SHARED_KEYS) {
-      if (userModeConfig?.[key]) {
-        merged[key] = mergeConfigLayers(merged[key], userModeConfig[key]);
-      }
-    }
-
-    // Remove server/cli sections from final config
-    delete merged.server;
-    delete merged.cli;
+    const merged = mergeAndLift(mode, userConfig);
 
     // Env overrides for per-instance values so one config.yaml can serve
     // several instances.
@@ -742,29 +787,7 @@ function loadMergedConfig(mode: ConfigMode): MergedConfig {
 export function parseServerUserConfig(
   userConfig: Record<string, unknown>,
 ): void {
-  const defaultModeConfig = (configDefaults.server ?? {}) as Record<
-    string,
-    unknown
-  >;
-  const userModeConfig = userConfig.server as
-    Record<string, unknown> | undefined;
-  const merged = mergeConfigLayers(
-    configDefaults,
-    defaultModeConfig,
-    userConfig,
-    userModeConfig,
-  );
-  const mergedRecord = merged as Record<string, unknown>;
-  liftServerSections(mergedRecord);
-  liftConnectorsSection(mergedRecord);
-  migrateConnectorsPolicies(mergedRecord);
-  for (const key of SHARED_KEYS) {
-    if (userModeConfig?.[key]) {
-      merged[key] = mergeConfigLayers(merged[key], userModeConfig[key]);
-    }
-  }
-  delete merged.server;
-  delete merged.cli;
+  const merged = mergeAndLift("server", userConfig);
   serverMergedConfigSchema.parse(merged);
 }
 

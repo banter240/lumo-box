@@ -10,17 +10,21 @@
  * User PGP Key -> Master Key -> Space Key -> Data Encryption Key -> Content
  */
 
-import { CryptoProxy, type PrivateKey } from '@proton/crypto';
+import { CryptoProxy, type PrivateKey } from "@proton/crypto";
 import {
-    importKey,
-    importWrappingKey,
-    unwrapKey,
-    generateKey,
-    exportKey,
-} from '@proton/crypto/lib/subtle/aesGcm';
-import { logger } from '../app/logger.js';
-import type { SpaceId } from './types.js';
-import type { ProtonApi } from '../lumo-client/types.js';
+  importKey,
+  importWrappingKey,
+  unwrapKey,
+  generateKey,
+  exportKey,
+} from "@proton/crypto/lib/subtle/aesGcm";
+import { logger } from "../app/logger.js";
+import {
+  base64ToBytes,
+  bytesToBase64,
+} from "../shims/uint8array-base64-polyfill.js";
+import type { SpaceId } from "./types.js";
+import type { ProtonApi } from "../lumo-client/types.js";
 
 // Unused legacy key-derivation constants removed: the divergent
 // salt/info pair ('lumo-space'/'data-enc') below never matched upstream
@@ -28,335 +32,286 @@ import type { ProtonApi } from '../lumo-client/types.js';
 // context, see src/proton/kdf-domains.ts), and getDataEncryptionKey() had
 // no callers. Real DEK derivation lives in space-manager.ts and the
 // vendored @lumo/crypto deriveDataEncryptionKey.
-
-/**
- * Decode base64 to Uint8Array
- */
-function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-    return new Uint8Array(Buffer.from(b64, 'base64')) as Uint8Array<ArrayBuffer>;
+function bestMasterKey<K extends { IsLatest: boolean; Version: number }>(
+  keys: K[],
+): K {
+  return keys.reduce((best, current) => {
+    if (!best) return current;
+    if (current.IsLatest && !best.IsLatest) return current;
+    if (current.Version > best.Version) return current;
+    return best;
+  });
 }
-
-/**
- * Encode Uint8Array to base64
- */
-function bytesToBase64(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString('base64');
-}
-
-/**
- * Master key response from API
- */
 interface MasterKeyResponse {
-    Eligibility: number;
-    MasterKeys: Array<{
-        ID: string;
-        IsLatest: boolean;
-        Version: number;
-        CreateTime: number;
-        MasterKey: string;  // PGP-encrypted master key (armored)
-    }>;
+  Eligibility: number;
+  MasterKeys: Array<{
+    ID: string;
+    IsLatest: boolean;
+    Version: number;
+    CreateTime: number;
+    MasterKey: string;
+  }>;
 }
-
-/**
- * User response from API (GET core/v4/users)
- * Returns user info including encrypted private keys
- */
 interface UserResponse {
-    User: {
-        ID: string;
-        Name: string;
-        Keys: Array<{
-            ID: string;
-            PrivateKey: string;  // Armored PGP private key (encrypted with keyPassword)
-            Primary: 1 | 0;
-            Active: 1 | 0;
-            Fingerprint: string;
-            Version: number;
-        }>;
-    };
+  User: {
+    ID: string;
+    Name: string;
+    Keys: Array<{
+      ID: string;
+      PrivateKey: string;
+      Primary: 1 | 0;
+      Active: 1 | 0;
+      Fingerprint: string;
+      Version: number;
+    }>;
+  };
 }
 
 // Cached user key structure (from token extraction)
 export interface CachedUserKey {
-    ID: string;
-    PrivateKey: string;
-    Primary: number;
-    Active: number;
+  ID: string;
+  PrivateKey: string;
+  Primary: number;
+  Active: number;
 }
 
 // Cached master key structure (from token extraction)
 export interface CachedMasterKey {
-    ID: string;
-    MasterKey: string;      // PGP-encrypted master key (base64)
-    IsLatest: boolean;
-    Version: number;
+  ID: string;
+  MasterKey: string;
+  IsLatest: boolean;
+  Version: number;
 }
 
 export interface KeyManagerConfig {
-    protonApi: ProtonApi;
-    // Cached user keys from token extraction (bypasses core/v4/users scope issue)
-    cachedUserKeys?: CachedUserKey[];
-    // Cached master keys from token extraction (bypasses lumo/v1/masterkeys scope issue)
-    cachedMasterKeys?: CachedMasterKey[];
+  protonApi: ProtonApi;
+  // Cached user keys from token extraction (bypasses core/v4/users scope issue)
+  cachedUserKeys?: CachedUserKey[];
+  // Cached master keys from token extraction (bypasses lumo/v1/masterkeys scope issue)
+  cachedMasterKeys?: CachedMasterKey[];
 }
-
-/**
- * Key Manager class
- */
 export class KeyManager {
-    private protonApi: ProtonApi;
-    private cachedUserKeys?: CachedUserKey[];
-    private cachedMasterKeys?: CachedMasterKey[];
-    private masterKey?: CryptoKey;
-    private masterKeyBytes?: Uint8Array;
-    private spaceKeys = new Map<SpaceId, CryptoKey>();
-    private initialized = false;
+  private protonApi: ProtonApi;
+  private cachedUserKeys?: CachedUserKey[];
+  private cachedMasterKeys?: CachedMasterKey[];
+  private masterKey?: CryptoKey;
+  private masterKeyBytes?: Uint8Array;
+  private spaceKeys = new Map<SpaceId, CryptoKey>();
+  private initialized = false;
 
-    constructor(config: KeyManagerConfig) {
-        this.protonApi = config.protonApi;
-        this.cachedUserKeys = config.cachedUserKeys;
-        this.cachedMasterKeys = config.cachedMasterKeys;
+  constructor(config: KeyManagerConfig) {
+    this.protonApi = config.protonApi;
+    this.cachedUserKeys = config.cachedUserKeys;
+    this.cachedMasterKeys = config.cachedMasterKeys;
+  }
+  async initialize(keyPassword: string): Promise<void> {
+    if (this.initialized) {
+      logger.warn("KeyManager already initialized");
+      return;
     }
 
-    /**
-     * Initialize the key manager by decrypting the master key
-     *
-     * @param keyPassword - The mailbox password (from decrypted session)
-     */
-    async initialize(keyPassword: string): Promise<void> {
-        if (this.initialized) {
-            logger.warn('KeyManager already initialized');
-            return;
+    try {
+      let userKeys: Array<{
+        ID: string;
+        PrivateKey: string;
+        Primary: number;
+        Active: number;
+      }>;
+
+      if (this.cachedUserKeys && this.cachedUserKeys.length > 0) {
+        logger.info(
+          { count: this.cachedUserKeys.length },
+          "Using cached user keys",
+        );
+        userKeys = this.cachedUserKeys;
+      } else {
+        logger.info("Fetching user info from API...");
+        const userResponse = (await this.protonApi({
+          url: "core/v4/users",
+          method: "get",
+        })) as UserResponse;
+
+        userKeys = userResponse.User?.Keys ?? [];
+        if (userKeys.length === 0) {
+          throw new Error("No user keys found");
         }
-
-        try {
-            // 1. Get user keys (from cache or API)
-            let userKeys: Array<{ ID: string; PrivateKey: string; Primary: number; Active: number }>;
-
-            if (this.cachedUserKeys && this.cachedUserKeys.length > 0) {
-                logger.info({ count: this.cachedUserKeys.length }, 'Using cached user keys');
-                userKeys = this.cachedUserKeys;
-            } else {
-                // Fetch from API (requires user/settings scopes)
-                logger.info('Fetching user info from API...');
-                const userResponse = await this.protonApi({
-                    url: 'core/v4/users',
-                    method: 'get',
-                }) as UserResponse;
-
-                userKeys = userResponse.User?.Keys ?? [];
-                if (userKeys.length === 0) {
-                    throw new Error('No user keys found');
-                }
-                logger.info({ count: userKeys.length }, 'Found user keys from API');
-            }
-
-            // 2. Decrypt PGP private keys
-            const decryptedKeys: PrivateKey[] = [];
-            for (const key of userKeys) {
-                if (!key.Active) continue;
-
-                try {
-                    const privateKey = await CryptoProxy.importPrivateKey({
-                        armoredKey: key.PrivateKey,
-                        passphrase: keyPassword,
-                    });
-                    decryptedKeys.push(privateKey);
-                    logger.debug({ keyId: key.ID, primary: key.Primary }, 'Decrypted user key');
-                } catch (error) {
-                    logger.warn({ keyId: key.ID, error }, 'Failed to decrypt user key');
-                }
-            }
-
-            if (decryptedKeys.length === 0) {
-                throw new Error('Failed to decrypt any user keys');
-            }
-
-            logger.info({ count: decryptedKeys.length }, 'Decrypted user keys');
-
-            // 3. Get master key (from cache or API)
-            let masterKeyEntry: { ID: string; MasterKey: string; IsLatest: boolean; Version: number };
-
-            if (this.cachedMasterKeys && this.cachedMasterKeys.length > 0) {
-                logger.info({ count: this.cachedMasterKeys.length }, 'Using cached master keys');
-                // Find the latest/best master key from cache
-                masterKeyEntry = this.cachedMasterKeys.reduce((best, current) => {
-                    if (!best) return current;
-                    if (current.IsLatest && !best.IsLatest) return current;
-                    if (current.Version > best.Version) return current;
-                    return best;
-                });
-            } else {
-                // Fetch from API (requires lumo scope)
-                logger.info('Fetching master key from API...');
-                const masterKeyResponse = await this.protonApi({
-                    url: 'lumo/v1/masterkeys',
-                    method: 'get',
-                }) as MasterKeyResponse;
-
-                if (!masterKeyResponse.MasterKeys?.length) {
-                    throw new Error('No master keys found');
-                }
-
-                // Find the latest/best master key
-                masterKeyEntry = masterKeyResponse.MasterKeys.reduce((best, current) => {
-                    if (!best) return current;
-                    if (current.IsLatest && !best.IsLatest) return current;
-                    if (current.Version > best.Version) return current;
-                    return best;
-                });
-            }
-
-            logger.info({
-                keyId: masterKeyEntry.ID,
-                version: masterKeyEntry.Version,
-                isLatest: masterKeyEntry.IsLatest,
-            }, 'Found master key');
-
-            // 4. Decrypt master key using PGP
-            const decryptedMasterKeyBytes = await this.decryptMasterKey(
-                masterKeyEntry.MasterKey,
-                decryptedKeys
-            );
-
-            // 5. Store raw bytes for potential upstream integration
-            this.masterKeyBytes = decryptedMasterKeyBytes;
-
-            // 6. Import as AES-KW key (for unwrapping space keys)
-            this.masterKey = await importWrappingKey(decryptedMasterKeyBytes);
-            this.initialized = true;
-
-            logger.info('KeyManager initialized successfully');
-        } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : String(error);
-            const errorStack = error instanceof Error ? error.stack : undefined;
-            logger.error({ errorMessage, errorStack }, 'Failed to initialize KeyManager');
-            throw error;
-        }
-    }
-
-    /**
-     * Check if initialized
-     */
-    isInitialized(): boolean {
-        return this.initialized;
-    }
-
-    /**
-     * Get the raw master key bytes as base64
-     *
-     * Used for upstream storage integration which handles its own crypto.
-     */
-    getMasterKeyBase64(): string {
-        if (!this.masterKeyBytes) {
-            throw new Error('KeyManager not initialized');
-        }
-        return bytesToBase64(this.masterKeyBytes);
-    }
-
-    /**
-     * Get or create a space key
-     *
-     * @param spaceId - Space ID
-     * @param wrappedKey - Optional wrapped key from server (base64)
-     * @returns Data encryption key for the space
-     */
-    async getSpaceKey(spaceId: SpaceId, wrappedKey?: string): Promise<CryptoKey> {
-        if (!this.masterKey) {
-            throw new Error('KeyManager not initialized');
-        }
-
-        // Check cache
-        let spaceKey = this.spaceKeys.get(spaceId);
-        if (spaceKey) {
-            return spaceKey;
-        }
-
-        if (wrappedKey) {
-            // Unwrap existing space key
-            const wrappedBytes = base64ToBytes(wrappedKey);
-            spaceKey = await unwrapKey(wrappedBytes, this.masterKey, { extractable: true });
-            logger.debug({ spaceId }, 'Unwrapped space key');
-        } else {
-            // Generate new space key
-            const keyBytes = generateKey();
-            spaceKey = await importKey(keyBytes, { extractable: true });
-            logger.debug({ spaceId }, 'Generated new space key');
-        }
-
-        this.spaceKeys.set(spaceId, spaceKey);
-        return spaceKey;
+        logger.info({ count: userKeys.length }, "Found user keys from API");
       }
 
-      /**
-     * Wrap a space key for storage on server
-     */
-    async wrapSpaceKey(spaceId: SpaceId): Promise<string> {
-        if (!this.masterKey) {
-            throw new Error('KeyManager not initialized');
-        }
+      const decryptedKeys: PrivateKey[] = [];
+      for (const key of userKeys) {
+        if (!key.Active) continue;
 
-        const spaceKey = this.spaceKeys.get(spaceId);
-        if (!spaceKey) {
-            throw new Error(`Space key not found: ${spaceId}`);
+        try {
+          const privateKey = await CryptoProxy.importPrivateKey({
+            armoredKey: key.PrivateKey,
+            passphrase: keyPassword,
+          });
+          decryptedKeys.push(privateKey);
+          logger.debug(
+            { keyId: key.ID, primary: key.Primary },
+            "Decrypted user key",
+          );
+        } catch (error) {
+          logger.warn({ keyId: key.ID, error }, "Failed to decrypt user key");
         }
+      }
 
-        const wrapped = await crypto.subtle.wrapKey(
-            'raw',
-            spaceKey,
-            this.masterKey,
-            'AES-KW'
+      if (decryptedKeys.length === 0) {
+        throw new Error("Failed to decrypt any user keys");
+      }
+
+      logger.info({ count: decryptedKeys.length }, "Decrypted user keys");
+
+      let masterKeyEntry: {
+        ID: string;
+        MasterKey: string;
+        IsLatest: boolean;
+        Version: number;
+      };
+
+      if (this.cachedMasterKeys && this.cachedMasterKeys.length > 0) {
+        logger.info(
+          { count: this.cachedMasterKeys.length },
+          "Using cached master keys",
         );
+        masterKeyEntry = bestMasterKey(this.cachedMasterKeys);
+      } else {
+        logger.info("Fetching master key from API...");
+        const masterKeyResponse = (await this.protonApi({
+          url: "lumo/v1/masterkeys",
+          method: "get",
+        })) as MasterKeyResponse;
 
-        return bytesToBase64(new Uint8Array(wrapped));
+        if (!masterKeyResponse.MasterKeys?.length) {
+          throw new Error("No master keys found");
+        }
+
+        masterKeyEntry = bestMasterKey(masterKeyResponse.MasterKeys);
+      }
+
+      logger.info(
+        {
+          keyId: masterKeyEntry.ID,
+          version: masterKeyEntry.Version,
+          isLatest: masterKeyEntry.IsLatest,
+        },
+        "Found master key",
+      );
+
+      const decryptedMasterKeyBytes = await this.decryptMasterKey(
+        masterKeyEntry.MasterKey,
+        decryptedKeys,
+      );
+
+      this.masterKeyBytes = decryptedMasterKeyBytes;
+
+      this.masterKey = await importWrappingKey(decryptedMasterKeyBytes);
+      this.initialized = true;
+
+      logger.info("KeyManager initialized successfully");
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      const errorStack = error instanceof Error ? error.stack : undefined;
+      logger.error(
+        { errorMessage, errorStack },
+        "Failed to initialize KeyManager",
+      );
+      throw error;
+    }
+  }
+  isInitialized(): boolean {
+    return this.initialized;
+  }
+  getMasterKeyBase64(): string {
+    if (!this.masterKeyBytes) {
+      throw new Error("KeyManager not initialized");
+    }
+    return bytesToBase64(this.masterKeyBytes);
+  }
+  async getSpaceKey(spaceId: SpaceId, wrappedKey?: string): Promise<CryptoKey> {
+    if (!this.masterKey) {
+      throw new Error("KeyManager not initialized");
     }
 
-    /**
-     * Decrypt a PGP-encrypted master key
-     */
-    private async decryptMasterKey(
-        encryptedMasterKey: string,
-        decryptionKeys: PrivateKey[]
-    ): Promise<Uint8Array<ArrayBuffer>> {
-        // The master key is base64-encoded binary PGP message (not armored text)
-        // See lumoBootstrap.ts:39
-        // We need to decrypt it using the user's private keys
-        const binaryMessage = base64ToBytes(encryptedMasterKey);
-        logger.debug({
-            encryptedMasterKeyLength: encryptedMasterKey.length,
-            encryptedMasterKeyStart: encryptedMasterKey.slice(0, 100),
-            encryptedMasterKeyEnd: encryptedMasterKey.slice(-50),
-        }, 'Decrypting master key');
-
-        const decrypted = await CryptoProxy.decryptMessage({
-            binaryMessage,
-            decryptionKeys,
-            format: 'binary',
-        });
-
-        return decrypted.data as Uint8Array<ArrayBuffer>;
+    let spaceKey = this.spaceKeys.get(spaceId);
+    if (spaceKey) {
+      return spaceKey;
     }
+
+    if (wrappedKey) {
+      const wrappedBytes = base64ToBytes(wrappedKey);
+      spaceKey = await unwrapKey(wrappedBytes, this.masterKey, {
+        extractable: true,
+      });
+      logger.debug({ spaceId }, "Unwrapped space key");
+    } else {
+      const keyBytes = generateKey();
+      spaceKey = await importKey(keyBytes, { extractable: true });
+      logger.debug({ spaceId }, "Generated new space key");
+    }
+
+    this.spaceKeys.set(spaceId, spaceKey);
+    return spaceKey;
+  }
+  async wrapSpaceKey(spaceId: SpaceId): Promise<string> {
+    if (!this.masterKey) {
+      throw new Error("KeyManager not initialized");
+    }
+
+    const spaceKey = this.spaceKeys.get(spaceId);
+    if (!spaceKey) {
+      throw new Error(`Space key not found: ${spaceId}`);
+    }
+
+    const wrapped = await crypto.subtle.wrapKey(
+      "raw",
+      spaceKey,
+      this.masterKey,
+      "AES-KW",
+    );
+
+    return bytesToBase64(new Uint8Array(wrapped));
+  }
+  private async decryptMasterKey(
+    encryptedMasterKey: string,
+    decryptionKeys: PrivateKey[],
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    // Base64-encoded binary PGP message, not armored text (lumoBootstrap.ts:39).
+    const binaryMessage = base64ToBytes(encryptedMasterKey);
+    logger.debug(
+      {
+        encryptedMasterKeyLength: encryptedMasterKey.length,
+        encryptedMasterKeyStart: encryptedMasterKey.slice(0, 100),
+        encryptedMasterKeyEnd: encryptedMasterKey.slice(-50),
+      },
+      "Decrypting master key",
+    );
+
+    const decrypted = await CryptoProxy.decryptMessage({
+      binaryMessage,
+      decryptionKeys,
+      format: "binary",
+    });
+
+    return decrypted.data as Uint8Array<ArrayBuffer>;
+  }
 }
 
 // Singleton instance
 let keyManagerInstance: KeyManager | null = null;
 
-/**
- * Get the global KeyManager instance
- */
 export function getKeyManager(config?: KeyManagerConfig): KeyManager {
-    if (!keyManagerInstance && config) {
-        keyManagerInstance = new KeyManager(config);
-    }
-    if (!keyManagerInstance) {
-        throw new Error('KeyManager not initialized - call with config first');
-    }
-    return keyManagerInstance;
+  if (!keyManagerInstance && config) {
+    keyManagerInstance = new KeyManager(config);
+  }
+  if (!keyManagerInstance) {
+    throw new Error("KeyManager not initialized - call with config first");
+  }
+  return keyManagerInstance;
 }
 
-/**
- * Reset the KeyManager (for testing)
- */
 export function resetKeyManager(): void {
-    keyManagerInstance = null;
+  keyManagerInstance = null;
 }

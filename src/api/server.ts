@@ -42,13 +42,14 @@ import {
   setupMetricsMiddleware,
   setupReadyMiddleware,
 } from "./middleware.js";
-import { setupApiErrorHandler } from "./error-handler.js";
+import { setupApiErrorHandler, safeConfig } from "./error-handler.js";
 import { createHealthRouter } from "./routes/health.js";
 import { createModelsRouter } from "./routes/models.js";
 import { createChatCompletionsRouter } from "./routes/chat-completions/index.js";
 import { createResponsesRouter } from "./routes/responses/index.js";
 import { createImagesRouter } from "./routes/images.js";
 import { createAuthRouter } from "./routes/auth.js";
+import { createStatsRouter } from "./routes/stats.js";
 import { createConfigRouter } from "./routes/config.js";
 import { createUpdatesRouter } from "./routes/updates.js";
 import { createLogsRouter } from "./routes/logs.js";
@@ -59,13 +60,16 @@ import {
   broadcastAccountSwitched,
   decideFailover,
   sanitizeAccountId,
+  type AccountMeta,
 } from "../auth/accounts/index.js";
+import type { QuotaTracker } from "../auth/accounts/quota-tracker.js";
 import { readManifest } from "../auth/accounts/manifest.js";
 import { EVT_ACCOUNT_SWITCHED } from "../webapp/bridge-constants.js";
 import type { ScheduleRunner } from "../schedules/coordinator.js";
 import type { StoredSchedule } from "../schedules/types.js";
 import { setGitRestartHook, startUpdateChecker } from "../app/updates.js";
-import { EndpointDependencies } from "./types.js";
+import { EndpointDependencies, RequestAccountResolution } from "./types.js";
+import { LumoClient } from "../lumo-client/index.js";
 import { RequestQueue } from "./queue.js";
 import {
   initMetrics,
@@ -84,12 +88,36 @@ import { backoffSleep } from "../lumo-client/pacer.js";
 import type { PlanName } from "../auth/accounts/plans.js";
 import {
   bucketForModelTier,
-  isBucketDepletedForBox,
+  anyMessageBucketDepletedFor,
+  anyMessageBucketNearFloorTrickle,
+  isBucketServableForBox,
+  isBucketAdmissible,
+  isCandidateAdmissibleInRound,
+  isBucketTargetableForBox,
   bestMessageRemaining,
   isAccountUsableNow,
+  nearFloor,
+  isBucketUsableForWrites,
+  isAccountWritableNow,
+  isAccountWritableNowTrickle,
   SINGLE_ACCOUNT_LEDGER_ID,
 } from "../auth/accounts/plans.js";
-
+import { UPSTREAM_WRITE_MARGIN as MIN_LOCKED_RESERVE } from "../lumo-client/wire-constants.js";
+import { AccountSessionPool } from "../auth/accounts/session-pool.js";
+import { pacerLaneKey } from "../lumo-client/pacer.js";
+import {
+  bindConversation,
+  lookupBinding,
+  migrateBinding,
+  migrateBindingsFor,
+} from "../conversations/affinity.js";
+import { resolveServingAccount } from "../auth/accounts/serving.js";
+import type { QuotaBucketName } from "../auth/accounts/plans.js";
+import {
+  MESSAGE_BUCKETS,
+  QUOTA_BUCKETS,
+  type MessageBucketName,
+} from "../auth/accounts/plans.js";
 function isWeakApiKey(key: string): boolean {
   return key === "your-secret-api-key-here" || key.length < 24;
 }
@@ -107,6 +135,8 @@ export class APIServer {
   private readonly skillRuntime: import("../skills/runtime.js").SkillRuntime;
   /** Live connector registry from the bridge (approval-gated execution). */
   private bridgeRegistry?: () => import("../connectors/registry.js").ConnectorRegistry;
+  /** Lazily built per-account session pool (bucket routing only). */
+  private sessionPool?: AccountSessionPool;
 
   constructor(private app: Application) {
     this.expressApp = express();
@@ -114,39 +144,36 @@ export class APIServer {
     if (metricsConfig.enabled) {
       this.metrics = initMetrics(metricsConfig);
     }
-    this.skillRuntime = getSkillRuntime({
-      isAuthenticated: () => this.app.isAuthenticated(),
-      protonApi: () => {
-        const provider = this.app.getAuthManager()?.getProvider();
-        return provider?.isValid() ? provider.createApi() : undefined;
-      },
-      uid: () => {
-        const provider = this.app.getAuthManager()?.getProvider();
-        return provider?.isValid() ? provider.getUid() : undefined;
-      },
-      keyPassword: () =>
-        this.app.getAuthManager()?.getProvider().getKeyPassword(),
-      cachedKeys: () => {
-        const provider = this.app.getAuthManager()?.getProvider();
-        return {
-          userKeys: provider?.getCachedUserKeys?.(),
-          masterKeys: provider?.getCachedMasterKeys?.(),
-        };
-      },
-      registry: () => this.bridgeRegistry?.(),
-      activeAccountId: () => this.activeSkillAccountId(),
-    });
+    this.skillRuntime = getSkillRuntime(this.skillSessionAccessors());
     this.deps = this.buildDependencies();
     this.app.setOnSessionInvalid(() => {
       this.refreshAuthBindings();
       logger.warn("Session invalidated; waiting for /auth re-login");
     });
+    // Re-probe auto-swap: a live probe just proved this account recovered
+    // while the active one sits walled. Same commit path as every other
+    // switch (activate + vault auth + bindings + broadcast).
+    this.app.onQuotaSwap = async (id) => {
+      const from = this.app.getActiveAccountId() ?? "unknown";
+      await this.switchActiveAccount(id);
+      getMetrics()?.accountFailoversTotal.inc({
+        from,
+        to: id,
+        reason: "reprobe-recovery",
+      });
+      logger.info(
+        { accountId: id },
+        "Quota re-probe: auto-swapped to the recovered account",
+      );
+    };
     this.setupMiddleware();
     this.setupRoutes();
   }
 
-  refreshAuthBindings(): void {
-    this.skillRuntime.refresh({
+  /** Live session accessors shared by the skill runtime and the bridge:
+   * one closure bundle so the two surfaces can never drift apart. */
+  private skillSessionAccessors() {
+    return {
       isAuthenticated: () => this.app.isAuthenticated(),
       protonApi: () => {
         const provider = this.app.getAuthManager()?.getProvider();
@@ -167,7 +194,11 @@ export class APIServer {
       },
       registry: () => this.bridgeRegistry?.(),
       activeAccountId: () => this.activeSkillAccountId(),
-    });
+    };
+  }
+
+  refreshAuthBindings(): void {
+    this.skillRuntime.refresh(this.skillSessionAccessors());
     Object.assign(this.deps, this.buildDependencies());
     // Post-login skill sync must not wait for the next interval tick
     // (cold-start race: the catalogue stays empty until the next tick
@@ -204,20 +235,16 @@ export class APIServer {
    * purpose: the manifest is a tiny local file and the bridge command
    * contract is synchronous. Undefined when multi-account is disabled. */
   private activeSkillAccountId(): string | undefined {
-    try {
+    return safeConfig(() => {
       return getMultiAccountConfig().enabled
         ? (this.app.getActiveAccountId() ?? undefined)
         : undefined;
-    } catch {
-      return undefined;
-    }
+    }, undefined);
   }
 
   private listBridgeAccounts():
     { id: string; label: string; isActive: boolean }[] | undefined {
-    try {
-      if (!getMultiAccountConfig().enabled) return undefined;
-    } catch {
+    if (!safeConfig(() => getMultiAccountConfig().enabled, false)) {
       return undefined;
     }
     const activeId = this.app.getActiveAccountId();
@@ -257,9 +284,18 @@ export class APIServer {
         },
         getSessionNotice: () => this.app.getSessionNotice(),
         onAccountActivated: async (id) => {
-          await this.app.getAccountStore().activate(id);
-          await this.app.applyVaultAuth(id);
-          this.refreshAuthBindings();
+          await this.switchActiveAccount(id, { broadcast: false });
+        },
+        onAccountAdded: async (id) => {
+          // Add-flow: the active account stays put; the new slot only
+          // gets a free quota probe so the roster shows live quota…
+          void this.app.probeAccountQuota(id);
+          // …plus the entitlements explorer, which is otherwise
+          // boot-only: without this run, a mid-session login never gets
+          // its plan detected or its official totals fed, and percent
+          // silently falls back to the seeded maxObserved high-water
+          // mark (the 100%-on-fresh-login lie).
+          void this.app.runEntitlementsExplorerForAccount(id);
         },
         onAccountRemoved: async (id) => {
           const next = id ? await this.app.removeAccount(id) : null;
@@ -270,8 +306,7 @@ export class APIServer {
           accounts: await this.app.getAccountStore().list(),
           // In-memory id first; when unset, the manifest's activeId is the
           // persisted truth (the legacy vault and a migrated slot hold
-          // the same tokens), so /auth shows the Active pill right after
-          // the config flip without a restart.
+          // the same tokens).
           activeId:
             this.app.getActiveAccountId() ??
             (await this.app.getAccountStore().getActiveAccountId()),
@@ -289,6 +324,49 @@ export class APIServer {
         },
         setAccountPrimary: async (id) => {
           await this.app.getAccountStore().setAccountPrimary(id);
+        },
+        serveAccount: async (id, buckets) => {
+          await this.serveAccountManually(id, buckets);
+        },
+      }),
+    );
+    this.expressApp.use(
+      createStatsRouter({
+        roster: async () => {
+          if (!this.multiAccountEnabledSafe()) return null;
+          return {
+            accounts: await this.app.getAccountStore().list(),
+            activeId:
+              this.app.getActiveAccountId() ??
+              (await this.app.getAccountStore().getActiveAccountId()),
+          };
+        },
+        singleAccount: () => ({
+          // Same ledger id the tracker uses in single-account mode (real
+          // id once booted, reserved pseudo-id before that); label is a
+          // generic display name — single-account has no manifest labels.
+          id: this.app.getActiveAccountId() ?? SINGLE_ACCOUNT_LEDGER_ID,
+          label: "Active account",
+        }),
+        quota: (id) => this.app.getQuotaTracker()?.snapshot(id) ?? null,
+        serving: async () => {
+          const state = await this.app.getServingState();
+          const active = state.activeId;
+          // Account mode: active serves every bucket (derived, matching
+          // getServingState semantics). Bucket mode: resolved pointers.
+          const serving: Record<string, string | null> = {};
+          const config = safeConfig(() => getMultiAccountConfig(), null);
+          if (config?.enabled && config.routing === "bucket") {
+            for (const b of QUOTA_BUCKETS) {
+              serving[b] =
+                (state.serving as Record<string, string | null>)[b] ?? active;
+            }
+          } else {
+            for (const b of QUOTA_BUCKETS) {
+              serving[b] = active;
+            }
+          }
+          return { serving, activeId: active };
         },
       }),
     );
@@ -312,9 +390,7 @@ export class APIServer {
     // Scheduled runs go through the plain completion path: no custom-tool
     // world, no native tools — deterministic output for the Schedules UI.
     const scheduleRunner: ScheduleRunner | undefined = (() => {
-      try {
-        if (!getWebappConfig().schedules.enabled) return undefined;
-      } catch {
+      if (!safeConfig(() => getWebappConfig().schedules.enabled, false)) {
         return undefined;
       }
       return async (schedule) => {
@@ -341,20 +417,8 @@ export class APIServer {
     this.expressApp.use(
       `/${BRIDGE_PREFIX}`,
       createLumoBridgeRouter({
-        isAuthenticated: () => this.app.isAuthenticated(),
-        protonApi: () => {
-          const provider = this.app.getAuthManager()?.getProvider();
-          return provider?.isValid() ? provider.createApi() : undefined;
-        },
-        keyPassword: () =>
-          this.app.getAuthManager()?.getProvider().getKeyPassword(),
-        cachedKeys: () => {
-          const provider = this.app.getAuthManager()?.getProvider();
-          return {
-            userKeys: provider?.getCachedUserKeys?.(),
-            masterKeys: provider?.getCachedMasterKeys?.(),
-          };
-        },
+        // Same live session accessors the skill runtime is bound to.
+        ...this.skillSessionAccessors(),
         // Skill executor shares the bridge's approval gate + webapp prompts.
         onRegistry: (accessor) => {
           this.bridgeRegistry = accessor;
@@ -367,17 +431,11 @@ export class APIServer {
           );
         },
         listAccounts: () => this.listBridgeAccounts(),
-        activateAccount: async (id) => {
-          await this.app.getAccountStore().activate(id);
-          await this.app.applyVaultAuth(id);
-          this.refreshAuthBindings();
-          broadcastAccountSwitched(id);
-        },
-        skillAccountId: () => this.activeSkillAccountId(),
-        // One SkillCache for bridge AND runtime: two instances on the same
-        // root diverged (the web app synced into "its" cache while the
-        // runtime inventory stayed empty and execution missed bundles).
+        activateAccount: (id) => this.switchActiveAccount(id),
+        // One SkillCache so web-app pushes and API execution see the
+        // same bundles.
         skillCache: this.skillRuntime.cache,
+        skillAccountId: () => this.activeSkillAccountId(),
         ...(scheduleRunner
           ? {
               scheduleRunner,
@@ -430,10 +488,7 @@ export class APIServer {
       const harvestedId = sanitizeAccountId(rawHarvestedId);
       if (this.app.getActiveAccountId() === harvestedId) return;
       try {
-        await this.app.getAccountStore().activate(harvestedId);
-        await this.app.applyVaultAuth(harvestedId);
-        this.refreshAuthBindings();
-        broadcastAccountSwitched(harvestedId);
+        await this.switchActiveAccount(harvestedId);
         logger.info(
           { accountId: harvestedId },
           "webapp login followed: activated the harvested account",
@@ -481,27 +536,292 @@ export class APIServer {
       // with a floor renders the same 429 Proton would send, so agents
       // back off instead of burning the reserved quota). Degrades to null
       // (pass-through) when no floors are set.
-      quotaFloorCheck: (tier) => this.checkQuotaFloor(tier),
+      quotaFloorCheck: (tier, conversationId) =>
+        this.checkQuotaFloor(tier, conversationId),
+      // Per-tier routing (auth.multiAccount.routing: "bucket"): the
+      // request-path resolution point. Undefined-equivalent under account
+      // routing (returns null — booted client serves).
+      resolveRequestAccount: (tier, conversationId) =>
+        this.resolveRequestAccount(tier, conversationId),
     };
   }
 
   private multiAccountEnabledSafe(): boolean {
+    return safeConfig(() => getMultiAccountConfig().enabled, false);
+  }
+
+  /** Bucket-routing-only session pool, built lazily on first resolution. */
+  private getOrCreateSessionPool(): AccountSessionPool {
+    this.sessionPool ??= new AccountSessionPool({
+      store: this.app.getAccountStore(),
+      sessionApiFor: (tokens, onStale) =>
+        this.app.sessionApiForStoredTokens(tokens, onStale),
+      observeQuota: (id, limits) => this.app.observePublicQuota(id, limits),
+      markDepletedWithLocks: (id, bucket) =>
+        this.app.markDepletedWithLocksPublic(id, bucket as QuotaBucketName),
+      probeAccountQuota: (id) => this.app.probeAccountQuota(id),
+      persistFreshVault: (id, fresh, tokens) =>
+        this.app.persistFreshVault(id, fresh, tokens),
+    });
+    return this.sessionPool;
+  }
+
+  /**
+   * Resolution point #1 (bucket routing): which account and client serve
+   * THIS tier for THIS conversation? Affinity first — a bound
+   * conversation never alternates accounts, even after pointer moves —
+   * then the bucket pointer. First contact records the binding. Returns
+   * null under account routing and single-account mode (the booted
+   * client is the answer there).
+   *
+   * Internally the SSOT bucket-survivor pick (both consumers: the
+   * wall-route migration and the pre-flight gate's wall-lookahead):
+   * the fittest admissible holder for this bucket — round 0 admits
+   * plain survivors, round 2-equivalent adds the locked-with-reserve
+   * tier (shared round policy, plans.ts). Sorted by remaining, best
+   * first.
+   */
+  private pickBucketSurvivor(
+    accounts: AccountMeta[],
+    tracker: QuotaTracker | null,
+    opts: { excludeId: string | null; bucket: QuotaBucketName; round: number },
+  ): AccountMeta | undefined {
+    return (
+      accounts
+        .filter((a) => a.id !== opts.excludeId && a.failover !== false)
+        .filter((a) => {
+          const snap = tracker?.snapshot(a.id)?.buckets[opts.bucket] ?? null;
+          const locked = Boolean(tracker?.isBucketLocked(a.id, opts.bucket));
+          // Escalation tiers must reach the lock decision: admission
+          // WITHOUT admitLocked re-vetoed every locked candidate in
+          // round 2. Floors stay hard in every tier; the lock alone is
+          // the round policy's call (round >= 2 admits
+          // locked-with-reserve).
+          return (
+            isBucketAdmissible(snap, {
+              floor: a.floors?.[opts.bucket],
+              locked,
+              admitLocked: opts.round >= 2,
+            }) &&
+            isCandidateAdmissibleInRound({
+              round: opts.round,
+              locked,
+              depleted: !snap || (snap.remaining ?? 0) <= 0,
+              lockedWithReserve:
+                locked && (snap?.remaining ?? 0) >= MIN_LOCKED_RESERVE,
+            })
+          );
+        })
+        .sort(
+          (x, y) =>
+            (tracker?.snapshot(y.id)?.buckets[opts.bucket]?.remaining ?? -1) -
+            (tracker?.snapshot(x.id)?.buckets[opts.bucket]?.remaining ?? -1),
+        )[0] ?? undefined
+    );
+  }
+
+  private async resolveRequestAccount(
+    tier: string,
+    conversationId: string | null | undefined,
+  ): Promise<RequestAccountResolution | null> {
+    const config = safeConfig(() => getMultiAccountConfig(), null);
+    if (!config?.enabled || config.routing !== "bucket") return null;
     try {
-      return getMultiAccountConfig().enabled;
-    } catch {
-      return false;
+      const bucket = bucketForModelTier(tier) as QuotaBucketName;
+      const state = await this.app.getServingState();
+      const store = this.app.getAccountStore();
+      const accounts = await store.list();
+      const validIds = new Set(accounts.map((a) => a.id));
+
+      // Affinity wins over pointers: the recorded slot survives
+      // failovers on OTHER pools. A binding to a removed account
+      // degrades to the pointer (lazy validation). A bound slot that
+      // WALLED migrates once — the wall is the only migration trigger,
+      // never a mere pointer move.
+      const binding = lookupBinding(conversationId);
+      const tracker = this.app.getQuotaTracker();
+      let accountId =
+        binding && validIds.has(binding[bucket])
+          ? binding[bucket]
+          : resolveServingAccount("bucket", bucket, state);
+
+      // Sync the manifest pointer with the account that ACTUALLY
+      // serves this request. Routing reality is binding-first, and the
+      // persisted serving map never learns about bindings; without
+      // this sync every UI surface (gallery, /v1/stats) collapses to
+      // the derived activeId default. The migration commit above
+      // already writes survivors explicitly; this catch-up covers the
+      // binding-held case so derived state converges to served state.
+      if (
+        accountId &&
+        state.serving[bucket] !== accountId &&
+        validIds.has(accountId)
+      ) {
+        try {
+          await store.activateServing(bucket, accountId);
+        } catch {
+          // best-effort convergence: serving continues regardless
+        }
+      }
+
+      // Walled-check helper driven by the SSOT admission policy — the same
+      // call the pre-flight gate uses — so the wall trigger fires on
+      // exactly the states the pre-flight would refuse (floor-exhausted,
+      // inside the floor margin window, or resume-locked). The
+      // servable-based wall is not used here: it ignores the margin
+      // window, so a near-floor holder would keep serving although the
+      // pre-flight promised migration.
+      const isWalled = (id: string, b: QuotaBucketName): boolean => {
+        const meta = accounts.find((a) => a.id === id);
+        const snap = tracker?.snapshot(id);
+        return !isBucketAdmissible(snap?.buckets[b] ?? null, {
+          floor: meta?.floors?.[b],
+          locked: Boolean(tracker?.isBucketLocked(id, b)),
+        });
+      };
+
+      if (accountId && validIds.has(accountId) && isWalled(accountId, bucket)) {
+        // The pool's current holder is walled: pick the fittest
+        // survivor for THIS bucket (mirror of the account-mode
+        // failover walk, restricted to the bucket) and migrate the
+        // binding — pointers move too so stateless traffic follows.
+        //
+        // Escalation via the shared round policy (plans.ts SSOT —
+        // identical semantics in account mode): round 0 admits plain
+        // survivors, round 2-equivalent adds the locked-with-reserve
+        // tier (there is no near-floor trickle distinction per single
+        // pool — the trickle flag applies to the account walk only).
+        // Their locks are cleared at the commit below (the lock-first
+        // floor wall would otherwise bounce the very next request away:
+        // the stranding ping-pong).
+        const pickSurvivor = (round: number) =>
+          this.pickBucketSurvivor(accounts, tracker ?? null, {
+            excludeId: accountId,
+            bucket,
+            round,
+          });
+        const survivor = pickSurvivor(0) ?? pickSurvivor(2);
+        const from = accountId;
+        if (survivor) {
+          if (
+            conversationId &&
+            bucket !== "images" &&
+            !tracker?.isBucketLocked(survivor.id, bucket)
+          ) {
+            migrateBinding(conversationId, bucket, survivor.id);
+          }
+          if (tracker?.isBucketLocked(survivor.id, bucket)) {
+            // Admitted a locked-with-reserve candidate: disarm the
+            // stale hysteresis so the lock-first serving wall does not
+            // 429 the very next request back off this account.
+            tracker.clearMessageResumeLocks(survivor.id);
+          }
+          await store.activateServing(bucket, survivor.id);
+          accountId = survivor.id;
+          getMetrics()?.accountFailoversTotal.inc({
+            from,
+            to: survivor.id,
+            reason: `bucket-wall-${bucket}`,
+          });
+          logger.info(
+            { bucket, from: binding?.[bucket], to: survivor.id },
+            "Per-tier routing: bucket walled, serving pointer moved",
+          );
+        }
+      }
+
+      // Never-strand override for the conservative auto/max mapping:
+      // max walled on EVERY account while lite is servable somewhere
+      // routes to lite instead of 429 (the mapping exists to avoid
+      // stranding quota, not to enforce it).
+      if (bucket === "max" && accountId) {
+        const walledEverywhere = accounts.every(
+          (a) => !validIds.has(a.id) || isWalled(a.id, "max"),
+        );
+        if (walledEverywhere) {
+          const liteFallback = accounts.find((a) =>
+            isBucketServableForBox(
+              tracker?.snapshot(a.id)?.buckets.lite ?? null,
+              {
+                floor: a.floors?.lite,
+                locked: Boolean(tracker?.isBucketLocked(a.id, "lite")),
+              },
+            ),
+          );
+          if (liteFallback) accountId = liteFallback.id;
+        }
+      }
+
+      if (!accountId || !validIds.has(accountId)) return null;
+
+      // Home account rides the booted client (its session is live and
+      // the conversation store/skills stay account-granular).
+      const activeId = this.app.getActiveAccountId();
+      let client: LumoClient | null;
+      if (accountId === activeId) {
+        client = this.app.getLumoClient();
+      } else {
+        client = await this.getOrCreateSessionPool().clientFor(accountId);
+      }
+      if (!client) return null;
+
+      // Disarm the resume hysteresis when this bucket SERVES on the
+      // escalated account — not only on survivor MIGRATION. Without
+      // this, a locked-but-admitted holder that stays the best option
+      // (everyone else floor-depleted/failed-over-off) serves forever
+      // with the lock armed: the UI keeps showing "unlocks at 400"
+      // while real max traffic flows, and the account walk still
+      // treats the bucket as dead. The escalation decision IS the
+      // proof the hysteresis is spent; serving on it completes the
+      // policy (mirror of the survivor-commit clear at the wall route).
+      if (tracker?.isBucketLocked(accountId, bucket)) {
+        tracker.clearMessageResumeLocks(accountId);
+      }
+
+      // Record the binding on first contact for every message pool.
+      if (conversationId) {
+        // Re-read AFTER the possible activateServing above: the survivor
+        // migration moved this bucket's pointer, and the cross-bucket
+        // slots must reflect post-migration reality, not the pre-walk
+        // snapshot.
+        const freshState = await this.app.getServingState();
+        const slots = {} as Record<MessageBucketName, string>;
+        for (const b of MESSAGE_BUCKETS) {
+          const effId = b === bucket ? accountId : null;
+          slots[b] =
+            effId ??
+            resolveServingAccount("bucket", b, freshState) ??
+            accountId;
+        }
+        bindConversation(conversationId, slots);
+      }
+
+      return {
+        accountId,
+        client,
+        pacerLane: pacerLaneKey("bucket", accountId),
+      };
+    } catch (error) {
+      logger.warn({ error, tier }, "Per-tier routing resolution failed");
+      return null;
     }
   }
 
   /**
-   * Pre-flight reservation-floor gate for the ACTIVE account: checks
-   * the bucket this tier bills against (lumo-lite → lite, else max)
-   * against the account's floor. Returns depleted=true when remaining
-   * is at/below the floor so the caller renders the same rate_limit_error
-   * a real exhaustion produces (failover retry included). Null when the
-   * ledger is empty, the bucket unseen, or no floor is set.
+   * Pre-flight reservation-floor gate: checks the bucket this tier bills
+   * against (lumo-lite → lite, else max) on the account that ACTUALLY
+   * serves it for this conversation — affinity binding first, then the
+   * bucket pointer (under account routing: the active account, i.e. the
+   * ledger the request really runs on). Returns depleted=true when
+   * remaining is at/below the floor so the caller renders the same
+   * rate_limit_error a real exhaustion produces (failover retry
+   * included). Null when the ledger is empty, the bucket unseen, or no
+   * floor is set.
    */
-  private async checkQuotaFloor(tier: string): Promise<{
+  private async checkQuotaFloor(
+    tier: string,
+    conversationId: string | null | undefined,
+  ): Promise<{
     depleted: boolean;
     bucket: string;
     remaining: number | null;
@@ -511,15 +831,71 @@ export class APIServer {
       if (!tracker) return null;
       const store = this.app.getAccountStore();
       const accounts = await store.list();
-      const currentId =
-        this.app.getActiveAccountId() ?? (await store.getActiveAccountId());
-      const ledgerId = currentId ?? SINGLE_ACCOUNT_LEDGER_ID;
+      const config = safeConfig(() => getMultiAccountConfig(), null);
       const bucket = bucketForModelTier(tier);
-      // Resume-lock first: it arms on floor hits AND on real 429s, with
-      // or without a configured floor.
-      if (tracker.isBucketLocked(ledgerId, bucket)) {
-        const rem0 =
-          tracker.snapshot(ledgerId)?.buckets[bucket]?.remaining ?? null;
+      // Same resolution order as resolveRequestAccount: the affinity
+      // binding wins over the pointer (a pinned conversation bills on
+      // its BOUND account, not the pointer's holder); an invalid binding
+      // (removed account) degrades to the pointer. Account routing and
+      // single-account mode collapse to the active account's ledger.
+      let currentId: string | null;
+      if (config?.enabled && config.routing === "bucket") {
+        const state = await this.app.getServingState();
+        const validIds = new Set(accounts.map((a) => a.id));
+        const binding = lookupBinding(conversationId);
+        const bound = conversationId ? binding?.[bucket] : undefined;
+        currentId =
+          bound && validIds.has(bound)
+            ? bound
+            : resolveServingAccount("bucket", bucket, state);
+      } else {
+        currentId =
+          this.app.getActiveAccountId() ?? (await store.getActiveAccountId());
+      }
+      const ledgerId = currentId ?? SINGLE_ACCOUNT_LEDGER_ID;
+      // Pre-flight gate, driven by the SSOT admission policy (plans.ts):
+      // the bucket is refused HERE only when it would ALSO be refused
+      // everywhere else — floor-exhausted (hard, every mode), or
+      // resume-locked in ACCOUNT mode (where the walk owns escalation
+      // and this gate keeps the classic hard pre-refusal). In BUCKET
+      // mode the lock alone must NOT end the request: a
+      // locked-with-reserve account is exactly the escalation candidate
+      // the walled-routing path admits (and clears the lock on).
+      // Ending the request in this pre-flight would bypass that path
+      // entirely — no wall event, no survivor search.
+      const b0 = tracker.snapshot(ledgerId)?.buckets[bucket] ?? null;
+      const bucketMode = config?.enabled && config.routing === "bucket";
+      const admissible = isBucketAdmissible(b0, {
+        floor: accounts.find((a) => a.id === currentId)?.floors?.[bucket],
+        locked: tracker.isBucketLocked(ledgerId, bucket),
+        admitLocked: bucketMode,
+      });
+      if (!admissible) {
+        // WALL LOOKAHEAD (bucket mode): the bound/pointer holder is
+        // refused here — but the routing wall route would migrate this
+        // exact request to the fittest survivor. Refusing in the
+        // pre-flight without this lookahead bypasses routing entirely:
+        // the conversation stays pinned to its floor-depleted holder
+        // while admissible survivors sit unused. In bucket mode the
+        // gate refuses ONLY when NO survivor exists either (genuine
+        // exhaustion everywhere); the wall route owns the migration.
+        // Account mode keeps the hard refusal — the walk owns
+        // escalation there.
+        if (bucketMode) {
+          const survivor =
+            this.pickBucketSurvivor(accounts, tracker, {
+              excludeId: currentId,
+              bucket,
+              round: 0,
+            }) ??
+            this.pickBucketSurvivor(accounts, tracker, {
+              excludeId: currentId,
+              bucket,
+              round: 2,
+            });
+          if (survivor) return null; // not depleted: routing will migrate
+        }
+        const rem0 = b0?.remaining ?? null;
         if (rem0 !== null) return { depleted: true, bucket, remaining: rem0 };
       }
       const active = accounts.find((a) => a.id === currentId);
@@ -539,10 +915,14 @@ export class APIServer {
    * Balanced drain (strategy = balanced): after a turn completes, switch
    * to whichever account leads the active one's remaining quota by
    * balanceThreshold — the roster wears down together instead of the
-   * active account being drained to its floor first. Fire-and-forget;
-   * no-ops on sequential strategy, single-account mode, or when requests
-   * are still in flight (a switch re-boots the session and would abort
-   * concurrent streams).
+   * active account being drained to its floor first. Under sequential
+   * the SAME turn-end hook runs a proactive failback to the primary: a
+   * failover away from the default is temporary by construction, so
+   * once the primary clears the fuzzed threshold headroom again the box
+   * routes home instead of camping on the overflow account until the
+   * next quota wall. Fire-and-forget; no-ops on single-account mode or
+   * when requests are still in flight (a switch re-boots the session
+   * and would abort concurrent streams).
    */
   private maybeRebalanceAfterTurn(): void {
     if (this.rebalanceRunning) return;
@@ -550,11 +930,23 @@ export class APIServer {
     void (async () => {
       try {
         const config = getMultiAccountConfig();
-        if (!config.enabled || config.strategy !== "balanced") return;
-        // Delay + threshold fuzz: switches never fire at an identical
-        // point after a turn nor at an identical quota lead.
-        const delayMs = 30_000 + Math.random() * 90_000;
-        await backoffSleep(delayMs);
+        if (!config.enabled) return;
+        // Bucket routing: whole-account rebalance is suppressed — a
+        // balanced switch or account-level failback would drag every
+        // pool's implicit pointer along and recreate the exact
+        // max-stranding the mode exists to prevent. Per-pool pointers
+        // move ONLY on their own bucket's wall (resolution point) and
+        // fail home per bucket (bucketRebalanceAfterTurn below).
+        if (config.routing === "bucket")
+          return void this.bucketRebalanceAfterTurn();
+        // Decision runs IMMEDIATELY after the turn: the response just
+        // finished, so the queue is idle this instant; a delayed decision
+        // could land mid-next-request. Human-pace jitter sits ONLY in
+        // front of the mutation: after
+        // the live probe and BEFORE activating, a short randomized wait
+        // + a fresh idle re-check spread the actual switch moments; a
+        // request that arrived meanwhile cancels this attempt (the next
+        // turn-end re-decides against a then-current ledger).
         if (!this.queue.idle()) return;
         const threshold = Math.round(
           config.balanceThreshold * (0.8 + Math.random() * 0.4),
@@ -565,26 +957,29 @@ export class APIServer {
         if (!currentId || accounts.length < 2) return;
         const tracker = this.app.getQuotaTracker();
         const current = tracker?.snapshot(currentId);
-        const myMax = current?.buckets.max.remaining ?? null;
-        const myLite = current?.buckets.lite.remaining ?? null;
-        const myBest =
-          typeof myMax === "number"
-            ? myMax
-            : typeof myLite === "number"
-              ? myLite
-              : null;
+        const myBest = bestMessageRemaining({
+          max: current?.buckets.max.remaining ?? null,
+          lite: current?.buckets.lite.remaining ?? null,
+        });
         if (myBest === null) return;
-        // Default account beats the lead: the balanced drain stops drifting
-        // as soon as the default account offers threshold headroom again.
+        // Shared failback home: the default account is where a failover
+        // away is temporary by construction, so BOTH strategies route
+        // back as soon as it offers fuzzed-threshold headroom again —
+        // balanced stops its drift, sequential leaves the overflow
+        // account without waiting for the next quota wall. Flap guards
+        // are the threshold lead, no resume lock, not mid-rebuild.
         const home = accounts.find((a) => a.primary)?.id;
         const homeSnap = home ? tracker?.snapshot(home) : null;
         const homeRem = bestMessageRemaining({
           max: homeSnap?.buckets.max?.remaining ?? null,
           lite: homeSnap?.buckets.lite?.remaining ?? null,
         });
-        const homeRefreshing =
-          homeSnap?.buckets.max?.refreshing ||
-          homeSnap?.buckets.lite?.refreshing;
+        const homeMeta = home ? accounts.find((a) => a.id === home) : null;
+        const homeRefreshing = anyMessageBucketNearFloorTrickle(
+          homeSnap?.buckets,
+          homeMeta?.floors,
+        );
+        const sequential = config.strategy === "sequential";
         if (
           home &&
           home !== currentId &&
@@ -593,21 +988,42 @@ export class APIServer {
           !tracker?.isAnyBucketLocked(home) &&
           !homeRefreshing
         ) {
-          await store.activate(home);
-          await this.app.applyVaultAuth(home);
-          this.refreshAuthBindings();
-          broadcastAccountSwitched(home);
+          // Sequential camps on an overflow account for whole quota
+          // windows, so its ledger view of the primary can be very
+          // stale: live-probe before committing, exactly like the
+          // balanced target scan below. Balanced-default keeps its
+          // historical no-probe commit (recently billed, freshly fed).
+          if (sequential) {
+            const live = await this.app.probeAccountQuota(home);
+            const liveRem = bestMessageRemaining({
+              max: live?.max,
+              lite: live?.lite ?? null,
+            });
+            if (liveRem === null || liveRem - myBest < threshold) {
+              logger.info(
+                { accountId: home, liveRem, myBest },
+                "Sequential switch aborted: live probe below threshold",
+              );
+              return;
+            }
+          }
+          if (!(await this.commitSwitch(currentId, home))) return;
           getMetrics()?.accountFailoversTotal.inc({
             from: currentId,
             to: home,
-            reason: "balanced-default",
+            reason: sequential ? "sequential-default" : "balanced-default",
           });
           logger.info(
             { accountId: home, homeRem },
-            "Balanced switch: default account is back above the threshold",
+            sequential
+              ? "Sequential switch: default account recovered, routing traffic home"
+              : "Balanced switch: default account is back above the threshold",
           );
           return;
         }
+        // The opportunistic drain is balanced-only: sequential never
+        // chases leads between secondary accounts.
+        if (sequential) return;
         const target = accounts
           .filter(
             (a) =>
@@ -621,22 +1037,43 @@ export class APIServer {
               max: snap?.buckets.max?.remaining ?? null,
               lite: snap?.buckets.lite?.remaining ?? null,
             });
-            // A visibly recovering bucket is left alone: switching onto
-            // it mid-trickle interrupts the rebuild; the passive failover
-            // path still admits it when nothing else is usable.
-            const refreshing =
-              snap?.buckets.max?.refreshing || snap?.buckets.lite?.refreshing;
-            return { id: a.id, rem, refreshing };
+            // Same trickle rule as the wall route: only a NEAR-FLOOR
+            // recovering bucket is protected from interruption. A
+            // far-above-floor "refreshing" bucket is just full — it
+            // is the drain's best candidate, not something to skip.
+            const recoveringNearFloor = anyMessageBucketNearFloorTrickle(
+              snap?.buckets,
+              a.floors,
+            );
+            return { id: a.id, rem, recoveringNearFloor };
           })
           .filter(
-            (c): c is { id: string; rem: number; refreshing: boolean } =>
+            (
+              c,
+            ): c is { id: string; rem: number; recoveringNearFloor: boolean } =>
               c.rem !== null && c.rem - myBest >= threshold,
           )
           .sort((x, y) => y.rem - x.rem)[0];
-        if (!target || target.refreshing) return;
+        if (!target || target.recoveringNearFloor) return;
         // Live probe before committing: a stale ledger entry must not
-        // bounce the session onto a drained account.
+        // bounce the session onto a drained account. The write gate
+        // mirrors the wall route — the target must hold floor +
+        // UPSTREAM_WRITE_MARGIN on a bucket, or the switch would land
+        // straight in Proton's post-wall refusal zone.
         const live = await this.app.probeAccountQuota(target.id);
+        const targetMeta = accounts.find((a) => a.id === target.id);
+        if (
+          !isAccountWritableNow(
+            { max: live?.max, lite: live?.lite },
+            { floors: targetMeta?.floors },
+          )
+        ) {
+          logger.info(
+            { accountId: target.id, live },
+            "Balanced switch aborted: live probe below the write gate",
+          );
+          return;
+        }
         const liveRem = bestMessageRemaining({
           max: live?.max,
           lite: live?.lite ?? null,
@@ -648,10 +1085,7 @@ export class APIServer {
           );
           return;
         }
-        await store.activate(target.id);
-        await this.app.applyVaultAuth(target.id);
-        this.refreshAuthBindings();
-        broadcastAccountSwitched(target.id);
+        if (!(await this.commitSwitch(currentId, target.id))) return;
         getMetrics()?.accountFailoversTotal.inc({
           from: currentId,
           to: target.id,
@@ -671,6 +1105,261 @@ export class APIServer {
   private rebalanceRunning = false;
 
   /**
+   * Per-bucket failback home (routing: "bucket"): the mirror of the
+   * sequential failback for each message pool. The default account is
+   * every pool's home — a bucket pointer that wandered during a wall
+   * routes back as soon as the home's OWN bucket clears the fuzzed
+   * threshold headroom over the current holder, without a resume lock,
+   * and (sequential) live-probed before committing. No balanced drain
+   * per pool: continuation-on-wall only, so the mode stays on the
+   * endorsed side of "routing around the caps".
+   */
+  private async bucketRebalanceAfterTurn(): Promise<void> {
+    const config = getMultiAccountConfig();
+    const store = this.app.getAccountStore();
+    const accounts = await store.list();
+    const tracker = this.app.getQuotaTracker();
+    const state = await this.app.getServingState();
+    const home = accounts.find((a) => a.primary) ?? null;
+    if (accounts.length < 2 || !this.queue.idle()) return;
+    // No default account: the preference rules skip cleanly — balanced
+    // still drains leader-vs-holder, sequential has no failback target.
+    const threshold = Math.round(
+      config.balanceThreshold * (0.8 + Math.random() * 0.4),
+    );
+    const sequential = config.strategy === "sequential";
+    for (const bucket of MESSAGE_BUCKETS) {
+      const holder = resolveServingAccount("bucket", bucket, state);
+      if (!holder) continue;
+      const holderRem =
+        tracker?.snapshot(holder)?.buckets[bucket]?.remaining ?? null;
+      if (holderRem === null) continue;
+
+      if (sequential) {
+        // Sequential: unlock-triggered failback. The resume lock is the
+        // server's verdict on the default's bucket; its automatic
+        // removal (remaining climbing back to resumeTarget) IS the
+        // recovery signal — no additional holder-difference threshold
+        // gates the way home. While the lock stands, the default is
+        // locked, full stop. No default → skip cleanly.
+        if (!home || holder === home.id) continue;
+        const homeSnap = tracker?.snapshot(home.id);
+        if (homeSnap?.buckets[bucket]?.remaining == null) continue;
+        // Near-floor trickle on the home bucket stays protected; a
+        // far-above-floor recovering bucket is just full.
+        if (
+          homeSnap?.buckets[bucket]?.refreshing &&
+          nearFloor(homeSnap.buckets[bucket], home.floors?.[bucket])
+        ) {
+          continue;
+        }
+        if (tracker?.isBucketLocked(home.id, bucket)) continue;
+        // Camp-long hygiene: live-probe the home bucket before
+        // committing — the ledger view of a camped-away default can be
+        // very stale (same rule as the account-mode failback).
+        const live = await this.app.probeAccountQuota(home.id);
+        const liveRem = live?.[bucket] ?? null;
+        if (liveRem === null) {
+          logger.info(
+            { bucket, accountId: home.id },
+            "Per-bucket failback aborted: live probe unreadable",
+          );
+          continue;
+        }
+        if (
+          !isBucketTargetableForBox(
+            { remaining: liveRem },
+            { floor: home.floors?.[bucket] },
+          )
+        ) {
+          continue;
+        }
+        await store.activateServing(bucket, home.id);
+        // The failback is a deliberate switch: re-point bound
+        // conversations with the pointer so the resolver cannot pin
+        // the pool back to the abandoned holder on the next request.
+        migrateBindingsFor(bucket, holder, home.id);
+        getMetrics()?.accountFailoversTotal.inc({
+          from: holder,
+          to: home.id,
+          reason: `bucket-failback-${bucket}`,
+        });
+        logger.info(
+          { bucket, from: holder, to: home.id },
+          "Per-bucket failback: routing home",
+        );
+        continue;
+      }
+
+      // Balanced: leader-drain per pool with default preference. The
+      // pointer follows the account leading the HOLDER by the fuzzed
+      // threshold; among the leaders the DEFAULT wins ties within one
+      // threshold window of the top (500 vs 501 → default), so the
+      // roster wears down together without camping away from home.
+      // Admission runs through the shared survivor pick (floors,
+      // locks, write margin), so a leader is always servable.
+      const leader = this.pickBucketSurvivor(accounts, tracker ?? null, {
+        excludeId: null,
+        bucket,
+        round: 0,
+      });
+      if (!leader) continue;
+      const topRem =
+        tracker?.snapshot(leader.id)?.buckets[bucket]?.remaining ?? null;
+      if (topRem === null) continue;
+      const leaderIsEligible =
+        leader.id === holder ||
+        topRem - holderRem >= threshold ||
+        (leader.primary === true && topRem >= holderRem - threshold);
+      let target = leader.id === holder ? null : leader;
+      // Default tiebreak: the default is preferred when it sits within
+      // one threshold window of the leader AND beats the holder by the
+      // threshold (a switch must still be a balanced gain).
+      if (home) {
+        const homeRem =
+          tracker?.snapshot(home.id)?.buckets[bucket]?.remaining ?? null;
+        if (
+          home.id !== holder &&
+          homeRem !== null &&
+          homeRem - holderRem >= threshold &&
+          topRem - homeRem <= threshold
+        ) {
+          if (tracker?.isBucketLocked(home.id, bucket)) {
+            // fall through: a locked default loses the tiebreak
+          } else {
+            target = home;
+          }
+        }
+      }
+      if (!target || !leaderIsEligible) continue;
+      if (target.id === holder) continue;
+      await store.activateServing(bucket, target.id);
+      // Deliberate drain switch: carry bound conversations over so the
+      // binding-first resolver cannot snap the pool straight back to
+      // the drained holder (and the manifest catch-up with it) — one
+      // hop per conversation, then it stays put until the next wall.
+      migrateBindingsFor(bucket, holder, target.id);
+      getMetrics()?.accountFailoversTotal.inc({
+        from: holder,
+        to: target.id,
+        reason: `bucket-balanced-${bucket}`,
+      });
+      logger.info(
+        {
+          bucket,
+          from: holder,
+          to: target.id,
+          lead: (topRem ?? 0) - holderRem,
+        },
+        "Per-bucket balanced drain: pointer moved to the leader",
+      );
+    }
+  }
+
+  /**
+   * Manual serving-pointer move (Use ▾ on /auth, bucket routing only):
+   * point the given message buckets at this account. The SAME guards
+   * bucketRebalanceAfterTurn applies before committing — a live probe
+   * plus the write-margin gate (isBucketTargetableForBox) — so a manual
+   * serve onto a walled or near-floor account is REJECTED with a clear
+   * error instead of blindly pointing traffic at a dead pool.
+   *
+   * Deliberately NOT done here (documented semantics):
+   * - NO switchActiveAccount/home swap: serving pointers move, the
+   *   booted home session and the active pill stay as they are.
+   * - NO session reboot, no re-auth, no broadcast.
+   * - NO affinity migration: the pointer move acts on NEW requests
+   *   only; conversations already bound to the previous holder stay
+   *   there until that pool truly walls (Proton never sees one chat
+   *   continued from two accounts).
+   */
+  private async serveAccountManually(
+    id: string,
+    buckets: ("max" | "lite")[],
+  ): Promise<void> {
+    const store = this.app.getAccountStore();
+    const accounts = await store.list();
+    const meta = accounts.find((a) => a.id === id);
+    if (!meta) throw new Error(`Unknown account: ${id}`);
+    // One live probe covers all requested buckets: the manual action
+    // must not point at a stale-ledger illusion of headroom.
+    const live = await this.app.probeAccountQuota(id);
+    if (!live) {
+      throw new Error(
+        "Live probe failed — cannot verify this account can serve",
+      );
+    }
+    for (const bucket of buckets) {
+      const remaining = live[bucket];
+      if (
+        !isBucketTargetableForBox(
+          { remaining: typeof remaining === "number" ? remaining : null },
+          { floor: meta.floors?.[bucket] },
+        )
+      ) {
+        // Mirror the wall-route write gate: Proton keeps refusing
+        // writes for a margin above the wall even once remaining
+        // climbs back — a pointer there would 429 real traffic.
+        throw new Error(
+          `Bucket "${bucket}" is not servable on this account ` +
+            `(remaining ${remaining ?? "?"}${meta.floors?.[bucket] ? `, floor ${meta.floors[bucket]}` : ", no floor"}) — ` +
+            "wait for quota or pick another account",
+        );
+      }
+    }
+    for (const bucket of buckets) {
+      await store.activateServing(bucket, id);
+    }
+    getMetrics()?.accountFailoversTotal.inc({
+      to: id,
+      reason: `manual-serve-${buckets.sort().join("-")}`,
+    });
+    logger.info(
+      { accountId: id, buckets },
+      "Manual serving pointer moved (bucket routing)",
+    );
+  }
+
+  /**
+   * The mutation half of a balanced switch, human-paced: a randomized
+   * short wait (5-15s) right before activating, with a fresh queue-idle
+   * re-check after it. A request that arrived during the wait cancels
+   * the attempt — the NEXT turn-end re-decides against a then-current
+   * ledger, so nothing is lost, and the switch itself never lands at a
+   * fixed offset from the turn end (threshold + timing both fuzzed).
+   * Without the pause-and-recheck the switch would bind the decision to
+   * the exact turn-end instant.
+   * Returns true when the switch was committed.
+   */
+  private async commitSwitch(fromId: string, toId: string): Promise<boolean> {
+    await backoffSleep(5_000 + Math.random() * 10_000);
+    if (!this.queue.idle()) {
+      logger.debug(
+        { from: fromId, to: toId },
+        "Balanced switch deferred: request arrived during pacing pause",
+      );
+      return false;
+    }
+    await this.switchActiveAccount(toId);
+    return true;
+  }
+
+  /** Commit sequence behind every active-account change: persist the
+   * manifest slot, boot the vault session, re-bind auth-dependent
+   * surfaces, then fan the switch out to webapp tabs. Throws upward so
+   * callers keep their own error handling (harvest races, probing). */
+  private async switchActiveAccount(
+    id: string,
+    opts: { broadcast?: boolean } = {},
+  ): Promise<void> {
+    const { broadcast = true } = opts;
+    await this.app.getAccountStore().activate(id);
+    await this.app.applyVaultAuth(id);
+    this.refreshAuthBindings();
+    if (broadcast) broadcastAccountSwitched(id);
+  }
+
+  /**
    * Quota failover: pick the next stored account (round-robin after the
    * active one), activate it, re-boot the session, refresh all bindings
    * and broadcast the switch to webapp tabs. Returns the new account id
@@ -679,13 +1368,13 @@ export class APIServer {
    * idempotent-safe because decideFailover skips unknown active ids.
    */
   private async attemptQuotaFailover(): Promise<string | null> {
-    let config;
-    try {
-      config = getMultiAccountConfig();
-      if (!config.enabled || !config.failoverOnQuota) return null;
-    } catch {
-      return null;
-    }
+    const config = safeConfig(() => getMultiAccountConfig(), null);
+    if (!config || !config.enabled || !config.failoverOnQuota) return null;
+    // Bucket walls are handled per pool in resolveRequestAccount, which
+    // re-points the affected bucket's pointer on the next resolution. A
+    // whole-account swap here would re-boot the session (applyVaultAuth,
+    // store dispose) and drag every other pool's implicit pointer along.
+    if (config.routing === "bucket") return null;
     try {
       const store = this.app.getAccountStore();
       const accounts = await store.list();
@@ -701,28 +1390,46 @@ export class APIServer {
       // walk continues.
       let chosen: string | null = null;
       const excluded = new Set<string>();
-      // Recovering buckets (last observation showed remaining rising)
-      // are soft-skipped in the first pass so a trickle is not
-      // interrupted while an alternative exists; the second pass admits
-      // them since this box's view must never strand it without an
-      // account.
+      // Candidate walk, escalating over rounds so this box's view can
+      // never strand it without an account:
+      //   round 0: unlocked, non-depleted, not near-floor-recovering
+      //   round 1: adds near-floor recovering buckets (the trickle was
+      //            protected while an alternative existed; now it IS the
+      //            alternative)
+      //   round 2+: adds LOCKED accounts whose buckets still hold a
+      //            meaningful absolute reserve (bestMessageRemaining at
+      //            least MIN_LOCKED_RESERVE). A locked bucket waiting
+      //            for its resume target still carries real spendable
+      //            quota — when nothing else is viable, using it beats
+      //            sitting dead (the lock guards against flap-dipping,
+      //            not against ever working again).
       for (let round = 0; round < accounts.length + 1; round++) {
         const candidates = accounts.map((a) => {
           const snap = tracker ? tracker.snapshot(a.id) : null;
-          const recovering =
-            snap?.buckets.max?.refreshing || snap?.buckets.lite?.refreshing;
-          const dead =
-            excluded.has(a.id) ||
-            tracker?.isAnyBucketLocked(a.id) ||
-            isBucketDepletedForBox(snap?.buckets.max, a.floors?.max) ||
-            isBucketDepletedForBox(snap?.buckets.lite, a.floors?.lite) ||
-            (round === 0 && recovering);
-          // Balanced pick basis: max preferred, lite as fallback.
-          const remaining = bestMessageRemaining({
+          const best = bestMessageRemaining({
             max: snap?.buckets.max?.remaining ?? null,
             lite: snap?.buckets.lite?.remaining ?? null,
           });
-          return { id: a.id, depleted: Boolean(dead), remaining };
+          const locked = Boolean(tracker?.isAnyBucketLocked(a.id));
+          const recoveringNearFloor = anyMessageBucketNearFloorTrickle(
+            snap?.buckets,
+            a.floors,
+          );
+          const depleted =
+            excluded.has(a.id) ||
+            anyMessageBucketDepletedFor(snap?.buckets, a.floors);
+          // Shared round-admission policy (plans.ts SSOT — the bucket
+          // walk escalates with the identical rules; only the scope
+          // differs: whole account here, one pool there).
+          const admitted = isCandidateAdmissibleInRound({
+            round,
+            locked,
+            depleted,
+            nearFloorTrickle: recoveringNearFloor,
+            lockedWithReserve: locked && (best ?? 0) >= MIN_LOCKED_RESERVE,
+          });
+          // Balanced pick basis: max preferred, lite as fallback.
+          return { id: a.id, depleted: !admitted, remaining: best };
         });
         const nextId = decideFailover(true, {
           config,
@@ -730,18 +1437,61 @@ export class APIServer {
           currentId,
           candidates,
         });
-        if (!nextId) break;
+        if (!nextId) {
+          // Round escalation: no candidate in THIS round — a later round
+          // admits softer candidates (near-floor trickle, then locked
+          // accounts with reserve). Only give up once every round ran.
+          if (round >= 2) break;
+          continue;
+        }
         const live = await this.app.probeAccountQuota(nextId);
         const meta = accounts.find((a) => a.id === nextId);
+        // Writes need floor + Proton's post-wall margin; the live probe
+        // gates the switch, so a bucket that cannot survive a write is
+        // never committed even when the ledger said otherwise.
+        // allowLocked tracks the round: the walk admits locked-WITH-reserve
+        // candidates from ROUND 1 on (round 0 protects everything), and
+        // locked-no-reserve only at round 2+ where the floor/writable
+        // checks below still reject them. The gate must forgive exactly
+        // the lock the round deliberately admitted — an off-by-one here
+        // (round >= 2) re-vetoed every round-1 candidate, recreated the
+        // stranding ping-pong. Floors stay enforced.
+        // admitNearFloor tracks the trickle the same way: round 1 admits
+        // near-floor-trickle candidates (inside the floor margin window),
+        // and without this the gate re-vetoed them exactly like the locks
+        // above — admitted by the walk, refused by the gate, dead code.
         const usable = isAccountUsableNow(
           { max: live?.max, lite: live?.lite },
           {
             isLocked: (bucket) =>
               Boolean(tracker?.isBucketLocked(nextId, bucket)),
             floors: meta?.floors,
+            allowLocked: round >= 1,
+            admitNearFloor: round >= 1,
           },
         );
-        if (usable) {
+        // Write gate, two tiers mirroring the admission:
+        //  - The UPSTREAM_WRITE_MARGIN reflects Proton's post-WALL refusal
+        //    window — it applies to accounts that hit a REAL wall.
+        //  - A reservations floor is OUR construct (quota reserved for
+        //    other clients), not an upstream wall: a trickle candidate the
+        //    walk deliberately admitted at round 1 sits in
+        //    (floor, floor + margin] and must not fail the margin there.
+        //    The floor itself stays hard — remaining > floor is required.
+        //  isFitWithoutMargin precomputes whether the candidate already
+        //  cleared the full write bar WITHOUT forgiving the margin (i.e.
+        //  it was fit in round 0 terms); only deliberately-admitted
+        //  trickle/locked candidates get the margin forgiven.
+        const limits = { max: live?.max, lite: live?.lite };
+        const isFitWithoutMargin = isAccountWritableNow(limits, {
+          floors: meta?.floors,
+        });
+        const writable =
+          isFitWithoutMargin ||
+          (round >= 1 &&
+            usable &&
+            isAccountWritableNowTrickle(limits, { floors: meta?.floors }));
+        if (usable && writable) {
           chosen = nextId;
           break;
         }
@@ -762,10 +1512,16 @@ export class APIServer {
           ?.startHunt("all accounts depleted after failover attempt");
         return null;
       }
-      await store.activate(nextId);
-      await this.app.applyVaultAuth(nextId);
-      this.refreshAuthBindings();
-      broadcastAccountSwitched(nextId);
+      // Sticky commit: switching ONTO a deliberately-reused locked
+      // account is pointless if the lock stays armed — checkQuotaFloor's
+      // lock-first wall would bounce the very next request away again
+      // (the primary <-> overflow ping-pong loop). The escalation already
+      // decided the hysteresis is spent; clear it at commit. Floors
+      // stay armed and re-lock on a real floor hit later.
+      if (tracker?.isAnyBucketLocked(nextId)) {
+        tracker.clearMessageResumeLocks(nextId);
+      }
+      await this.switchActiveAccount(nextId);
       getMetrics()?.accountFailoversTotal.inc({
         from: currentId ?? "unknown",
         to: nextId,
@@ -1075,8 +1831,8 @@ function respawnSelf(): void {
     return;
   }
 
-  // rsync-style deploys sync src/ but not dist/. Without this chain the
-  // restart button would happily restart the previous build forever.
+  // rsync-style deploys sync src/ but not dist/: without this chain the
+  // restart button keeps serving the previous build.
   const pre: string[] = [];
   if (isInstallStale(PROJECT_ROOT))
     pre.push("npm install --no-audit --no-fund");

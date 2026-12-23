@@ -16,6 +16,7 @@ import type { RemoteSpace } from "@lumo/remote/types.js";
 import type { KeyManager } from "../../key-manager.js";
 import type { SpaceId, RemoteId, ProjectSpace } from "../../types.js";
 import { EncryptionCodec } from "../../../proton/sync-encryption-codec.js";
+import { base64ToBytes } from "../../../shims/uint8array-base64-polyfill.js";
 
 // HKDF parameters matching Proton's implementation — single source of
 // truth is src/proton/kdf-domains.ts (kept in sync with the vendored
@@ -24,9 +25,7 @@ import {
   SPACE_KEY_DERIVATION_SALT,
   SPACE_DEK_CONTEXT,
 } from "../../../proton/kdf-domains.js";
-const SPACE_KDF_SALT_BYTES = new Uint8Array(
-  Buffer.from(SPACE_KEY_DERIVATION_SALT, "base64"),
-);
+const SPACE_KDF_SALT_BYTES = base64ToBytes(SPACE_KEY_DERIVATION_SALT);
 const SPACE_KDF_INFO_BYTES = new TextEncoder().encode(SPACE_DEK_CONTEXT);
 
 export interface SpaceManagerConfig {
@@ -168,11 +167,13 @@ export class SpaceManager {
         );
 
         if (projectSpace && projectSpace.projectName === this.spaceName) {
-          this._spaceId = space.id;
-          this._spaceRemoteId = space.remoteId;
-          this.spaceKey = spaceKey;
-          this.dataEncryptionKey = dataEncryptionKey;
-          this._codec = codec;
+          this.adoptSpace({
+            spaceId: space.id,
+            remoteId: space.remoteId,
+            spaceKey,
+            dataEncryptionKey,
+            codec,
+          });
 
           logger.info(
             {
@@ -183,7 +184,10 @@ export class SpaceManager {
             "Found existing project",
           );
 
-          return { spaceId: this._spaceId, remoteId: this._spaceRemoteId };
+          return {
+            spaceId: space.id,
+            remoteId: space.remoteId!,
+          };
         }
       } catch (error) {
         logger.debug({ spaceTag: space.id, error }, "Could not decrypt space");
@@ -232,11 +236,13 @@ export class SpaceManager {
     }
 
     // Cache state
-    this._spaceId = localId;
-    this._spaceRemoteId = remoteId;
-    this.spaceKey = spaceKey;
-    this.dataEncryptionKey = dataEncryptionKey;
-    this._codec = codec;
+    this.adoptSpace({
+      spaceId: localId,
+      remoteId,
+      spaceKey,
+      dataEncryptionKey,
+      codec,
+    });
 
     logger.info(
       {
@@ -250,22 +256,20 @@ export class SpaceManager {
     return { spaceId: localId, remoteId };
   }
 
-  private async initializeSpaceKeys(space: {
-    id: string;
-    remoteId: string;
-    wrappedSpaceKey: string;
-  }): Promise<void> {
-    const spaceKey = await this.keyManager.getSpaceKey(
-      space.id,
-      space.wrappedSpaceKey,
-    );
-    const dataEncryptionKey = await this.deriveDataEncryptionKey(spaceKey);
-
-    this._spaceId = space.id;
-    this._spaceRemoteId = space.remoteId;
-    this.spaceKey = spaceKey;
-    this.dataEncryptionKey = dataEncryptionKey;
-    this._codec = new EncryptionCodec(dataEncryptionKey);
+  /** Adopt a space's keys/codec as the current space state (one mutator for
+   * every path that settles on a space). */
+  private adoptSpace(params: {
+    spaceId: SpaceId;
+    remoteId: RemoteId;
+    spaceKey: CryptoKey;
+    dataEncryptionKey: CryptoKey;
+    codec: EncryptionCodec;
+  }): void {
+    this._spaceId = params.spaceId;
+    this._spaceRemoteId = params.remoteId;
+    this.spaceKey = params.spaceKey;
+    this.dataEncryptionKey = params.dataEncryptionKey;
+    this._codec = params.codec;
   }
 
   /**
@@ -275,11 +279,7 @@ export class SpaceManager {
     spaceKey: CryptoKey,
   ): Promise<CryptoKey> {
     const keyBytes = await exportKey(spaceKey);
-    return deriveKey(
-      keyBytes,
-      SPACE_KDF_SALT_BYTES,
-      SPACE_KDF_INFO_BYTES,
-    );
+    return deriveKey(keyBytes, SPACE_KDF_SALT_BYTES, SPACE_KDF_INFO_BYTES);
   }
 
   // --- Conversation ID Loading ---

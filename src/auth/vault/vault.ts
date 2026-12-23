@@ -15,7 +15,6 @@ import {
   writeFileSync,
   unlinkSync,
   mkdirSync,
-  statSync,
   renameSync,
   realpathSync,
 } from "fs";
@@ -32,6 +31,7 @@ import {
   isKeychainAvailable,
   isKeyFileAvailable,
   defaultKeyConfig,
+  assertRegularFile,
   type VaultKeyConfig,
 } from "./key-provider.js";
 import type { StoredTokens } from "../types.js";
@@ -100,12 +100,7 @@ export async function readVault(
   }
 
   // Check vault isn't a directory (could happen if misconfigured)
-  if (!statSync(vaultPath).isFile()) {
-    throw new Error(
-      `Vault ${vaultPath} is a directory, not a file.\n` +
-        `Remove ${vaultPath} and try again.`,
-    );
-  }
+  assertRegularFile(vaultPath, "Vault");
 
   const key = await getVaultKey(keyConfig);
   const ciphertext = readFileSync(vaultPath);
@@ -151,17 +146,19 @@ export async function writeVault(
   }
 
   // Check vaultPath isn't a directory (could happen if misconfigured)
-  if (existsSync(vaultPath) && !statSync(vaultPath).isFile()) {
-    throw new Error(
-      `Vault ${vaultPath} is a directory, not a file.\n` +
-        `Remove ${vaultPath} and try again.`,
-    );
+  if (existsSync(vaultPath)) {
+    assertRegularFile(vaultPath, "Vault");
   }
 
-  // Atomic write: write to temp file, then rename. Resolve symlinks
-  // first — renaming over a symlink would replace the link with a real
-  // file, silently breaking shared-vault setups (slots linking to one
-  // master vault).
+  // Atomic write: write to temp file, then rename. This block is NOT
+  // shared with app/json-file.ts writeJsonFileAtomic: the vault is
+  // binary (encrypted), needs symlink resolution (see below) and a
+  // 0600 mode, so folding it into the JSON helper would cost more
+  // parameters than the duplication it removes.
+  //
+  // Resolve symlinks first — renaming over a symlink would replace the
+  // link with a real file, silently breaking shared-vault setups
+  // (slots linking to one master vault).
   let targetPath = vaultPath;
   try {
     if (existsSync(vaultPath)) targetPath = realpathSync(vaultPath);

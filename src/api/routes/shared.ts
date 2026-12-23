@@ -26,9 +26,142 @@ import type {
 } from "../../lumo-client/index.js";
 import type { LumoModelTier } from "../../lumo-client/types.js";
 import type { OpenAIChatResponse } from "../types.js";
+import type { Request } from "express";
+import {
+  FAILOVER_RETRY_DELAY_MS,
+  OPENAI_ERROR_TYPE_RATE_LIMIT,
+  QUOTA_EXHAUSTED_MESSAGE,
+  WIRE_ERROR_CODE_LIMIT_REACHED,
+} from "../../lumo-client/wire-constants.js";
+import { jittered } from "../../auth/accounts/quota-reprobe.js";
+import { backoffSleep } from "../../lumo-client/pacer.js";
 
 // Re-export for convenience
 export { tryExecuteCommand, type CommandResult } from "../../app/commands.js";
+
+// Quota failover loop (chat-completions + responses)
+
+/** Per-route hooks for runWithQuotaFailover. `R` is the upstream attempt
+ * result (ChatResult-shaped: carries finishState). */
+export interface QuotaFailoverCallbacks<R> {
+  /** Runs ONE upstream attempt (full skill-completion pipeline); resolves
+   * with the route's own result type. Throws on transport/route errors. */
+  runAttempt: () => Promise<R>;
+  /** Reservation-floor stand-in for runAttempt: no upstream call,
+   * returns a wall-marker result (finishState = limit reached). */
+  runFloor: () => R;
+  /** True when the attempt hit the quota wall (real 429 or floor). */
+  isQuotaWall: (result: R) => boolean;
+  /** Retry eligibility: false when ANYTHING was already written to the
+   * client (a retry would duplicate output) — streaming envelopes cannot
+   * be taken back. */
+  canRetry: () => boolean;
+  /** Reset per-attempt accumulation state before the retry runs. */
+  resetForRetry: () => void;
+  /** Final quota-exhausted response (stream error event or 429 JSON).
+   * Omitted when the caller renders exhaustion itself from the returned
+   * result (chat-completions keys its render phase off finishState). */
+  respondExhausted?: () => void;
+  /** Route error path (emitter-aware); finishes the response. */
+  respondError: (error: unknown) => void;
+}
+
+/** Shared skeleton for the quota failover retry: a quota-walled first
+ * attempt with NOTHING emitted yet retries exactly once on the failover
+ * account (deps.accountFailover, multi-account only), after a jittered
+ * breather — the failover just re-booted the whole session on the new
+ * account, and a fixed-gap retry would stamp an identical deterministic
+ * shape on every quota wall. A second wall falls through to the 429.
+ * Returns the successful attempt's result, or undefined once the
+ * response has been rendered (exhausted or error). */
+export async function runWithQuotaFailover<R>(
+  deps: EndpointDependencies,
+  tier: string,
+  conversationId: string | null | undefined,
+  callbacks: QuotaFailoverCallbacks<R>,
+): Promise<R | undefined> {
+  for (let attempt = 0; ; attempt++) {
+    if (attempt > 0) callbacks.resetForRetry();
+    // The whole iteration sits in the route-error net (floor check,
+    // attempt, failover probe, sleep) exactly like the inlined loops did.
+    try {
+      // Reservation-floor pre-flight (auth quota floors): when the user
+      // reserves quota on the serving account for OTHER clients (phone
+      // app, web), stop BEFORE calling upstream and render the exact
+      // same quota-exhausted outcome — agents keep their auto backoff
+      // and repeat behavior instead of burning reserved quota.
+      const floorHit = await deps.quotaFloorCheck?.(tier, conversationId);
+      let result: R;
+      if (floorHit?.depleted) {
+        logger.info(
+          { bucket: floorHit.bucket, remaining: floorHit.remaining },
+          "Reservation floor reached — not calling upstream",
+        );
+        result = callbacks.runFloor();
+      } else {
+        result = await callbacks.runAttempt();
+      }
+      if (callbacks.isQuotaWall(result)) {
+        // The failover probe runs whenever the route's eligibility guard
+        // passes, mirroring the inlined loops (the probe itself decided
+        // retry-or-not on the attempt counter).
+        if (callbacks.canRetry()) {
+          const nextId = await deps.accountFailover?.();
+          if (nextId && attempt === 0) {
+            await backoffSleep(jittered(FAILOVER_RETRY_DELAY_MS));
+            continue;
+          }
+        }
+        if (callbacks.respondExhausted) {
+          callbacks.respondExhausted();
+          return undefined;
+        }
+        return result;
+      }
+      return result;
+    } catch (error) {
+      callbacks.respondError(error);
+      return undefined;
+    }
+  }
+}
+
+/** SSOT quota-exhausted error body: the OpenAI rate_limit_error shape so
+ * agents back off instead of treating the quota wall as success. Shared
+ * by the non-streaming 429s of both routes and the streaming SSE chunk. */
+export function quotaExhaustedErrorBody(): {
+  error: { message: string; type: string; code: string };
+} {
+  return {
+    error: {
+      message: QUOTA_EXHAUSTED_MESSAGE,
+      type: OPENAI_ERROR_TYPE_RATE_LIMIT,
+      code: WIRE_ERROR_CODE_LIMIT_REACHED,
+    },
+  };
+}
+
+/** Attach the client-disconnect abort (ESC/stop in the host UI): the
+ * agent drops the connection, but the generation must not keep
+ * streaming "to nobody" upstream — it burns tokens and HOLDS THE
+ * CONVERSATION LANE in the request queue, so the user's follow-up waits
+ * behind a turn nobody is reading. req "close" fires for both the
+ * non-streaming and SSE path once the client goes away; the AbortSignal
+ * travels chatWithHistory -> runCompletion -> postWithRetry -> fetch. */
+export function attachDisconnectAbort(
+  req: Request,
+  res: { writableEnded: boolean },
+): AbortSignal {
+  const abortController = new AbortController();
+  req.on("close", () => {
+    // Responses are already fully written: nothing to abort.
+    if (res.writableEnded) return;
+    abortController.abort(
+      new Error("Client disconnected; generation cancelled"),
+    );
+  });
+  return abortController.signal;
+}
 
 // ── Tool call type for persistence ─────────────────────────────────
 
@@ -55,13 +188,17 @@ export function mapToolCallsForPersistence(
 }
 
 /** Native-path client tool calls from the LumoClient result as OpenAI
- * tool calls; the routes map legacy processor emissions elsewhere. */
+ * tool calls; the routes map legacy processor emissions elsewhere.
+ * Upstream parity: prefer the call id the frame actually carried (echoed
+ * back on function_call_output, recognized by Lumo); only mint a fresh
+ * one when the stream gave us none. */
 export function mapClientToolCalls(
-  calls: Array<{ name: string; arguments: unknown }> | undefined,
+  calls:
+    Array<{ name: string; arguments: unknown; id?: string }> | undefined,
 ): OpenAIToolCall[] | undefined {
   if (!calls?.length) return undefined;
   return calls.map((tc) => ({
-    id: generateCallId(tc.name),
+    id: typeof tc.id === "string" && tc.id.length > 0 ? tc.id : generateCallId(tc.name),
     type: "function" as const,
     function: {
       name: tc.name,
@@ -149,8 +286,18 @@ export async function runCompletionAndPersist(
   },
 ): Promise<ChatResult> {
   const result = await deps.queue.add(
-    async () =>
-      deps.lumoClient!.chatWithHistory(turns, processor.onChunk, {
+    async () => {
+      // Per-tier routing (bucket mode): resolve the serving account for
+      // this tier+conversation — affinity first, pointer second. Account
+      // mode resolves null and keeps the booted client (classic path).
+      const routed = options.modelTier
+        ? await deps.resolveRequestAccount?.(
+            options.modelTier,
+            options.conversationId ?? conversationId ?? null,
+          )
+        : null;
+      const client = routed?.client ?? deps.lumoClient!;
+      return client.chatWithHistory(turns, processor.onChunk, {
         requestTitle: ctx.requestTitle,
         instructions: options.instructions,
         injectInstructionsInto: options.injectInstructionsInto,
@@ -162,7 +309,12 @@ export async function runCompletionAndPersist(
         clientTools: options.clientTools,
         conversationId: options.conversationId ?? conversationId ?? undefined,
         signal: options.signal,
-      }),
+        // Per-identity pacing: a bucket-routed request paces on ITS
+        // account's lane so two concurrent serving accounts never
+        // interleave each other's burst state.
+        pacerLane: routed?.pacerLane,
+      });
+    },
     // Serialize per conversation; stateless requests (undefined) only
     // contend for the global concurrency budget.
     conversationId,
@@ -279,9 +431,16 @@ export function u2lActive(deps: { lumoClient?: LumoClient | null }): boolean {
   return deps.lumoClient?.u2lEnabled === true;
 }
 
-/** Set standard SSE headers on the response. */
-export function setSSEHeaders(res: Response): void {
+/** Set standard SSE headers on the response. disableProxyBuffering adds
+ * X-Accel-Buffering: no (intermediate proxies must not batch the stream). */
+export function setSSEHeaders(
+  res: Response,
+  disableProxyBuffering = false,
+): void {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
+  if (disableProxyBuffering) {
+    res.setHeader("X-Accel-Buffering", "no");
+  }
 }

@@ -189,11 +189,8 @@ export class AutoSyncService {
     }
   }
 
-  /**
-   * Force an immediate sync (bypasses debounce/throttle)
-   */
-  async syncNow(): Promise<number> {
-    // Clear pending timers
+  /** Clear both scheduled timers (debounce + max-delay). */
+  private clearTimers(): void {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -202,6 +199,13 @@ export class AutoSyncService {
       clearTimeout(this.maxDelayTimer);
       this.maxDelayTimer = null;
     }
+  }
+
+  /**
+   * Force an immediate sync (bypasses debounce/throttle)
+   */
+  async syncNow(): Promise<number> {
+    this.clearTimers();
 
     this.pendingSync = false;
     this.firstDirtyTime = 0;
@@ -217,14 +221,7 @@ export class AutoSyncService {
    * Stop auto-sync (cleanup timers)
    */
   stop(): void {
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
-    if (this.maxDelayTimer) {
-      clearTimeout(this.maxDelayTimer);
-      this.maxDelayTimer = null;
-    }
+    this.clearTimers();
     this.pendingSync = false;
     logger.info("AutoSyncService stopped");
   }

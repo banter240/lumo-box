@@ -23,8 +23,8 @@ import {
   cancelDesktopLogin,
   isDesktopLoginNeededError,
 } from "../../auth/desktop-login.js";
-import { sendAuthRequired } from "../error-handler.js";
-import { htmlPage } from "../web-ui.js";
+import { sendAuthRequired, safeConfig } from "../error-handler.js";
+import { htmlPage, escapeHtml } from "../web-ui.js";
 import { isLocalRequest } from "../access.js";
 import { VERSION } from "../../app/version.js";
 import { getMultiAccountConfig, getWebappConfig } from "../../app/config.js";
@@ -36,13 +36,20 @@ import {
 import { revokeSession } from "../../auth/logout.js";
 import { createProtonApi } from "../../auth/api-factory.js";
 import type { PlanName, QuotaBucketName } from "../../auth/accounts/plans.js";
-import { QUOTA_BUCKETS } from "../../auth/accounts/plans.js";
+import { QUOTA_BUCKETS, MESSAGE_BUCKETS } from "../../auth/accounts/plans.js";
+import type {
+  TrackerBucketView,
+  TrackerSnapshotView,
+} from "../../auth/accounts/quota-tracker.js";
 export interface AuthRouterHooks {
   onAuthenticated?: (accountId?: string) => Promise<void>;
   onLoggedOut?: () => void | Promise<void>;
   getSessionNotice?: () => string | null;
   /** Boot the given account slot into the running server. */
   onAccountActivated?: (id: string) => Promise<void>;
+  /** An account was ADDED to a non-empty roster: keep the current
+   * account active and seed the new slot's quota (free probe). */
+  onAccountAdded?: (id: string) => Promise<void>;
   /** Boot the next account (or clear auth) after the active slot was removed. */
   onAccountRemoved?: (id: string | null) => Promise<string | null | undefined>;
   /** Account roster + active id for the /auth account list. */
@@ -50,21 +57,11 @@ export interface AuthRouterHooks {
     accounts: AccountMeta[];
     activeId: string | null;
   }>;
-  /** Live quota per account; optional so tests/single-account servers can omit it. */
-  accountQuota?: (id: string) => {
-    buckets: Record<
-      string,
-      {
-        remaining: number | null;
-        updatedAt: number;
-        maxObserved: number;
-        percent: number | null;
-        denominator: number | null;
-        plan: string | null;
-        eta: { readyAt: number | null; learned: boolean | null };
-      }
-    >;
-  } | null;
+  /** Live quota per account; optional so tests/single-account servers
+   * can omit it. Buckets are loosely keyed (string) so partial fixture
+   * maps stay assignable while the per-bucket shape stays pinned to the
+   * tracker's SSOT view. */
+  accountQuota?: (id: string) => QuotaSnapLoose | null;
   /** Persist per-bucket reservation floors: quota at/below the floor
    * counts as depleted for the box, reserving the remainder for other
    * clients. */
@@ -84,32 +81,62 @@ export interface AuthRouterHooks {
   /** Roster reorder; the manifest order decides the failover sequence.
    * delta -1 = up, +1 = down. */
   onAccountReordered?: (id: string, delta: -1 | 1) => Promise<void>;
+  /** Bucket-routing serve (routing "bucket"): move the per-tier serving
+   * pointers for the given message buckets to this account. NO home
+   * swap, NO session reboot, NO affinity migration — the pointer move
+   * affects new requests only; bound conversations stay on their
+   * account until the pool truly walls. The implementation owns the
+   * live-probe + write-margin gate and throws a clear Error when the
+   * target is walled or near-floor. */
+  serveAccount?: (id: string, buckets: ("max" | "lite")[]) => Promise<void>;
 }
 
-/** Slim one-line session kicker shown above the roster in BOTH modes —
- * the fat "Signed in / Lumo API Ready / Settings-button" card is gone.
- * Server state is visible in the nav (status dot, version chip) and the
- * roster itself; a "ready" badge here restated the obvious. */
+/** Slim one-line session kicker shown above the roster in BOTH modes;
+ * server state itself lives in the nav (status dot, version chip). */
 function sessionKicker(method?: string): string {
   const how = method === "rclone" ? "rclone" : "Proton";
   return `<p class="hint" style="margin:0 0 0.2rem">Signed in via ${how} — clients (OpenCode, Home Assistant, …) can call this server.</p>`;
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(
-    /[&<>"']/g,
-    (ch) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        ch
-      ] ?? ch,
-  );
+/** Last-check chip inside the account card: "✓ 2 min ago" on a
+ * healthy probe, a warning pill once the data ages out, and the raw
+ * error string with the last try time when the probe failed. */
+function lastCheckChip(
+  snap: {
+    checkedAt?: number;
+    checkError?: string | null;
+    checkErrorAt?: number;
+  } | null,
+): string {
+  if (!snap) return `<span data-last-check-chip hidden></span>`;
+  if (snap.checkError) {
+    const triedAt = snap.checkErrorAt ?? 0;
+    const tried =
+      triedAt > 0
+        ? ` Last try: ${new Date(triedAt).toLocaleString()}.`
+        : " Last try: unknown.";
+    return `<span data-last-check-chip class="pill pill-no" title="Last check failed.${tried}">${escapeHtml(snap.checkError)}</span>`;
+  }
+  const checkedAt = snap.checkedAt ?? 0;
+  if (checkedAt === 0) return `<span data-last-check-chip hidden></span>`;
+  const ageMs = Date.now() - checkedAt;
+  const mins = Math.floor(ageMs / 60_000);
+  const label =
+    mins < 1
+      ? "just now"
+      : mins < 60
+        ? `${mins} min ago`
+        : `${Math.floor(mins / 60)} h ago`;
+  const exact = new Date(checkedAt).toLocaleString();
+  // Fresh: muted. Older than 30 min: warn — the idle poll should have
+  // re-probed this account by now.
+  const stale = ageMs > 30 * 60_000;
+  return stale
+    ? `<span data-last-check-chip class="pill pill-warn" title="Last checked: ${exact}">stale · ${label}</span>`
+    : `<span data-last-check-chip class="pill pill-quiet" title="Last checked: ${exact}">✓ ${label}</span>`;
 }
 
-/** Multi-account roster on the signed-in card. Rows: label + active pill +
- * Use/Rename/Remove; "+ Add account" navigates to /auth?add=1, where the
- * sign-in card starts the same Proton login flow (a fresh sign-in lands
- * in a new slot). */
-/** One quota chip per bucket: "Max 869" or "Max 0 · ready ~HH:MM" when
+/** One quota chip per bucket: "Max 869" or "Max 0 · unlocks at N" when
  * depleted. Unseen buckets render nothing rather than a wrong zero. */
 function quotaBar(
   bucket: string,
@@ -122,7 +149,6 @@ function quotaBar(
         resumeTarget?: number | null;
         refreshing?: boolean;
         unlimited?: boolean;
-        eta: { readyAt: number | null; learned: boolean | null };
       }
     | undefined,
 ): string {
@@ -160,10 +186,6 @@ function quotaBar(
       <div class="qbar-track"><div class="qbar-fill" style="width:${width}%"></div></div>
     </div>`;
   }
-  const eta =
-    q.eta.readyAt !== null
-      ? ` · ~${new Date(q.eta.readyAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}${q.eta.learned === false ? "?" : ""}`
-      : "";
   const lockedNote =
     q.lockedAt !== null &&
     q.lockedAt !== undefined &&
@@ -173,10 +195,22 @@ function quotaBar(
   return `<div class="qbar qbar-empty${q.lockedAt != null ? " qbar-locked" : ""}">
     <div class="qbar-head">
       <span class="qbar-label">${bucket}</span>
-      <span class="qbar-num">0${eta}${lockedNote}</span>
+      <span class="qbar-num">0${lockedNote}</span>
     </div>
     <div class="qbar-track"><div class="qbar-fill qbar-dead${q.lockedAt != null ? " qbar-fill-locked" : ""}" style="width:0%"></div></div>
   </div>`;
+}
+
+/** The three-bucket quota bar row for one account snapshot (roster cards
+ * and /auth/quota-live must render identical HTML). */
+function renderBars(
+  snap: ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>> | null,
+): string {
+  return snap
+    ? quotaBar("Max", snap.buckets.max) +
+        quotaBar("Lite", snap.buckets.lite) +
+        quotaBar("Images", snap.buckets.images)
+    : "";
 }
 
 /** Read-only plan pill — the entitlements explorer auto-detects the
@@ -189,6 +223,25 @@ function planPill(plan: string | undefined): string {
 
 type QuotaSnap = ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>>;
 
+/** Loose variant of the tracker's snapshot view for the /auth roster
+ * hook: string-keyed buckets (partial fixture maps stay assignable),
+ * per-bucket shape pinned to the SSOT view. The card reads exactly the
+ * subset the tracker always produces, so structurally identical at
+ * runtime. */
+export interface QuotaSnapLoose {
+  checkedAt?: number;
+  checkError?: string | null;
+  buckets: Partial<Record<string, TrackerBucketView>>;
+}
+
+// Narrowed alias kept for the snapshot wiring in server.ts (the real
+// tracker emits the strict view).
+export type { TrackerSnapshotView as QuotaSnapStrict };
+
+/** Multi-account roster on the signed-in card. Rows: label + active pill +
+ * Use/Rename/Remove; "+ Add account" navigates to /auth?add=1, where the
+ * sign-in card starts the same Proton login flow (a fresh sign-in lands
+ * in a new slot). */
 function accountsSection(
   accounts: AccountMeta[],
   activeId: string | null,
@@ -203,11 +256,7 @@ function accountsSection(
     .map((a, i) => {
       const active = a.id === activeId;
       const snap = quota ? quota(a.id) : null;
-      const bars = snap
-        ? quotaBar("Max", snap.buckets.max) +
-          quotaBar("Lite", snap.buckets.lite) +
-          quotaBar("Images", snap.buckets.images)
-        : "";
+      const bars = renderBars(snap);
       const uidToggle =
         a.label !== a.id
           ? `<details class="acct-uid"><summary title="${escapeHtml(a.id)}">uid</summary><code>${escapeHtml(a.id)}</code></details>`
@@ -236,7 +285,7 @@ function accountsSection(
         </div>
         <div class="acct-ctl">
           ${!singleMode ? `<button type="button" class="secondary acct-up" title="Earlier in the failover round"${i > 0 ? "" : " disabled"}>▲</button><button type="button" class="secondary acct-down" title="Later in the failover round"${i < accounts.length - 1 ? "" : " disabled"}>▼</button>` : ""}
-          ${!singleMode && !active && !a.primary ? `<button type="button" class="secondary acct-primary" title="Make this the default account: the first failover target — every failover away routes back here as soon as it has quota again">Make default</button>` : ""}
+          ${!singleMode && !a.primary ? `<button type="button" class="secondary acct-primary" title="Make this the default account: the first failover target — every failover away routes back here as soon as it has quota again">Make default</button>` : ""}
           ${!singleMode && !active ? `<button type="button" class="secondary acct-use">Use</button>` : ""}
           <button type="button" class="secondary acct-rename" title="Rename account">Rename</button>
         </div>
@@ -245,6 +294,7 @@ function accountsSection(
           ${floorInput("max", a.floors?.max)}
           ${floorInput("lite", a.floors?.lite)}
           ${floorInput("images", a.floors?.images)}
+          ${lastCheckChip(snap)}
           <span class="usage-saved" hidden>Saved</span>
         </div>
       </div>`;
@@ -320,14 +370,15 @@ list.addEventListener('click',function(ev){
 });
 })();`;
 
-/** CSS shared by every quota surface (/auth cards + /usage cards) so the
- * surface so pages cannot drift apart. */
+/** CSS shared by every quota surface so the pages cannot drift apart. */
 const SHARED_QUOTA_CSS = `
     .pill { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.24rem 0.68rem; border-radius: 999px; }
     .pill-ok { background: var(--ok-soft); color: var(--ok); }
     .pill-default { background: var(--ok-soft); color: var(--ok); }
     .pill-off { background: var(--purple-soft); color: var(--purple); }
     .pill-no { background: var(--line); color: var(--muted); }
+    .pill-warn { background: #3a2b12; color: #d8a03d; }
+    .pill-quiet { background: transparent; color: var(--muted); font-size: 0.68rem; opacity: 0.9; text-transform: none; padding: 0.22rem 0.45rem; }
     .acct-card { border: 1px solid var(--line); border-radius: 10px; padding: 0.65rem 0.75rem; margin: 0.5rem 0; background: var(--card, #1d1a26); }
     .acct-card.acct-active { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok-soft); }
     .acct-name { font-size: 0.95rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
@@ -420,9 +471,8 @@ function apply(d){
   if(!d)return;
   if(d.activeId!==undefined&&String(d.activeId)!==String(pageActive)){
     // Fragment swaps cannot move the active pill / card borders; a real
-    // account switch needs one full reload. Guard against reload loops:
-    // a second consecutive switch signal within one poll cycle is
-    // almost certainly a rendering bug, not the operator's hand.
+    // account switch needs one full reload. The armed flag guards
+    // against reload loops.
     if(reloadArmed)return;
     reloadArmed=true;
     location.reload();return;
@@ -432,6 +482,8 @@ function apply(d){
   for(var i=0;i<list.length;i++){
     var row=document.querySelector('.acct-card[data-id="'+CSS.escape(list[i].id)+'"] .acct-bars');
     if(row){row.innerHTML=list[i].bars;}
+    var chip=document.querySelector('.acct-card[data-id="'+CSS.escape(list[i].id)+'"] [data-last-check-chip]');
+    if(chip&&list[i].chip!==undefined){chip.outerHTML=list[i].chip;}
   }
 }
 function tick(){
@@ -488,14 +540,12 @@ function renderAuthPage(state: {
     .accounts { margin: 0.95rem 0 1.05rem; border-top: 1px solid var(--line); padding-top: 0.85rem; }
     .acct-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; font-weight: 650; }
     .acct-count { color: var(--muted); font-size: 0.78rem; font-weight: 600; }
-    /* Cards, pills and quota bars live in SHARED_QUOTA_CSS above. */
     .acct-top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
     .acct-id { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
     .acct-name { flex: 0 1 auto; }
     .acct-top > .acct-remove, .acct-top > #logout { flex: none; }
     .acct-ctl { display: flex; align-items: center; justify-content: flex-end; gap: 0.3rem; min-width: 0; flex-wrap: wrap; margin-top: 0.35rem; }
-    /* Card actions: quiet outline chips, not the global pill buttons —
-     * the roster is dense and the fat purple pills read as noise. */
+    /* Card actions: quiet outline chips sized for the dense roster. */
     .acct-ctl button {
       padding: 0.26rem 0.62rem; margin-top: 0; width: auto; white-space: nowrap;
       font-size: 0.74rem; font-weight: 600; line-height: 1;
@@ -565,6 +615,7 @@ function renderAuthPage(state: {
       overflow-wrap: anywhere; white-space: normal; line-height: 1.5;
     }
     .usage-floors { display: flex; gap: 0.6rem; margin-top: 0.6rem; flex-wrap: wrap; align-items: flex-end; }
+    .usage-floors .pill { margin-left: auto; align-self: flex-end; margin-bottom: 0.3rem; }
     .usage-floor { display: flex; flex-direction: column; gap: 0.2rem; }
     .usage-floor label { font: 600 0.68rem/1 system-ui, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
     .usage-floor input { width: 5.5rem; padding: 0.3rem 0.45rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card, #1d1a26); color: var(--text); font: 600 0.82rem/1.2 system-ui, sans-serif; }
@@ -657,7 +708,11 @@ const SIGNIN_BIND = `
           const res = await fetch('/auth/sign-in/status?id=' + encodeURIComponent(id));
           const data = await res.json();
           if (data.ready) {
-            location.reload();
+            // Strip ?add=1 (and any query) on success: the sign-in card
+            // was opened to ADD an account; once that succeeded it has
+            // no reason to stay — reloading with the query would keep
+            // the form on screen after the roster already grew.
+            location.href = location.pathname;
           }
           if (data.expired) {
             clearInterval(signInTimer);
@@ -727,25 +782,29 @@ const SIGNIN_BIND = `
 `;
 
 function multiAccountEnabled(): boolean {
-  try {
-    return getMultiAccountConfig().enabled;
-  } catch {
-    return false;
-  }
+  return safeConfig(() => getMultiAccountConfig().enabled, false);
+}
+
+/** Roster + active id in ONE hook call so activate/roster views cannot
+ * diverge between two fetches. */
+async function rosterOnce(hooks: AuthRouterHooks): Promise<{
+  accounts: AccountMeta[];
+  activeId: string | null;
+}> {
+  if (!hooks.listAccounts) return { accounts: [], activeId: null };
+  return hooks.listAccounts();
 }
 
 /** Roster through the hook; empty list when no hook is wired (tests). */
 async function listKnownAccounts(
   hooks: AuthRouterHooks,
 ): Promise<AccountMeta[]> {
-  if (!hooks.listAccounts) return [];
-  return (await hooks.listAccounts()).accounts;
+  return (await rosterOnce(hooks)).accounts;
 }
 
 /** The box's active account id, when multi-account is on and a hook exists. */
 async function currentActiveId(hooks: AuthRouterHooks): Promise<string | null> {
-  if (!hooks.listAccounts) return null;
-  return (await hooks.listAccounts()).activeId;
+  return (await rosterOnce(hooks)).activeId;
 }
 
 /**
@@ -759,12 +818,12 @@ async function activateAccount(
   via: string,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
   try {
-    const accounts = await listKnownAccounts(hooks);
+    const { accounts, activeId } = await rosterOnce(hooks);
     const known = accounts.some((a) => a.id === id);
     if (!known) {
       return { ok: false, status: 404, error: `Unknown account: ${id}` };
     }
-    const wasActive = (await currentActiveId(hooks)) === id;
+    const wasActive = activeId === id;
     if (!hooks.onAccountActivated) {
       return {
         ok: false,
@@ -996,11 +1055,15 @@ export function createAuthRouter(
           "Could not persist auth.method after Proton sign-in",
         );
       }
-      // Fresh sign-in → activate the account that was JUST saved, not
-      // whatever the manifest points at (add-flow relies on the old one
-      // staying put; a plain login when the roster is empty saves the
-      // first account and must become active — both handled by the id).
-      await hooks.onAuthenticated?.(result.accountId);
+      // Fresh sign-in → activate the saved slot, not whatever the
+      // manifest points at. ADD keeps the previously active account
+      // serving — a free quota probe seeds the ledger so the roster
+      // shows live quota without a rename/navigate cycle.
+      if (result.wasNew && hooks.onAccountAdded) {
+        await hooks.onAccountAdded(result.accountId!);
+      } else {
+        await hooks.onAuthenticated?.(result.accountId);
+      }
       res.json({
         ready: true,
         sync: result.sync,
@@ -1022,8 +1085,8 @@ export function createAuthRouter(
   });
 
   // ── Multi-account management (auth.multiAccount.enabled) ────────────
-  // These routes sit under /auth/ (open-UI path, no API key); /v1 twins
-  // below carry the API-key gate instead.
+  // The /auth/ paths are open-UI (no API key); the /v1 twins sit behind
+  // the API-key middleware. Same handlers, different error envelopes.
 
   /** Uniform 404 for roster-management routes in single-account mode. */
   const gatedOnMultiAccount =
@@ -1038,71 +1101,192 @@ export function createAuthRouter(
       await handler(req, res);
     };
 
-  router.post(
-    "/auth/accounts/:id/activate",
-    gatedOnMultiAccount(async (req, res) => {
-      const id = String(req.params.id ?? "");
-      const outcome = await activateAccount(id, hooks, "POST /auth");
-      if (outcome.ok) {
-        res.json({ success: true, activeId: id });
-      } else {
-        res.status(outcome.status).json({ error: outcome.error });
-      }
-    }),
+  type ErrorShaper = (
+    res: Response,
+  ) => (status: number, message: string, type?: string) => void;
+
+  /** Flat {error} envelope (the /auth pages alert() the message). */
+  const flatError: ErrorShaper = (res) => (status, message) => {
+    res.status(status).json({ error: message });
+  };
+
+  /** OpenAI-style {error:{message,type}} envelope (the /v1 API surface);
+   * `type` overrides the status-derived default. */
+  const openaiError: ErrorShaper = (res) => (status, message, type) => {
+    res.status(status).json({
+      error: {
+        message,
+        type:
+          type ?? (status >= 500 ? "server_error" : "invalid_request_error"),
+      },
+    });
+  };
+
+  /**
+   * The ONE shared template behind every roster-management action route:
+   * wire-guard, action, try/catch/log, error shaping. `via` labels the
+   * log line with the surface the request came in on.
+   */
+  const runAccountAction = async (
+    req: Request,
+    res: Response,
+    action: string,
+    via: string,
+    shaper: ErrorShaper,
+    run: (
+      id: string,
+      fail: (status: number, message: string, type?: string) => void,
+    ) =>
+      Promise<Record<string, unknown> | void> | Record<string, unknown> | void,
+  ): Promise<void> => {
+    const id = String(req.params.id ?? "");
+    const fail = shaper(res);
+    try {
+      const payload = await run(id, fail);
+      if (payload === undefined) return; // fail() already responded
+      res.json({ success: true, ...payload });
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : `${action.charAt(0).toUpperCase()}${action.slice(1)} failed`;
+      logger.error({ error, accountId: id, via }, message);
+      fail(400, message);
+    }
+  };
+
+  /** Registers one action on the /auth path (plus the /v1 twin when the
+   * API surface already carried one). */
+  const registerAccountAction = (
+    action: string,
+    opts: { v1?: boolean },
+    run: (
+      req: Request,
+      res: Response,
+      via: string,
+      shaper: ErrorShaper,
+    ) => Promise<void>,
+  ): void => {
+    const surfaces: [string, string, ErrorShaper][] = [
+      ["/auth", "POST /auth", flatError],
+    ];
+    if (opts.v1) {
+      surfaces.push(["/v1/auth", "POST /v1", openaiError]);
+    }
+    for (const [pathPrefix, via, shaper] of surfaces) {
+      router.post(
+        `${pathPrefix}/accounts/:id/${action}`,
+        gatedOnMultiAccount((req, res) => run(req, res, via, shaper)),
+      );
+    }
+  };
+
+  registerAccountAction(
+    "activate",
+    { v1: true },
+    async (req, res, via, shaper) =>
+      runAccountAction(req, res, "activate", via, shaper, async (id, fail) => {
+        const outcome = await activateAccount(id, hooks, via);
+        if (!outcome.ok) {
+          // Both surfaces report failures with code "server_error":
+          // activation is an account-state mutation the caller cannot
+          // repair client-side, so no finer-grained error code is owed.
+          fail(outcome.status, outcome.error, "server_error");
+          return undefined;
+        }
+        return { activeId: id };
+      }),
   );
 
-  router.post(
-    "/auth/accounts/:id/rename",
-    gatedOnMultiAccount(async (req, res) => {
-      const id = String(req.params.id ?? "");
-      const label = typeof req.body?.label === "string" ? req.body.label : "";
+  registerAccountAction("rename", { v1: true }, async (req, res, via, shaper) =>
+    runAccountAction(req, res, "rename", via, shaper, async (id, fail) => {
       if (!hooks.onAccountRenamed) {
-        res
-          .status(500)
-          .json({ error: "Account rename is not wired on this server" });
-        return;
+        fail(500, "Account rename is not wired on this server");
+        return undefined;
       }
-      try {
-        const finalLabel = await hooks.onAccountRenamed(id, label);
-        res.json({ success: true, id, label: finalLabel });
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Account rename failed";
-        logger.error({ error, accountId: id }, "Account rename failed");
-        res.status(400).json({ error: message });
-      }
+      const label = typeof req.body?.label === "string" ? req.body.label : "";
+      return {
+        id,
+        label: await hooks.onAccountRenamed(id, label),
+      };
     }),
   );
 
-  router.post(
-    "/auth/accounts/:id/reorder",
-    gatedOnMultiAccount(async (req, res) => {
-      const id = String(req.params.id ?? "");
-      const delta =
-        req.body?.delta === -1 || req.body?.delta === "-1"
-          ? -1
-          : req.body?.delta === 1 || req.body?.delta === "1"
-            ? 1
-            : 0;
-      if (delta === 0) {
-        res.status(400).json({ error: "delta must be -1 or 1" });
-        return;
-      }
-      if (!hooks.onAccountReordered) {
-        res
-          .status(500)
-          .json({ error: "Account reorder is not wired on this server" });
-        return;
-      }
-      try {
+  registerAccountAction(
+    "reorder",
+    { v1: true },
+    async (req, res, via, shaper) =>
+      runAccountAction(req, res, "reorder", via, shaper, async (id, fail) => {
+        const delta =
+          req.body?.delta === -1 || req.body?.delta === "-1"
+            ? -1
+            : req.body?.delta === 1 || req.body?.delta === "1"
+              ? 1
+              : 0;
+        if (delta === 0) {
+          fail(400, "delta must be -1 or 1");
+          return undefined;
+        }
+        if (!hooks.onAccountReordered) {
+          fail(500, "Account reorder is not wired on this server");
+          return undefined;
+        }
         await hooks.onAccountReordered(id, delta);
-        res.json({ success: true, id, delta });
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Account reorder failed";
-        logger.error({ error, accountId: id }, "Account reorder failed");
-        res.status(400).json({ error: message });
+        return { id, delta };
+      }),
+  );
+
+  registerAccountAction("primary", {}, async (req, res, via, shaper) =>
+    runAccountAction(req, res, "primary", via, shaper, async (id, fail) => {
+      if (!hooks.setAccountPrimary) {
+        fail(500, "Account home selection is not wired on this server");
+        return undefined;
       }
+      await hooks.setAccountPrimary(id);
+      return { id };
+    }),
+  );
+
+  // Serve (bucket routing only): move per-tier serving POINTERS — the
+  // pointer-turn of the activate route. Account routing refuses: the
+  // whole-account swap there is a session reboot, never a pointer move,
+  // so a serve call is a mode error with a clear message (400, not 500).
+  registerAccountAction("serve", {}, async (req, res, via, shaper) =>
+    runAccountAction(req, res, "serve", via, shaper, async (id, fail) => {
+      const multiAccount = safeConfig(() => getMultiAccountConfig(), null);
+      if (!multiAccount?.enabled || multiAccount.routing !== "bucket") {
+        fail(400, "serve requires bucket routing");
+        return undefined;
+      }
+      const raw = Array.isArray(req.body?.buckets)
+        ? (req.body.buckets as unknown[])
+        : [];
+      const buckets = [
+        ...new Set(
+          raw.filter((b): b is "max" | "lite" => b === "max" || b === "lite"),
+        ),
+      ];
+      if (!buckets.length) {
+        fail(400, 'buckets must be a non-empty subset of ["max", "lite"]');
+        return undefined;
+      }
+      if (!hooks.serveAccount) {
+        fail(500, "Account serving is not wired on this server");
+        return undefined;
+      }
+      await hooks.serveAccount(id, buckets);
+      return { id, buckets };
+    }),
+  );
+
+  registerAccountAction("remove", {}, async (req, res, via, shaper) =>
+    runAccountAction(req, res, "remove", via, shaper, async (id, fail) => {
+      const outcome = await removeAccount(id, hooks, via);
+      if (!outcome.ok) {
+        fail(outcome.status, outcome.error ?? "Account removal failed");
+        return undefined;
+      }
+      return { activeId: outcome.activeId };
     }),
   );
 
@@ -1131,21 +1315,21 @@ export function createAuthRouter(
         }
         floors[bucket] = num;
       }
-      if (!hooks.setAccountFloors) {
-        res
-          .status(500)
-          .json({ error: "Account floors are not wired on this server" });
-        return;
-      }
-      try {
-        await hooks.setAccountFloors(id, floors);
-        res.json({ success: true, id, floors });
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Account floors save failed";
-        logger.error({ error, accountId: id }, "Account floors save failed");
-        res.status(400).json({ error: message });
-      }
+      await runAccountAction(
+        req,
+        res,
+        "floors",
+        "POST /auth",
+        flatError,
+        async (_id, fail) => {
+          if (!hooks.setAccountFloors) {
+            fail(500, "Account floors are not wired on this server");
+            return undefined;
+          }
+          await hooks.setAccountFloors(String(req.params.id ?? ""), floors);
+          return { id: String(req.params.id ?? ""), floors };
+        },
+      );
     },
   );
 
@@ -1155,72 +1339,26 @@ export function createAuthRouter(
   router.post(
     "/auth/accounts/:id/failover",
     async (req: Request, res: Response) => {
-      const id = String(req.params.id ?? "");
-      if (typeof req.body?.enabled !== "boolean") {
-        res.status(400).json({ error: "enabled must be a boolean" });
-        return;
-      }
-      if (!hooks.setAccountFailover) {
-        res.status(500).json({
-          error: "Account failover opt-out is not wired on this server",
-        });
-        return;
-      }
-      try {
-        await hooks.setAccountFailover(id, req.body.enabled);
-        res.json({ success: true, id, enabled: req.body.enabled });
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "Account failover opt-out failed";
-        logger.error(
-          { error, accountId: id },
-          "Account failover opt-out failed",
-        );
-        res.status(400).json({ error: message });
-      }
+      await runAccountAction(
+        req,
+        res,
+        "failover",
+        "POST /auth",
+        flatError,
+        async (id, fail) => {
+          if (typeof req.body?.enabled !== "boolean") {
+            fail(400, "enabled must be a boolean");
+            return undefined;
+          }
+          if (!hooks.setAccountFailover) {
+            fail(500, "Account failover opt-out is not wired on this server");
+            return undefined;
+          }
+          await hooks.setAccountFailover(id, req.body.enabled);
+          return { id, enabled: req.body.enabled };
+        },
+      );
     },
-  );
-
-  router.post(
-    "/auth/accounts/:id/primary",
-    gatedOnMultiAccount(async (req: Request, res: Response) => {
-      const id = String(req.params.id ?? "");
-      if (!hooks.setAccountPrimary) {
-        res.status(500).json({
-          error: "Account home selection is not wired on this server",
-        });
-        return;
-      }
-      try {
-        await hooks.setAccountPrimary(id);
-        res.json({ success: true, id });
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "Setting the default account failed";
-        logger.error(
-          { error, accountId: id },
-          "Setting default account failed",
-        );
-        res.status(400).json({ error: message });
-      }
-    }),
-  );
-
-  router.post(
-    "/auth/accounts/:id/remove",
-    gatedOnMultiAccount(async (req, res) => {
-      const id = String(req.params.id ?? "");
-      const outcome = await removeAccount(id, hooks, "POST /auth");
-      if (outcome.ok) {
-        res.json({ success: true, activeId: outcome.activeId });
-      } else {
-        res.status(outcome.status).json({ error: outcome.error });
-      }
-    }),
   );
 
   router.get(
@@ -1252,91 +1390,6 @@ export function createAuthRouter(
             type: "server_error",
           },
         });
-      }
-    }),
-  );
-
-  router.post(
-    "/v1/auth/accounts/:id/activate",
-    gatedOnMultiAccount(async (req, res) => {
-      const id = String(req.params.id ?? "");
-      const outcome = await activateAccount(id, hooks, "POST /v1");
-      if (outcome.ok) {
-        res.json({ success: true, activeId: id });
-      } else {
-        res
-          .status(outcome.status)
-          .json({ error: { message: outcome.error, type: "server_error" } });
-      }
-    }),
-  );
-
-  router.post(
-    "/v1/auth/accounts/:id/rename",
-    gatedOnMultiAccount(async (req, res) => {
-      const id = String(req.params.id ?? "");
-      const label = typeof req.body?.label === "string" ? req.body.label : "";
-      if (!hooks.onAccountRenamed) {
-        res.status(500).json({
-          error: {
-            message: "Account rename is not wired on this server",
-            type: "server_error",
-          },
-        });
-        return;
-      }
-      try {
-        const finalLabel = await hooks.onAccountRenamed(id, label);
-        res.json({ success: true, id, label: finalLabel });
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Account rename failed";
-        logger.error({ error, accountId: id }, "Account rename failed");
-        res
-          .status(400)
-          .json({ error: { message, type: "invalid_request_error" } });
-      }
-    }),
-  );
-
-  router.post(
-    "/v1/auth/accounts/:id/reorder",
-    gatedOnMultiAccount(async (req, res) => {
-      const id = String(req.params.id ?? "");
-      const delta =
-        req.body?.delta === -1 || req.body?.delta === "-1"
-          ? -1
-          : req.body?.delta === 1 || req.body?.delta === "1"
-            ? 1
-            : 0;
-      if (delta === 0) {
-        res.status(400).json({
-          error: {
-            message: "delta must be -1 or 1",
-            type: "invalid_request_error",
-          },
-        });
-        return;
-      }
-      if (!hooks.onAccountReordered) {
-        res.status(500).json({
-          error: {
-            message: "Account reorder is not wired on this server",
-            type: "server_error",
-          },
-        });
-        return;
-      }
-      try {
-        await hooks.onAccountReordered(id, delta);
-        res.json({ success: true, id, delta });
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Account reorder failed";
-        logger.error({ error, accountId: id }, "Account reorder failed");
-        res
-          .status(400)
-          .json({ error: { message, type: "invalid_request_error" } });
       }
     }),
   );
@@ -1444,11 +1497,6 @@ export function createAuthRouter(
     });
   });
 
-  // Quota-live endpoint: returns fresh bar HTML per account so the client
-  // can swap it in without a reload (floor inputs keep focus). An activeId
-  // change reloads the page once (the fragment cannot express which card
-  // is active).
-
   router.get("/auth/quota-live", async (req: Request, res: Response) => {
     if (!deps.authManager?.getProvider().isValid()) {
       res.status(401).json({ error: "not authenticated" });
@@ -1456,19 +1504,14 @@ export function createAuthRouter(
     }
     const accounts = await listKnownAccounts(hooks);
     const activeId = await currentActiveId(hooks);
-    const barHtml = (
-      snap: ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>> | null,
-    ) =>
-      snap
-        ? quotaBar("Max", snap.buckets.max) +
-          quotaBar("Lite", snap.buckets.lite) +
-          quotaBar("Images", snap.buckets.images)
-        : "";
+    const snapOf = (id: string) =>
+      hooks.accountQuota ? hooks.accountQuota(id) : null;
     res.json({
       activeId,
       accounts: accounts.map((a) => ({
         id: a.id,
-        bars: hooks.accountQuota ? barHtml(hooks.accountQuota(a.id)) : "",
+        bars: renderBars(snapOf(a.id)),
+        chip: lastCheckChip(snapOf(a.id)),
       })),
     });
   });

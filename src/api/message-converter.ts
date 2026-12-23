@@ -10,6 +10,7 @@ import { Role } from "../lumo-client/index.js";
 import {
   addToolNameToFunctionOutput,
   flattenToolItem,
+  isSyntheticCallId,
   resolveClientToolName,
 } from "./tools/call-id.js";
 import { type MessageForStore } from "src/conversations/types.js";
@@ -115,7 +116,18 @@ export function convertToolMessage(
   const converted: MessageForStore[] = [];
   for (const turn of items) {
     if (turn.role === "tool_call") {
-      converted.push({ role: Role.ToolCall, content: turn.content });
+      // Keep the callId on the stored row (symmetry with tool_result below):
+      // call_id-keyed semanticIds dedupe replayed calls precisely instead
+      // of falling back to content hashes that collide across tools.
+      // Synthetic (lumo-box-minted) ids dedup nothing — omit them, matching
+      // their omission from the wire frame (nativeToolCallContent).
+      const rowId =
+        turn.callId && !isSyntheticCallId(turn.callId) ? turn.callId : undefined;
+      converted.push(
+        rowId
+          ? { role: Role.ToolCall, content: turn.content, id: rowId }
+          : { role: Role.ToolCall, content: turn.content },
+      );
       continue;
     }
     if (turn.role === "tool_result") {

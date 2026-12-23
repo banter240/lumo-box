@@ -13,7 +13,8 @@
 import { existsSync, renameSync, mkdirSync, rmSync, readdirSync } from "fs";
 import { dirname, join } from "path";
 import { logger } from "../../app/logger.js";
-import { authConfig } from "../../app/config.js";
+import { authConfig, getMultiAccountConfig } from "../../app/config.js";
+import { AUTH } from "../../app/const.js";
 import { resolveDataPath } from "../../app/paths.js";
 import {
   readVault,
@@ -22,9 +23,58 @@ import {
   configuredVault,
 } from "../vault/index.js";
 import type { VaultKeyConfig } from "../vault/index.js";
+import { hasProtonSyncKeys } from "../sync-capability.js";
 import type { StoredTokens } from "../types.js";
 import type { PlanName, QuotaBucketName } from "./plans.js";
 import { QUOTA_BUCKETS } from "./plans.js";
+import { isPermanentRefreshFailure } from "../token-refresh.js";
+/** Consecutive background refresh failures that trip the dead-vault
+ * circuit breaker. Two strikes: one can be a blip, two in a row while
+ * rotating tokens mean the refresh token is rotting. */
+export const DEAD_VAULT_TRIP_THRESHOLD = 2;
+/** Cooldown after a trip: the account gets ONE half-open retry after
+ * this window, then the breaker re-arms (or resets on success). */
+export const DEAD_VAULT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Dead-vault circuit breaker predicates (ONE definition — the refresh
+ * loop and the scanner roster compose these instead of re-spelling the
+ * manifest semantics).
+ */
+export function isBreakerTripped(meta: {
+  refreshFailures?: number;
+  breakerTrippedAt?: string;
+}): boolean {
+  // The timestamp IS the trip state: recordRefresh sets it when the
+  // counter crosses the threshold OR a permanent failure strikes early
+  // (count 1). Reset paths (success, re-login) delete it. Testing the
+  // counter too would miss the permanent-failure early trip, where the
+  // count legitimately sits below the threshold.
+  return !!meta.breakerTrippedAt;
+}
+
+export function isBreakerCooldownElapsed(
+  meta: {
+    breakerTrippedAt?: string;
+  },
+  now: number = Date.now(),
+): boolean {
+  if (!meta.breakerTrippedAt) return false;
+  const at = Date.parse(meta.breakerTrippedAt);
+  if (Number.isNaN(at)) return false;
+  return now - at >= DEAD_VAULT_COOLDOWN_MS;
+}
+
+export function isHalfOpenRetryInFlight(meta: {
+  breakerRetryAt?: string;
+}): boolean {
+  return !!meta.breakerRetryAt;
+}
+import {
+  moveServingPointer,
+  resolveServingMap,
+  type ServingMap,
+} from "./serving.js";
 import {
   readManifest,
   writeManifest,
@@ -50,6 +100,26 @@ export function accountIdFromTokens(tokens: StoredTokens): string {
 }
 
 /**
+ * Pick the account to boot from: prefer the requested/active id when its
+ * vault slot is readable, else the first readable slot in roster order.
+ * Null when no account has a vault on disk. Pure so the boot-on-stale-
+ * manifest fallback is testable without constructing an Application.
+ */
+export function chooseBootAccountId(
+  accounts: Pick<AccountMeta, "id">[],
+  activeId: string | null,
+  hasVault: (id: string) => boolean,
+  requestedId?: string,
+): string | null {
+  if (requestedId && hasVault(requestedId)) return requestedId;
+  if (activeId && hasVault(activeId)) return activeId;
+  for (const account of accounts) {
+    if (hasVault(account.id)) return account.id;
+  }
+  return null;
+}
+
+/**
  * Account ids become directory names. Anything outside a conservative
  * safe set is hex-encoded with a prefix so collisions remain impossible.
  */
@@ -60,6 +130,102 @@ export function sanitizeAccountId(raw: string): string {
 
 export function defaultLabelFor(id: string): string {
   return `Account ${id.slice(0, 8)}`;
+}
+
+/**
+ * Finalize freshly extracted login tokens — the ONE home for the expiry
+ * stamp + local-key fallback both login paths share (rclone paste and
+ * the desktop fork flow):
+ *
+ * - stamps expiresAt with the conservative default TTL when missing
+ *   (unified validity checking relies on it);
+ * - when the tokens carry no usable keys but a keyPassword, generates
+ *   local-only keys so persistence works without sync. Gate:
+ *   `requireProtonSyncKeys` (desktop) regenerates whenever the keys are
+ *   not REAL Proton sync keys; the default (rclone) regenerates only
+ *   when there are no userKeys at all — regenerated keys carry fresh
+ *   IDs, which would break rclone's userKey-ID lineage match.
+ *
+ * Mutates and returns the same object.
+ */
+export async function finalizeAuthTokens(
+  tokens: StoredTokens,
+  keyPassword?: string,
+  opts: { requireProtonSyncKeys?: boolean } = {},
+): Promise<StoredTokens> {
+  if (!tokens.expiresAt) {
+    tokens.expiresAt = new Date(
+      Date.now() + AUTH.DEFAULT_ACCESS_TOKEN_TTL_SEC * 1000,
+    ).toISOString();
+  }
+  const needsLocalKeys = opts.requireProtonSyncKeys
+    ? !hasProtonSyncKeys(tokens)
+    : !tokens.userKeys?.length;
+  if (needsLocalKeys && keyPassword) {
+    const { generateLocalKeys } = await import("../key-generator.js");
+    const generated = await generateLocalKeys(keyPassword);
+    tokens.userKeys = generated.userKeys;
+    tokens.masterKeys = generated.masterKeys;
+    logger.info("Generated local encryption keys (sync disabled)");
+  }
+  return tokens;
+}
+
+/**
+ * Persist extracted tokens, routing through the AccountStore — ONE home
+ * for the save+log tail every extraction path shares (rclone duplicated
+ * it for multi/single-account; desktop-login ran the same store save).
+ * Multi-account upserts into `reuseId` (rclone's uid churns per login);
+ * `legacyVault` writes the legacy vault file instead of a slot (rclone
+ * with multiAccount disabled). Disabled multi-account still routes
+ * through the store otherwise (single-account mode = the multi-account
+ * machinery with maxAccounts=1 in spirit) — the legacy vault stays a
+ * pure migration input.
+ */
+export async function persistExtractedTokens(
+  tokens: StoredTokens,
+  options: {
+    /** EXISTING account id to upsert into (uid-less methods). */
+    reuseId?: string;
+    /** Write the legacy vault file instead of a store slot. */
+    legacyVault?: boolean;
+    /** Extra structured fields for the save/complete log lines. */
+    logFields?: Record<string, unknown>;
+  } = {},
+): Promise<SaveAccountResult | { vaultPath: string }> {
+  const { reuseId, legacyVault, logFields } = options;
+  if (legacyVault) {
+    const { vaultPath, keyConfig } = configuredVault();
+    await writeVault(vaultPath, tokens, keyConfig);
+    logger.info({ vaultPath, ...logFields }, "Tokens saved to encrypted vault");
+    logger.info(
+      {
+        uid: tokens.uid.slice(0, 12) + "...",
+        hasKeyPassword: !!tokens.keyPassword,
+        ...logFields,
+      },
+      "Extraction complete",
+    );
+    return { vaultPath };
+  }
+  const multiAccount = getMultiAccountConfig();
+  const store = new AccountStore(
+    multiAccount.enabled ? multiAccount.maxAccounts : 1,
+  );
+  const result = await store.saveAccount(tokens, reuseId);
+  logger.info(
+    { accountId: result.id, ...logFields },
+    "Tokens saved to encrypted vault",
+  );
+  logger.info(
+    {
+      uid: tokens.uid.slice(0, 12) + "...",
+      hasKeyPassword: !!tokens.keyPassword,
+      ...logFields,
+    },
+    "Extraction complete",
+  );
+  return result;
 }
 
 export interface AccountStorePaths {
@@ -216,6 +382,14 @@ export class AccountStore {
     return manifest.activeId;
   }
 
+  /** Fully derived serving map (absent/partial keys collapse to activeId —
+   * account semantics). One read point for pointer resolution. */
+  async getServingMap(): Promise<ServingMap> {
+    await this.ensureMigrated();
+    const manifest = readManifest(this.paths.manifestPath) ?? emptyManifest();
+    return resolveServingMap(manifest.serving, manifest.activeId);
+  }
+
   /**
    * Upsert by account id: a re-login of the same account rotates its
    * tokens in place, never duplicates. New account + full cap ->
@@ -249,8 +423,6 @@ export class AccountStore {
 
       if (!existing) {
         manifest.accounts.push(this.manifestEntryFromTokens(id, tokens));
-        // First account ever stored must become the active one; the
-        // boot path resolves the session through activeId.
         if (!manifest.activeId) {
           manifest.activeId = id;
         }
@@ -258,6 +430,12 @@ export class AccountStore {
         existing.method = tokens.method;
         existing.lastRefreshAt = tokens.extractedAt;
         delete existing.lastRefreshFailure;
+        // Re-login (upsert path): fresh tokens prove the vault is alive.
+        // The dead-vault breaker resets IMMEDIATELY — the counter must
+        // never outlive its evidence.
+        delete existing.refreshFailures;
+        delete existing.breakerTrippedAt;
+        delete existing.breakerRetryAt;
       }
 
       const slotPath = this.vaultPathFor(id);
@@ -290,6 +468,14 @@ export class AccountStore {
       if (manifest.activeId === id) {
         manifest.activeId = remaining[0]?.id ?? null;
       }
+      // Per-tier pointers must never dangle on a removed account; a
+      // removed holder falls back to the (possibly reassigned) home.
+      if (manifest.serving) {
+        for (const bucket of QUOTA_BUCKETS) {
+          if (manifest.serving[bucket] === id) delete manifest.serving[bucket];
+        }
+        if (Object.keys(manifest.serving).length === 0) delete manifest.serving;
+      }
       writeManifest(this.paths.manifestPath, manifest);
       logger.info({ accountId: id }, "Account deleted");
     });
@@ -308,37 +494,90 @@ export class AccountStore {
     });
   }
 
+  /** Move the per-tier serving pointer for one bucket. Single mutation
+   * path for bucket routing (auth.multiAccount.routing: "bucket") — the
+   * pure reducer decides what the move means; persistence and logging
+   * live here. Account-mode callers never invoke this (their activate()
+   * write keeps the all-equal invariant automatically). */
+  async activateServing(bucket: QuotaBucketName, id: string): Promise<void> {
+    await this.enqueue(async () => {
+      await this.ensureMigrated();
+      const manifest = readManifest(this.paths.manifestPath);
+      if (!manifest || !manifest.accounts.some((a) => a.id === id)) {
+        throw new Error(`Unknown account: ${id}`);
+      }
+      const next = moveServingPointer("bucket", bucket, id, {
+        serving: resolveServingMap(manifest.serving, manifest.activeId),
+        activeId: manifest.activeId,
+      });
+      manifest.serving = next.serving as Partial<
+        Record<QuotaBucketName, string>
+      >;
+      if (manifest.activeId === null && next.serving[bucket] === null) {
+        manifest.activeId = id;
+      }
+      writeManifest(this.paths.manifestPath, manifest);
+      logger.info({ bucket, accountId: id }, "Serving pointer moved");
+    });
+  }
+
+  /**
+   * Shared manifest-mutation skeleton: serialize → migrate → read → find
+   * the entry (throw on unknown id unless `missingOk`) → mutate → write
+   * back → optional log. Every single-field manifest mutation goes
+   * through here.
+   */
+  private async withManifestEntry<T>(
+    id: string,
+    mutate: (entry: AccountMeta, manifest: AccountsManifest) => T,
+    log?: (result: T) => { message: string; fields: Record<string, unknown> },
+    opts: { missingOk?: boolean; skipMigration?: boolean } = {},
+  ): Promise<T> {
+    return this.enqueue(async () => {
+      if (!opts.skipMigration) await this.ensureMigrated();
+      const manifest = readManifest(this.paths.manifestPath);
+      const entry = manifest?.accounts.find((a) => a.id === id);
+      if (!entry) {
+        if (opts.missingOk) return undefined as T;
+        throw new Error(`Unknown account: ${id}`);
+      }
+      const result = mutate(entry, manifest!);
+      writeManifest(this.paths.manifestPath, manifest!);
+      if (log) {
+        const { message, fields } = log(result);
+        logger.info({ accountId: id, ...fields }, message);
+      }
+      return result;
+    });
+  }
+
   /**
    * Rename an account: cosmetic label only (ids/slots/vaults never
    * change — the id is directory name, key material and metric label).
    */
   async renameAccount(id: string, rawLabel: string): Promise<string> {
-    return this.enqueue(async () => {
-      await this.ensureMigrated();
-      const manifest = readManifest(this.paths.manifestPath);
-      const entry = manifest?.accounts.find((a) => a.id === id);
-      if (!entry) throw new Error(`Unknown account: ${id}`);
-      const label = rawLabel.trim().slice(0, 60);
-      if (!label) throw new Error("Account label must not be empty");
-      entry.label = label;
-      writeManifest(this.paths.manifestPath, manifest!);
-      logger.info({ accountId: id, label }, "Account renamed");
-      return label;
-    });
+    return this.withManifestEntry(
+      id,
+      (entry) => {
+        const label = rawLabel.trim().slice(0, 60);
+        if (!label) throw new Error("Account label must not be empty");
+        entry.label = label;
+        return label;
+      },
+      (label) => ({ message: "Account renamed", fields: { label } }),
+    );
   }
 
   /** Set the plan on an account (manifest metadata only). Unknown ids
    * and invalid plan names are refused. */
   async setAccountPlan(id: string, plan: PlanName): Promise<void> {
-    return this.enqueue(async () => {
-      await this.ensureMigrated();
-      const manifest = readManifest(this.paths.manifestPath);
-      const entry = manifest?.accounts.find((a) => a.id === id);
-      if (!entry) throw new Error(`Unknown account: ${id}`);
-      entry.plan = plan;
-      writeManifest(this.paths.manifestPath, manifest!);
-      logger.info({ accountId: id, plan }, "Account plan set");
-    });
+    await this.withManifestEntry(
+      id,
+      (entry) => {
+        entry.plan = plan;
+      },
+      () => ({ message: "Account plan set", fields: { plan } }),
+    );
   }
 
   /** Set per-bucket reservation floors: quota at or below these counts as
@@ -356,35 +595,31 @@ export class AccountStore {
         clean[bucket] = value;
       }
     }
-    return this.enqueue(async () => {
-      await this.ensureMigrated();
-      const manifest = readManifest(this.paths.manifestPath);
-      const entry = manifest?.accounts.find((a) => a.id === id);
-      if (!entry) throw new Error(`Unknown account: ${id}`);
-      entry.floors = clean;
-      writeManifest(this.paths.manifestPath, manifest!);
-      logger.info({ accountId: id, floors: clean }, "Account floors set");
-    });
+    await this.withManifestEntry(
+      id,
+      (entry) => {
+        entry.floors = clean;
+      },
+      () => ({ message: "Account floors set", fields: { floors: clean } }),
+    );
   }
 
   /** Failover opt-out: false excludes this account from the failover
    * rotation and the re-probe recovery hunt. undefined = enabled. */
   async setAccountFailover(id: string, enabled: boolean): Promise<void> {
     const flag = enabled === true;
-    return this.enqueue(async () => {
-      await this.ensureMigrated();
-      const manifest = readManifest(this.paths.manifestPath);
-      const entry = manifest?.accounts.find((a) => a.id === id);
-      if (!entry) throw new Error(`Unknown account: ${id}`);
-      // Drop the key when (re-)enabled so the manifest stays minimal.
-      if (flag) delete entry.failover;
-      else entry.failover = false;
-      writeManifest(this.paths.manifestPath, manifest!);
-      logger.info(
-        { accountId: id, failover: flag },
-        "Account failover participation set",
-      );
-    });
+    await this.withManifestEntry(
+      id,
+      (entry) => {
+        // Drop the key when (re-)enabled so the manifest stays minimal.
+        if (flag) delete entry.failover;
+        else entry.failover = false;
+      },
+      () => ({
+        message: "Account failover participation set",
+        fields: { failover: flag },
+      }),
+    );
   }
 
   /** Move an account within the roster; the order decides which account
@@ -412,21 +647,20 @@ export class AccountStore {
    * and the balanced drain's endpoint. Exactly one account may carry
    * the flag — setting it clears the previous holder. */
   async setAccountPrimary(id: string): Promise<void> {
-    return this.enqueue(async () => {
-      await this.ensureMigrated();
-      const manifest = readManifest(this.paths.manifestPath);
-      const entry = manifest?.accounts.find((a) => a.id === id);
-      if (!entry) throw new Error(`Unknown account: ${id}`);
-      for (const a of manifest!.accounts) {
-        if (a.id === id) a.primary = true;
-        else delete a.primary;
-      }
-      writeManifest(this.paths.manifestPath, manifest!);
-      logger.info(
-        { accountId: id },
-        "Account set as home (primary failover target)",
-      );
-    });
+    await this.withManifestEntry(
+      id,
+      (entry, manifest) => {
+        for (const a of manifest.accounts) {
+          if (a.id === id) a.primary = true;
+          else delete a.primary;
+        }
+        void entry;
+      },
+      () => ({
+        message: "Account set as home (primary failover target)",
+        fields: {},
+      }),
+    );
   }
 
   async activeVaultPath(): Promise<string | null> {
@@ -448,27 +682,141 @@ export class AccountStore {
     return readVault(path, this.keyConfig());
   }
 
+  /** True when the account's vault slot file exists on disk. */
+  hasVault(id: string): boolean {
+    return existsSync(this.vaultPathFor(id));
+  }
+
+  /**
+   * Drop manifest entries whose vault slot file is gone (e.g. the active
+   * account's vault was deleted by invalidateSession, or a slot dir was
+   * removed by hand). Keeps activeId on a remaining account and clears
+   * per-tier serving pointers that would dangle. Returns removed ids.
+   */
+  async pruneDeadAccounts(): Promise<string[]> {
+    return this.enqueue(async () => {
+      await this.ensureMigrated();
+      const manifest = readManifest(this.paths.manifestPath);
+      if (!manifest) return [];
+      const alive = manifest.accounts.filter((a) =>
+        existsSync(this.vaultPathFor(a.id)),
+      );
+      const dead = manifest.accounts.filter(
+        (a) => !existsSync(this.vaultPathFor(a.id)),
+      );
+      if (dead.length === 0) return [];
+      manifest.accounts = alive;
+      if (manifest.activeId && !alive.some((a) => a.id === manifest.activeId)) {
+        manifest.activeId = alive[0]?.id ?? null;
+      }
+      if (manifest.serving) {
+        for (const bucket of QUOTA_BUCKETS) {
+          const holder = manifest.serving[bucket];
+          if (holder && !alive.some((a) => a.id === holder)) {
+            delete manifest.serving[bucket];
+          }
+        }
+        if (Object.keys(manifest.serving).length === 0) delete manifest.serving;
+      }
+      writeManifest(this.paths.manifestPath, manifest);
+      logger.warn(
+        { removed: dead.map((a) => a.id), activeId: manifest.activeId },
+        "Pruned accounts with missing vault slots",
+      );
+      return dead.map((a) => a.id);
+    });
+  }
+
   /**
    * Record the outcome of a background refresh in manifest metadata.
    * Failures never delete an inactive account's vault; deletion only
    * happens on explicit user action.
+   *
+   * Dead-vault circuit breaker bookkeeping: consecutive failures count
+   * up (trip at DEAD_VAULT_TRIP_THRESHOLD), success resets everything.
+   * A permanent-failure signal trips EARLY — Proton already declared
+   * the token unusable, waiting for the second strike is theater.
    */
   async recordRefresh(
     id: string,
     ok: boolean,
     failure?: string,
   ): Promise<void> {
-    await this.enqueue(async () => {
-      const manifest = readManifest(this.paths.manifestPath);
-      const entry = manifest?.accounts.find((a) => a.id === id);
-      if (!entry) return;
-      entry.lastRefreshAt = new Date().toISOString();
-      if (ok) {
-        delete entry.lastRefreshFailure;
-      } else {
-        entry.lastRefreshFailure = failure ?? "unknown error";
-      }
-      writeManifest(this.paths.manifestPath, manifest!);
-    });
+    const permanentlyDead =
+      !ok &&
+      failure !== undefined &&
+      isPermanentRefreshFailure(new Error(failure));
+    await this.withManifestEntry(
+      id,
+      (entry) => {
+        entry.lastRefreshAt = new Date().toISOString();
+        if (ok) {
+          delete entry.lastRefreshFailure;
+          delete entry.refreshFailures;
+          delete entry.breakerTrippedAt;
+          delete entry.breakerRetryAt;
+        } else {
+          entry.lastRefreshFailure = failure ?? "unknown error";
+          entry.refreshFailures = (entry.refreshFailures ?? 0) + 1;
+          delete entry.breakerRetryAt;
+          if (
+            permanentlyDead ||
+            entry.refreshFailures >= DEAD_VAULT_TRIP_THRESHOLD
+          ) {
+            // A failed half-open retry re-trips with a FRESH cooldown:
+            // the old breakerTrippedAt is already cooldown-elapsed, so
+            // keeping it would immediately grant the next half-open
+            // probe and the breaker would never actually hold. Guarantee
+            // strict monotonicity: when Date.now() yields the same
+            // millisecond as the previous trip, bump by 1ms so the new
+            // stamp always lands after the old one.
+            const now = Date.now();
+            const prevAt = Date.parse(entry.breakerTrippedAt ?? "");
+            entry.breakerTrippedAt = new Date(
+              Math.max(now, Number.isNaN(prevAt) ? now : prevAt + 1),
+            ).toISOString();
+            logger.warn(
+              { accountId: id, failures: entry.refreshFailures },
+              permanentlyDead
+                ? "Circuit breaker tripped (permanent refresh failure)"
+                : "Circuit breaker tripped (consecutive refresh failures)",
+            );
+          }
+        }
+      },
+      undefined,
+      // Background refresh bookkeeping predates the migration gate and
+      // tolerates a missing entry/manifest; keep that leniency.
+      { missingOk: true, skipMigration: true },
+    );
+  }
+
+  /** Stamp the single half-open retry lease (breaker cooldown elapsed):
+   * one probe is granted, no second one before its outcome lands. */
+  async stampHalfOpenRetry(id: string): Promise<void> {
+    await this.withManifestEntry(
+      id,
+      (entry) => {
+        entry.breakerRetryAt = new Date().toISOString();
+      },
+      undefined,
+      { missingOk: true, skipMigration: true },
+    );
+  }
+
+  /** Clear the dead-vault breaker state for one account. The re-login
+   * path (saveAccount upsert) calls this: fresh tokens prove the vault
+   * is alive, the counter must never outlive its evidence. */
+  async clearRefreshBreaker(id: string): Promise<void> {
+    await this.withManifestEntry(
+      id,
+      (entry) => {
+        delete entry.refreshFailures;
+        delete entry.breakerTrippedAt;
+        delete entry.breakerRetryAt;
+      },
+      undefined,
+      { missingOk: true, skipMigration: true },
+    );
   }
 }

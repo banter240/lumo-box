@@ -36,10 +36,45 @@ export const OPENAI_ERROR_TYPE_RATE_LIMIT = "rate_limit_error" as const;
 
 export const FAILOVER_RETRY_DELAY_MS = 2_000;
 
+/** Proton hysteresis after a quota wall: upstream keeps refusing writes
+ * for roughly another margin above the wall even once remaining climbs
+ * past it. Every "may this bucket serve again" decision (floor
+ * pre-flight, live probes, locked-account admission) therefore requires
+ * the reservation floor PLUS this margin before the bucket counts as
+ * usable. Floors stay hard floors; the margin is Proton's, not ours. */
+export const UPSTREAM_WRITE_MARGIN = 30;
+
 /** Human-facing quota exhaustion message. */
 export const QUOTA_EXHAUSTED_MESSAGE =
   "Lumo quota exhausted for this limit period (upstream unavailable_limit_reached). " +
   "Wait for the limit window to reset before retrying.";
+
+/** Desktop wire identity (single source of truth).
+ *
+ * The real Lumo Desktop identifies itself as `<platform>-lumo@<version>`
+ * (Rust browser_login.rs: PLATFORM_CLIENT_ID = macos/windows/linux-lumo,
+ * version from the Cargo package version). The vendored mirror sends
+ * `web-lumo@5.0.0+<LUMO_DESKTOP_VERSION>` — the WEB app identity — when no
+ * env var is injected. Deployment files (Dockerfile/compose/env.example)
+ * carry this default; the mirror itself is never edited (vendored).
+ *
+ * Keep in sync with the desktop pin in scripts/upstream/ when syncing. */
+export const DESKTOP_APP_VERSION = "0.5.12" as const;
+
+/** Platform client id, mirroring desktop's PLATFORM_CLIENT_ID
+ * (browser_login.rs:28-34: macos-lumo / windows-lumo / linux-lumo). Used for
+ * the sign-in reserve header and the desktop-login fork's child client id. */
+export function platformClientId(): string {
+  if (process.platform === "darwin") return "macos-lumo";
+  if (process.platform === "win32") return "windows-lumo";
+  return "linux-lumo";
+}
+
+/** `x-pm-appversion` the desktop app sends when reserving its sign-in fork:
+ * `<platform>-lumo@<version>` — NOT the web-lumo browser identity. */
+export function desktopAppVersionHeader(): string {
+  return `${platformClientId()}@${DESKTOP_APP_VERSION}`;
+}
 
 /** Upstream SSE error `code` for a prompt that exceeds the model's
  * context window (upstream core/context-length.ts). Consumed by

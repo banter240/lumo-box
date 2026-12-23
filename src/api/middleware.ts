@@ -17,6 +17,8 @@ import {
   uiSessionCookie,
 } from "./access.js";
 import { isWebappSurfacePath } from "./routes/webapp.js";
+import { authUrl } from "./error-handler.js";
+import { escapeHtml, minimalPage } from "./web-ui.js";
 
 function isOpenUiPath(path: string): boolean {
   return (
@@ -37,15 +39,7 @@ function isOpenUiPath(path: string): boolean {
   );
 }
 
-function authUrlFromRequest(req: {
-  protocol?: string;
-  get?: (h: string) => string | undefined;
-}): string {
-  const host = req.get?.("host");
-  if (!host) return "/auth";
-  const proto = req.protocol || "http";
-  return `${proto}://${host}/auth`;
-}
+
 
 function wantsHtml(req: Request): boolean {
   return (
@@ -182,31 +176,23 @@ export function setupAuthMiddleware(
 const UI_LOGIN_PATH = "/ui-login";
 const UI_LOGOUT_PATH = "/ui-logout";
 
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
 function uiLoginPage(next: string, error?: string): string {
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Unlock lumo-box</title>
-<style>
-:root { color-scheme: light dark; }
+  const css = `:root { color-scheme: light dark; }
 body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; padding: 16px; box-sizing: border-box; }
 form { width: 100%; max-width: 22rem; display: grid; gap: 0.75rem; }
 h1 { font-size: 1.25rem; margin: 0; }
 p { margin: 0; opacity: 0.8; font-size: 0.9rem; }
 input, button { font: inherit; padding: 0.6rem 0.75rem; border-radius: 6px; }
-.err { color: #d33; opacity: 1; }
-</style></head>
-<body><form method="post" action="${UI_LOGIN_PATH}">
+.err { color: #d33; opacity: 1; }`;
+  const body = `<form method="post" action="${UI_LOGIN_PATH}">
 <h1>Unlock lumo-box</h1>
 <p>This page is only open from the machine running lumo-box. Enter the server API key to use it from this device.</p>
 ${error ? `<p class="err">${escapeHtml(error)}</p>` : ""}
 <input type="password" name="key" autocomplete="current-password" placeholder="API key" required autofocus>
 <input type="hidden" name="next" value="${escapeHtml(next)}">
 <button type="submit">Unlock</button>
-</form></body></html>`;
+</form>`;
+  return minimalPage({ title: "Unlock lumo-box", body, extraCss: css });
 }
 
 /** GET shows the unlock form; POST checks the API key and sets the UI session cookie. */
@@ -273,7 +259,7 @@ export function setupReadyMiddleware(isReady: () => boolean): RequestHandler {
     }
     return res.status(503).json({
       error: {
-        message: `Not authenticated. Open ${authUrlFromRequest(req)} in your browser and log in to Proton.`,
+        message: `Not authenticated. Open ${authUrl(req)} in your browser and log in to Proton.`,
         type: "auth_required",
       },
     });

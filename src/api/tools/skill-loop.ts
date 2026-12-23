@@ -49,7 +49,7 @@ export interface PendingSkillCall {
  * It reaches us over the client-tool channel ONLY because the cloud emits it
  * unprompted; on a headless host there is no native picker to answer it, and
  * letting it flow to the agent host surfaces as bogus
- * "Unable to load skill deep-research" errors (observed on slot-3040).
+ * "Unable to load skill deep-research" errors.
  * Returning a structured error makes the cloud fall back to our advertised
  * use_skill family within the same loop — the correct headless behavior.
  */
@@ -82,7 +82,7 @@ function isCloudNativePickerCall(call: {
  * model's picker-style first attempt (call `skill`, let the picker fill
  * the id). Forwarding it to the agent host only produces "Unable to load
  * skill ''" and a wasted cloud roundtrip before the model retries with
- * the real id (observed on slot-3040: ->Skill "" then ->Skill "memory").
+ * the real id.
  */
 function isEmptyIdSkillCall(call: {
   name: string;
@@ -210,7 +210,7 @@ export async function runSkillCalls(
     // isCloudNativePickerCall): there is no mobile composer draft to insert
     // a handle into. The structured error tells the model to use the
     // advertised use_skill family instead — it complies within the same
-    // loop (observed on slot-3040: fallback worked on the third round).
+    // loop.
     if (isCloudNativePickerCall(call)) {
       const declined = JSON.stringify({
         ok: false,

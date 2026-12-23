@@ -123,6 +123,11 @@ ENTRYPOINT ["sh", "-c", "\
 # published port works (the config default is 127.0.0.1). The web UI still
 # asks for the API key from anything that is not the container itself.
 ENV BOX_HOST=0.0.0.0
+# Desktop wire identity: without this the vendored client reports the
+# WEB app (web-lumo@5.0.0) — a browser identity that a desktop client_type
+# never produces upstream. Keep in sync with DESKTOP_APP_VERSION in
+# src/lumo-client/wire-constants.ts.
+ENV LUMO_DESKTOP_VERSION=0.5.12
 EXPOSE 3003
 
 CMD ["server"]

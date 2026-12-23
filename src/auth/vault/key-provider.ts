@@ -37,6 +37,35 @@ async function loadKeytar(): Promise<typeof import("keytar") | null> {
 
 export type KeySource = "keychain" | "file";
 
+/**
+ * Assert a candidate vault key is exactly 32 bytes (AES-256). Shared by
+ * every key load/store site — keychain reads, key-file decode and the
+ * write path all funnel through here.
+ */
+export function assertKey32(key: Buffer, what = "vault key"): void {
+  if (key.length !== 32) {
+    throw new Error(
+      `Invalid ${what} length: expected 32 bytes, got ${key.length}`,
+    );
+  }
+}
+
+/**
+ * Assert a path exists AND is a regular file. `what` names the file in
+ * the error ("Vault", "Key file"); `remedy` is the remediation line and
+ * defaults to the vault wording. Shared by readVault/writeVault
+ * (vault.ts) and the key-file read here.
+ */
+export function assertRegularFile(
+  path: string,
+  what: string,
+  remedy = `Remove ${path} and try again.`,
+): void {
+  if (!statSync(path).isFile()) {
+    throw new Error(`${what} ${path} is a directory, not a file.\n` + remedy);
+  }
+}
+
 export interface VaultKeyConfig {
   keychain: {
     service: string;
@@ -79,11 +108,7 @@ export async function getVaultKey(
       );
       if (password) {
         cachedKey = Buffer.from(password, "base64");
-        if (cachedKey.length !== 32) {
-          throw new Error(
-            `Invalid vault key length: expected 32 bytes, got ${cachedKey.length}`,
-          );
-        }
+        assertKey32(cachedKey);
         cachedSource = "keychain";
         logger.debug({ source: "keychain" }, "Vault key loaded from keychain");
         return cachedKey;
@@ -95,11 +120,7 @@ export async function getVaultKey(
         );
         if (legacy) {
           cachedKey = Buffer.from(legacy, "base64");
-          if (cachedKey.length !== 32) {
-            throw new Error(
-              `Invalid vault key length: expected 32 bytes, got ${cachedKey.length}`,
-            );
-          }
+          assertKey32(cachedKey);
           cachedSource = "keychain";
           await kt.setPassword(
             config.keychain.service,
@@ -123,16 +144,14 @@ export async function getVaultKey(
 
   // Try key file (fallback for Docker/headless)
   if (existsSync(config.keyFilePath)) {
-    // Check it's actually a file, not a directory
-    if (!statSync(config.keyFilePath).isFile()) {
-      throw new Error(
-        `Key file ${config.keyFilePath} is a directory, not a file.\n` +
-          "This usually happens when Docker creates it automatically.\n" +
-          "Remove and recreate " +
-          config.keyFilePath +
-          " to continue (see README.md).",
-      );
-    }
+    assertRegularFile(
+      config.keyFilePath,
+      "Key file",
+      "This usually happens when Docker creates it automatically.\n" +
+        "Remove and recreate " +
+        config.keyFilePath +
+        " to continue (see README.md).",
+    );
     try {
       const content = readFileSync(config.keyFilePath);
       // Support both raw binary (32 bytes) and base64 (44 chars)
@@ -142,11 +161,7 @@ export async function getVaultKey(
         // Assume base64, trim whitespace
         cachedKey = Buffer.from(content.toString("utf8").trim(), "base64");
       }
-      if (cachedKey.length !== 32) {
-        throw new Error(
-          `Invalid key file length: expected 32 bytes, got ${cachedKey.length}`,
-        );
-      }
+      assertKey32(cachedKey, "key file");
       cachedSource = "file";
       logger.debug(
         { source: "file", path: config.keyFilePath },
@@ -181,11 +196,7 @@ export async function setVaultKey(
   key: Buffer,
   config: VaultKeyConfig = getDefaultKeyConfig(),
 ): Promise<void> {
-  if (key.length !== 32) {
-    throw new Error(
-      `Invalid vault key length: expected 32 bytes, got ${key.length}`,
-    );
-  }
+  assertKey32(key);
 
   const kt = await loadKeytar();
   if (!kt) {

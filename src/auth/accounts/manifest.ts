@@ -6,15 +6,9 @@
  * half-written manifest behind.
  */
 
-import {
-  existsSync,
-  readFileSync,
-  writeFileSync,
-  renameSync,
-  mkdirSync,
-} from "fs";
-import { dirname } from "path";
+import { existsSync, readFileSync } from "fs";
 import { logger } from "../../app/logger.js";
+import { writeJsonFileAtomic } from "../../app/json-file.js";
 import type { AuthMethod } from "../types.js";
 import type { PlanName, QuotaBucketName } from "./plans.js";
 
@@ -37,6 +31,18 @@ export interface AccountMeta {
    * failover target and the re-probe hunt skips it. The ACTIVE account
    * still serves normally. Undefined = enabled (default). */
   failover?: boolean;
+  /** Consecutive background refresh failures (dead-vault circuit
+   * breaker). Reset on any successful refresh or re-login; once it
+   * reaches the trip threshold the background tickers (idle poll,
+   * hunt, inactive refresh) stand down for this account. */
+  refreshFailures?: number;
+  /** When the breaker tripped (ISO timestamp). Anchors the cooldown
+   * window; a failed half-open retry stamps it anew. */
+  breakerTrippedAt?: string;
+  /** Lease stamp for the single half-open retry granted after the
+   * cooldown — prevents a roster sweep from probing repeatedly before
+   * the outcome is recorded. */
+  breakerRetryAt?: string;
   /** Default account: the FIRST failover target whenever it is viable.
    * A failover away from the default is temporary by construction — the
    * next quota wall routes back as soon as it has quota again.
@@ -48,6 +54,11 @@ export interface AccountMeta {
 export interface AccountsManifest {
   version: 1;
   activeId: string | null;
+  /** Serving account per quota bucket (auth.multiAccount.routing:
+   * "bucket"). Absent ⇒ account semantics: every bucket serves from
+   * activeId. Written only by bucket-mode pointer moves, so default-mode
+   * manifests are byte-identical to pre-feature files. */
+  serving?: Partial<Record<QuotaBucketName, string>>;
   accounts: AccountMeta[];
 }
 
@@ -81,13 +92,8 @@ export function writeManifest(
   manifestPath: string,
   manifest: AccountsManifest,
 ): void {
-  const dir = dirname(manifestPath);
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
-  }
-  const tempPath = `${manifestPath}.tmp`;
-  writeFileSync(tempPath, JSON.stringify(manifest, null, 2), { mode: 0o600 });
-  renameSync(tempPath, manifestPath);
+  // 0o600: ids/labels only, but owner-private nonetheless.
+  writeJsonFileAtomic(manifestPath, manifest, 0o600);
   logger.debug(
     { manifestPath, accounts: manifest.accounts.length },
     "Accounts manifest written",

@@ -18,6 +18,7 @@ import {
   AccountStore,
   MaxAccountsError,
   accountIdFromTokens,
+  chooseBootAccountId,
   sanitizeAccountId,
 } from "../../src/auth/accounts/store.js";
 import { writeVault, readVault } from "../../src/auth/vault/vault.js";
@@ -244,6 +245,69 @@ describe("AccountStore.saveAccount", () => {
       store.saveAccount(tokensFor("same")),
     ]);
     expect(readManifest(manifestPath())?.accounts).toHaveLength(1);
+  });
+
+  it("pruneDeadAccounts drops entries whose vault slot is gone and promotes a healthy active", async () => {
+    scratch();
+    const store = storeFor(10);
+    await store.saveAccount(tokensFor("a"));
+    await store.saveAccount(tokensFor("b"));
+    await store.activate("a");
+    await rmSync(store.vaultPathFor("a"));
+
+    const removed = await store.pruneDeadAccounts();
+
+    expect(removed).toEqual(["a"]);
+    const manifest = readManifest(manifestPath());
+    expect(manifest?.accounts.map((x) => x.id)).toEqual(["b"]);
+    expect(manifest?.activeId).toBe("b");
+  });
+
+  it("pruneDeadAccounts clears serving pointers aimed at a dead slot", async () => {
+    scratch();
+    const store = storeFor(10);
+    await store.saveAccount(tokensFor("a"));
+    await store.saveAccount(tokensFor("b"));
+    await store.activateServing("lite", "a");
+    await rmSync(store.vaultPathFor("a"));
+
+    await store.pruneDeadAccounts();
+
+    const manifest = readManifest(manifestPath());
+    expect(manifest?.accounts.map((x) => x.id)).toEqual(["b"]);
+    expect(manifest?.serving?.lite ?? null).not.toBe("a");
+  });
+
+  it("pruneDeadAccounts is a no-op when every slot is intact", async () => {
+    scratch();
+    const store = storeFor(10);
+    await store.saveAccount(tokensFor("a"));
+    expect(await store.pruneDeadAccounts()).toEqual([]);
+    expect(await store.list()).toHaveLength(1);
+  });
+});
+
+describe("chooseBootAccountId", () => {
+  const all = (...ids: string[]) => ids.map((id) => ({ id }));
+
+  it("keeps the requested id when its vault is readable", () => {
+    expect(chooseBootAccountId(all("a", "b"), "a", (id) => id === "b", "b")).toBe("b");
+  });
+
+  it("falls back to the active id when the requested vault is gone", () => {
+    expect(chooseBootAccountId(all("a", "b"), "b", (id) => id === "b", "a")).toBe("b");
+  });
+
+  it("falls back to the first readable slot when activeId's vault is gone", () => {
+    // activeId=a whose vault.enc was deleted by invalidateSession, manifest
+    // still lists a, b, c with healthy slots.
+    expect(
+      chooseBootAccountId(all("c", "a", "b"), "a", (id) => id !== "a"),
+    ).toBe("c");
+  });
+
+  it("returns null when no account has a readable vault", () => {
+    expect(chooseBootAccountId(all("a", "b"), "a", () => false)).toBeNull();
   });
 });
 

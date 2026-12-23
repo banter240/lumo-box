@@ -40,3 +40,6 @@ opencode.jsonc
 
 # AI workspace (not project source)
 .lumo
+
+# Git worktrees (local checkouts, never push them)
+.worktrees/

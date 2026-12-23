@@ -24,6 +24,7 @@ import type {
 import type { LumoClientType } from "@lumo/types-api.js";
 import { logger } from "../app/logger.js";
 import { getMetrics } from "../app/metrics.js";
+import { TOOL_BOUNCE } from "../app/const.js";
 import {
   Role,
   type AesGcmCryptoKey,
@@ -54,7 +55,6 @@ import {
   resolveRequestBudget,
 } from "./request-budget.js";
 import {
-  buildChatCompletionsBody,
   LUMO_CHAT_ENDPOINT,
   type LumoCompletionTarget,
   type FunctionTool,
@@ -63,14 +63,17 @@ import { decryptToolCallFrame } from "../proton/tool-call-frame.js";
 import { V2StreamProcessor } from "../proton/chat-completions-stream.js";
 import { selectNativeTools } from "./native-tools.js";
 import {
-  backoffSleep,
+  backoffThenRetry,
   classifyTurnPacing,
-  computeRetryDelay,
-  noteResponseVolume,
+  noteResponseVolumeLane,
   paceOutgoingRequest,
   type PacingPlan,
 } from "./pacer.js";
 import { fromWireToolName } from "../api/tools/agent-skill-alias.js";
+import {
+  buildDesktopAliasReverseMap,
+  fromDesktopWireName,
+} from "../api/tools/desktop-tool-alias.js";
 import {
   getInstructionsConfig,
   getServerInstructionsConfig,
@@ -116,7 +119,22 @@ import {
 import { compactTurns } from "./compaction.js";
 import { persistGeneratedImage } from "../app/generated-images.js";
 import { dropCollidingClientTools, hasHostWebTools } from "./native-tools.js";
-import { detectRepeatedToolCall, buildStuckWarning } from "./repeat-guard.js";
+import {
+  detectRepeatedToolCall,
+  buildStuckWarning,
+  detectNearRepeatedToolCall,
+  buildNearRepeatWarning,
+  detectRepeatedFamily,
+  buildFamilyBreakerResult,
+  buildFamilyStuckWarning,
+  NEAR_FAMILY_BREAKER_THRESHOLD,
+  BREAKER_ESCALATION_LEVEL,
+  shouldBreakRepetition,
+  buildBreakerResult,
+  countTrailingToolRounds,
+  buildRoundFuseResult,
+  ROUND_FUSE_LIMIT,
+} from "./repeat-guard.js";
 
 /** Native image tool arguments (describe/edit take an image_id) written as text. */
 const IMAGE_ARGS_AS_TEXT_RE = /"image_id"\s*:\s*"/;
@@ -179,7 +197,7 @@ function buildBounceInstruction(toolCall: ParsedToolCall): string {
 // Wire-string constants (finish states, error codes, retry regexes) live in
 // ./wire-constants.js — one reviewable place for everything matched on the wire.
 
-/** Observed server-side completion cap (slot-3023 log, 2026-12-12: two
+/** Observed server-side completion cap (server log, 2026-12-12: two
  * generations ended at exactly 16384 completion_tokens with
  * reasoning_tokens >= 16331 and 0-162 chars of visible reply). The cap
  * counts ALL output tokens of one completion — reasoning, visible text
@@ -199,6 +217,18 @@ const OUTPUT_TOKEN_CAP = 16384;
  * merely fails to phrase, so the guard never hard-stops.
  */
 const stuckEscalation = new Map<string, number>();
+
+/**
+ * Index of the LAST tool-result turn in a copy (native Role.ToolResult).
+ * -1 = none found (e.g. legacy wrapped shape). Used by the repetition
+ * breaker to know where its refusal turn attaches.
+ */
+function findLastToolResultIndex(turns: Turn[]): number {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (turns[i].role === Role.ToolResult) return i;
+  }
+  return -1;
+}
 
 /** Cap-hit bounce instruction: demands a compressed final answer, not a
  * continuation of the overlong turn that exhausted the budget. */
@@ -241,6 +271,30 @@ function buildAnnounceBounceInstruction(): string {
   );
 }
 
+/** Clean output-cap hit: the cap fired on a "stop" completion that carries
+ * no tool traffic (misrouted or native tool calls need their own handling). */
+function hitCleanOutputCap(main: CompletionResult): boolean {
+  return (
+    Boolean(main.outputCapHit) &&
+    main.finishState === "stop" &&
+    main.native.clientToolCalls.length === 0 &&
+    !main.native.toolCall
+  );
+}
+
+function capHitDebugLog(
+  conversationId: string | undefined,
+  main: CompletionResult,
+) {
+  return {
+    conversationId,
+    completionTokens: main.usage?.completion_tokens,
+    reasoningTokens: main.usage?.completion_tokens_details?.reasoning_tokens,
+    reasoningPresent: Boolean(main.reasoning),
+    contentLength: main.content.length,
+  };
+}
+
 /** Footer appended to the reply when this turn ended at the output-token
  * cap. The cap counts ALL output of one completion (reasoning, visible
  * text, tool-call args), so the hint names the dominant consumer the
@@ -265,6 +319,11 @@ function buildOutputCapFooter(reasoningTokens: number | undefined): string {
     "essential result directly, drop elaboration."
   );
 }
+
+/** Corrective-bounce kinds feeding the tool_bounces_total funnel metric:
+ * misroute (native-pipeline escape), cap (output-token cap), image
+ * (image-tool args written as text), announce (narration without a call). */
+type BounceKind = "misroute" | "cap" | "image" | "announce";
 
 export class LumoClient {
   constructor(
@@ -304,6 +363,9 @@ export class LumoClient {
       onReasoning?: (content: string) => void;
       suppressBounce: boolean;
       expectedToolNames?: ReadonlySet<string>;
+      /** Desktop connector alias reverse map (desktop-tool-alias.ts):
+       * desktop wire name → internal name for THIS request's tools. */
+      desktopAliasReverseMap?: ReadonlyMap<string, string>;
       /** Labels for Cloud-native tool activity (web_search & friends),
        * delivered as self-contained "packets" (newline-delimited) through
        * the same callback the routes wire into the thinking channel. */
@@ -321,6 +383,7 @@ export class LumoClient {
       opts.onNativeActivity
         ? (label) => opts.onNativeActivity?.(`\n[${label}]\n`)
         : undefined,
+      opts.desktopAliasReverseMap,
     );
 
     let content = "";
@@ -403,7 +466,17 @@ export class LumoClient {
           // Client tools ride the delta.tool_calls channel (upstream executes
           // them from the delta accumulator); the chat.tool_call announce/
           // dispatch pair would feed the processor twice. Skip it.
-          if (opts.expectedToolNames?.has(msg.name)) {
+          // The announce carries the WIRE name (desktop alias: bash__run /
+          // filesystem__fs_*, agent-skill alias: agent_skill) while
+          // expectedToolNames speaks the INTERNAL names — resolve the alias
+          // chain first or the skip misses and the same call gets processed
+          // twice (once via announce with degraded args, once via the real
+          // frame: the paired ghost-call symptom).
+          const announceName = fromDesktopWireName(
+            fromWireToolName(msg.name),
+            opts.desktopAliasReverseMap ?? new Map(),
+          );
+          if (opts.expectedToolNames?.has(announceName)) {
             break;
           }
           // Native tool call (e.g. proton_info); normalize into the tool processor.
@@ -413,12 +486,30 @@ export class LumoClient {
               : "";
           if (args === null) break;
           let parsedArgs: unknown = {};
+          let argsParseable = true;
           try {
             parsedArgs = args ? JSON.parse(args) : {};
           } catch {
-            parsedArgs = args;
+            // Upstream parity (mergePendingClientToolCalls, client-tools.ts
+            // "still-encrypted" guard): calls whose arguments do not parse
+            // as JSON are DROPPED, never forwarded with a garbage string.
+            argsParseable = false;
           }
+          if (
+            !argsParseable ||
+            (typeof parsedArgs === "object" && parsedArgs === null)
+          ) {
+            logger.warn(
+              { tool: msg.name },
+              "[tools] server_tool_call with unparseable arguments — dropping",
+            );
+            break;
+          }
+          // Upstream parity (ServerToolCallMessage.call_id): carry the call id
+          // so the processor's id-based dedup collapses an announce/dispatch
+          // pair that slips past the name-skip filter above.
           const json = JSON.stringify({
+            ...(typeof msg.call_id === "string" ? { id: msg.call_id } : {}),
             name: msg.name,
             arguments: parsedArgs,
           });
@@ -514,6 +605,16 @@ export class LumoClient {
             );
           }
           break;
+        case "timeout":
+        case "rejected": {
+          // Upstream parity (core/client.ts terminal classification): these
+          // are stable terminal codes (generation-terminal.ts), classified as
+          // serverFailure — not generic errors to swallow silently. Surfacing
+          // them as an error keeps our retry/failover machinery from treating
+          // a dead generation as a successful empty "stop" completion.
+          getMetrics()?.wireAnomaliesTotal.inc({ kind: msg.type });
+          throw new Error(`Lumo generation terminated: ${msg.type}`);
+        }
         case "harmful":
           // Upstream streams a harmful event and ends normally (the UI shows
           // its own notice); it does not raise. Ending gracefully surfaces
@@ -531,6 +632,18 @@ export class LumoClient {
             overflowMessage = msg.message ?? undefined;
             abortEarly = true;
             break;
+          }
+          // Upstream mapStreamErrorCode (generation-terminal.ts): the stable
+          // terminal codes arrive here as error chunks; timeout/rejected mean
+          // the generation died server-side — same treatment as the legacy
+          // `{type:...}` lines, not a generic retryable error.
+          if (msg.code === "timeout" || msg.code === "rejected") {
+            getMetrics()?.wireAnomaliesTotal.inc({ kind: msg.code });
+            throw new Error(
+              `Lumo generation terminated: ${msg.code}${
+                msg.message ? `: ${msg.message}` : ""
+              }`,
+            );
           }
           // Quota exhausted (webapp MaxModelAvailability/
           // unavailable_limit_reached): the webapp pauses the composer and
@@ -644,7 +757,6 @@ export class LumoClient {
     body: unknown,
     signal?: AbortSignal,
   ): Promise<ReadableStream<Uint8Array>> {
-    const retry = getPacingConfig().retry;
     let lastError: ProtonApiError | undefined;
     for (let attempt = 0; ; attempt++) {
       // Client disconnected during backoff/wait: stop retrying, fail fast,
@@ -652,14 +764,12 @@ export class LumoClient {
       if (signal?.aborted)
         throw new Error("Client disconnected; generation cancelled");
       if (attempt > 0) {
-        const delayMs = computeRetryDelay(retry, attempt);
         const reason = String(lastError?.status ?? "unknown");
-        logger.warn(
-          { attempt, delayMs, reason },
+        await backoffThenRetry(
+          attempt,
+          reason,
           "Retryable Proton error; backing off before retry",
         );
-        getMetrics()?.backoffRetriesTotal.inc({ reason });
-        await backoffSleep(delayMs);
       }
       try {
         return (await this.protonApi({
@@ -707,7 +817,8 @@ export class LumoClient {
         const retryable =
           status === 429 ||
           (status !== undefined && status >= 500 && status <= 599);
-        if (!retryable || attempt >= retry.maxAttempts) throw error;
+        if (!retryable || attempt >= getPacingConfig().retry.maxAttempts)
+          throw error;
         lastError = error as ProtonApiError;
       }
     }
@@ -730,6 +841,8 @@ export class LumoClient {
       suppressBounce: boolean;
       /** Classified from the RAW turns before instruction injection. */
       plan: PacingPlan;
+      /** Pacer lane (bucket routing: per-account identity). */
+      pacerLane?: string;
       /** Feeds per-conversation calibration from real prompt_tokens. */
       conversationId?: string;
       /** Aborts the upstream fetch when the requesting HTTP client
@@ -834,23 +947,30 @@ export class LumoClient {
       ) + estimateImageTokens(imageCount);
 
     // Human-like pacing; the caller classified the plan from the raw turns.
-    await paceOutgoingRequest(params.plan);
+    // Lane-scoped: a pooled serving account paces on its own identity.
+    await paceOutgoingRequest(params.plan, params.pacerLane);
 
     // Retry only when nothing was streamed yet; backoff and re-dispatch
     // go through the pacer like any other request.
-    const retry = getPacingConfig().retry;
     for (let attempt = 0; ; attempt++) {
       if (attempt > 0) {
-        const delayMs = computeRetryDelay(retry, attempt);
-        logger.warn(
-          { attempt, delayMs },
+        await backoffThenRetry(
+          attempt,
+          "stream",
           "Backing off before completion retry",
         );
-        getMetrics()?.backoffRetriesTotal.inc({ reason: "stream" });
-        await backoffSleep(delayMs);
-        await paceOutgoingRequest(params.plan);
+        await paceOutgoingRequest(params.plan, params.pacerLane);
       }
       try {
+        // Desktop connector aliases (desktop-tool-alias.ts): the merged
+        // tools on the wire may carry desktop names (bash__run,
+        // filesystem__fs_*) that the internal surfaces must never see.
+        // expectedToolNames keeps INTERNAL names (fromDesktopWireName after
+        // the agent-skill fromWireToolName) so misroute detection matches
+        // what the processor resolves incoming calls to; the processor gets
+        // the same reverse map so it can resolve + repair desktop calls.
+        const desktopAliasReverseMap =
+          buildDesktopAliasReverseMap(mergedClientTools);
         const stream = await this.postWithRetry(
           params.endpoint,
           body,
@@ -863,9 +983,13 @@ export class LumoClient {
           suppressBounce: params.suppressBounce,
           expectedToolNames: new Set(
             (mergedClientTools ?? []).map((t) =>
-              fromWireToolName(t.function.name),
+              fromDesktopWireName(
+                fromWireToolName(t.function.name),
+                desktopAliasReverseMap,
+              ),
             ),
           ),
+          desktopAliasReverseMap,
           // Cloud-native tool activity rides the reasoning channel: the
           // routes wire onReasoning into the thinking/reasoning event stream,
           // so web_search & co. render live (ThinkingPath behavior).
@@ -873,7 +997,10 @@ export class LumoClient {
         });
 
         if (params.target === "message")
-          noteResponseVolume(result.content.length);
+          noteResponseVolumeLane(
+            params.pacerLane ?? undefined,
+            result.content.length,
+          );
 
         // Proton reports the real prompt_tokens in the `usage` SSE chunk.
         // Take it; fall back to the byte estimate only when it is absent,
@@ -924,7 +1051,7 @@ export class LumoClient {
           throw error;
         }
         if (
-          attempt >= retry.maxAttempts - 1 ||
+          attempt >= getPacingConfig().retry.maxAttempts - 1 ||
           !isRetryableCompletionError(error)
         ) {
           logger.warn({ error: message }, "Completion failed (not retryable)");
@@ -938,10 +1065,11 @@ export class LumoClient {
     }
   }
 
-  /** Re-ask once after appending the assistant reply and a corrective user
-   * turn. Runs with isBounce=true (no title of its own) and carries the
+  /** Re-ask after appending the assistant reply and a corrective user
+   * turn. Runs at bounceDepth+1 (no title of its own) and carries the
    * concurrent title so it isn't wasted or re-derived from the synthetic
-   * bounce transcript. */
+   * bounce transcript. `kind` feeds the tool_bounces_total funnel metric
+   * (misroute / cap / image / announce). */
   private async bounceOnce(
     turns: Turn[],
     assistantReply: string,
@@ -949,7 +1077,10 @@ export class LumoClient {
     onChunk: ((content: string) => void) | undefined,
     options: LumoClientOptions,
     titlePromise: Promise<CompletionResult | null> | null,
+    kind: BounceKind,
+    bounceDepth: number,
   ): Promise<ChatResult> {
+    getMetrics()?.toolBouncesTotal.inc({ kind, result: "fired" });
     const bounced = await this.chatWithHistory(
       [
         ...turns,
@@ -958,8 +1089,18 @@ export class LumoClient {
       ],
       onChunk,
       options,
-      true,
+      bounceDepth + 1,
     );
+    // Funnel outcome for the retryable kinds. misrouted is the hard signal;
+    // cap recovers when the retry no longer ends at the token cap.
+    const recovered =
+      kind === "cap"
+        ? bounced.finishState !== "length"
+        : !bounced.misrouted;
+    getMetrics()?.toolBouncesTotal.inc({
+      kind,
+      result: recovered ? "recovered" : "exhausted",
+    });
     const titleResult = titlePromise ? await titlePromise : null;
     const title = titleResult?.content
       ? postProcessTitle(titleResult.content)
@@ -977,9 +1118,13 @@ export class LumoClient {
     turns: Turn[],
     onChunk?: (content: string) => void,
     options: LumoClientOptions = {},
-    /** Internal: prevents infinite bounce loops. Do not set externally. */
-    isBounce = false,
+    /** Internal: corrective-bounce depth of THIS completion. Prevents
+     * infinite bounce loops (capped at TOOL_BOUNCE.MAX_DEPTH) while allowing
+     * one nested retry after a failed first bounce. Do not set externally. */
+    bounceDepth = 0,
   ): Promise<ChatResult> {
+    const isBounce = bounceDepth > 0;
+    const canBounceAgain = bounceDepth < TOOL_BOUNCE.MAX_DEPTH;
     const {
       enableEncryption = this.defaultOptions?.enableEncryption ?? true,
       endpoint = LUMO_CHAT_ENDPOINT,
@@ -1023,15 +1168,44 @@ export class LumoClient {
     // to phrase ("not ready yet" — the inconclusive exemption exists for it).
     const repeatThreshold =
       serverConfig?.customTools.recovery.repeatWarnThreshold ?? 3;
+
+    // Round fuse (hard cap): a history ending in ROUND_FUSE_LIMIT+ consecutive
+    // (tool_call, tool_result) pairs IS a runaway loop no matter how the
+    // results read — forwarding burns quota on a request the model cannot
+    // meaningfully continue. Bounces are safe by construction: bounceOnce
+    // appends assistant+user text turns, so a bounced roundtrip's history
+    // never ends in tool pairs and the fuse never inflates across bounce
+    // attempts. The refusal returns as an assistant-visible completion, NOT
+    // as a thrown error: streaming hosts surface message.content verbatim.
+    const fuseCount = isBounce ? 0 : countTrailingToolRounds(turns);
+    if (fuseCount > ROUND_FUSE_LIMIT) {
+      logger.warn(
+        { rounds: fuseCount, limit: ROUND_FUSE_LIMIT },
+        "Round fuse tripped: rejecting runaway tool history without forwarding",
+      );
+      return {
+        message: {
+          content: buildRoundFuseResult(fuseCount),
+        },
+        finishState: "stop",
+      } satisfies ChatResult;
+    }
+
     const stuckCall =
       repeatThreshold > 0 && !isBounce
         ? detectRepeatedToolCall(turns, repeatThreshold)
         : null;
     let stuckInstruction: string | undefined;
+    let breakerResult: string | undefined;
+    let nearInstruction: string | undefined;
     if (stuckCall) {
-      // Key: conversation + tool + structural args — a changed argument set
-      // or a different conversation resets the escalation level.
-      const stuckKey = `${conversationId ?? "stateless"}:${stuckCall.name}:${stuckCall.args}`;
+      // Key: conversation + tool only. A loop mutates trivial details in
+      // its arguments (pipe tweaks, numeric suffixes); keying the
+      // escalation by the full args made every mutation start a fresh
+      // level-1 streak, so the breaker never armed for exactly the
+      // loops that vary. Distinct calls do not escalate the same key —
+      // they never repeat enough to fire detection in the first place.
+      const stuckKey = `${conversationId ?? "stateless"}:${stuckCall.name}`;
       const priorLevel = stuckEscalation.get(stuckKey) ?? 0;
       const level = priorLevel + 1;
       stuckEscalation.set(stuckKey, level);
@@ -1045,6 +1219,65 @@ export class LumoClient {
         "Detected stuck tool-call loop; warning the model",
       );
       stuckInstruction = buildStuckWarning(stuckCall, level);
+      // Breaker stage: the advisory warning has fired BREAKER_ESCALATION_LEVEL
+      // times for this exact call and was ignored. Alongside the (still
+      // advisory-worded) instruction, a breaker tool-result turn is appended
+      // to the NON-PERSISTED copy — the persisted history keeps the verbatim
+      // result untouched (evidence for the model, never falsified).
+      if (shouldBreakRepetition(stuckCall, level, repeatThreshold)) {
+        logger.warn(
+          { tool: stuckCall.name, count: stuckCall.count, escalation: level },
+          "Repetition breaker armed: appending blocking tool-result",
+        );
+        breakerResult = buildBreakerResult(stuckCall);
+      }
+    }
+
+    // Variation-tolerant near-repeat detection: fires ONLY when the exact
+    // detector did not. Advisory pre-warning for iterating shapes, and a
+    // separate breaker-eligible FAMILY escalation for the stuck shape:
+    // trivially-varied arguments AND informationally identical results
+    // (durations, timestamps, counters masked). The family threshold is
+    // deliberately higher (NEAR_FAMILY_BREAKER_THRESHOLD) and the family
+    // escalation shares the conversation+tool key, so a jittering loop
+    // cannot dodge enforcement by mutating one argument character at a
+    // time. Distinct results (paging through real data, reading
+    // different files) never arm it.
+    if (!stuckCall && repeatThreshold > 0 && !isBounce) {
+      const nearCall = detectNearRepeatedToolCall(turns, repeatThreshold);
+      if (nearCall) {
+        logger.info(
+          { tool: nearCall.name, count: nearCall.count },
+          "Near-repeat streak detected; pre-warning the model",
+        );
+        nearInstruction = buildNearRepeatWarning(nearCall);
+      }
+      const familyCall = detectRepeatedFamily(
+        turns,
+        Math.max(repeatThreshold, NEAR_FAMILY_BREAKER_THRESHOLD),
+      );
+      if (familyCall) {
+        const familyKey = `${conversationId ?? "stateless"}:${familyCall.name}`;
+        const priorLevel = stuckEscalation.get(familyKey) ?? 0;
+        const level = priorLevel + 1;
+        stuckEscalation.set(familyKey, level);
+        logger.warn(
+          { tool: familyCall.name, count: familyCall.count, escalation: level },
+          "Repeated call family with identical results; escalating",
+        );
+        nearInstruction = buildFamilyStuckWarning(familyCall, level);
+        if (level >= BREAKER_ESCALATION_LEVEL) {
+          logger.warn(
+            {
+              tool: familyCall.name,
+              count: familyCall.count,
+              escalation: level,
+            },
+            "Family repetition breaker armed: appending blocking tool-result",
+          );
+          breakerResult = buildFamilyBreakerResult(familyCall);
+        }
+      }
     }
 
     // Routing config (upstream lumo-api-client chat-completions.ts):
@@ -1194,6 +1427,39 @@ export class LumoClient {
         "last",
       );
     }
+    if (nearInstruction) {
+      turnsWithInstructions = injectInstructionsIntoTurns(
+        turnsWithInstructions,
+        nearInstruction,
+        "last",
+      );
+    }
+    if (breakerResult) {
+      // Append the breaker as an EXTRA tool_result turn at the very tail of
+      // the non-persisted copy (skill-loop decline style: a structured
+      // refusal the model reads right next to its last verbatim result,
+      // which stays untouched). Compaction may have stubbed earlier results,
+      // so the tail is located on the ALREADY-COMPACTED copy.
+      const lastResultIdx = findLastToolResultIndex(turnsWithInstructions);
+      if (lastResultIdx !== -1) {
+        const withBreaker = [...turnsWithInstructions];
+        withBreaker.splice(lastResultIdx + 1, 0, {
+          role: Role.ToolResult,
+          content: breakerResult,
+        } as Turn);
+        turnsWithInstructions = withBreaker;
+      } else {
+        // No tool-result turn found (legacy wrapped shape): fall back to a
+        // bare system message so the refusal still reaches the model.
+        turnsWithInstructions = [
+          ...turnsWithInstructions,
+          {
+            role: Role.System as Turn["role"],
+            content: `[System] ${breakerResult}`,
+          },
+        ];
+      }
+    }
 
     // Classify before injection: the injected block would defeat the
     // [Tool Result: prefix check and inflate the typing measurement.
@@ -1221,6 +1487,9 @@ export class LumoClient {
               target: "title",
               suppressBounce: true,
               plan: { kind: "aux" },
+              // Titles ride the SAME lane as the conversation's serving
+              // account: one conversation, one emitting identity.
+              pacerLane: options.pacerLane,
               signal,
             },
           ).catch((error) => {
@@ -1243,6 +1512,7 @@ export class LumoClient {
         onReasoning,
         suppressBounce: isBounce,
         plan: pacingPlan,
+        pacerLane: options.pacerLane,
         conversationId,
         signal,
       },
@@ -1328,22 +1598,9 @@ export class LumoClient {
     // in history plus one corrective user turn demanding a shorter
     // retry, so the model answers in-session instead of ending the
     // agent's turn with an in-band footer it can only read as text.
-    if (
-      !isBounce &&
-      main.outputCapHit &&
-      main.finishState === "stop" &&
-      main.native.clientToolCalls.length === 0 &&
-      !main.native.toolCall
-    ) {
+    if (!isBounce && canBounceAgain && hitCleanOutputCap(main)) {
       logger.warn(
-        {
-          conversationId,
-          completionTokens: main.usage?.completion_tokens,
-          reasoningTokens:
-            main.usage?.completion_tokens_details?.reasoning_tokens,
-          reasoningPresent: Boolean(main.reasoning),
-          contentLength: main.content.length,
-        },
+        capHitDebugLog(conversationId, main),
         "Completion hit the server output-token cap; bouncing once with a shorter-path instruction",
       );
       return this.bounceOnce(
@@ -1353,25 +1610,17 @@ export class LumoClient {
         onChunk,
         options,
         titlePromise,
+        "cap",
+        bounceDepth,
       );
     }
-    // Second consecutive cap hit (isBounce): give up honestly instead of looping.
-    if (
-      main.outputCapHit &&
-      main.finishState === "stop" &&
-      main.native.clientToolCalls.length === 0 &&
-      !main.native.toolCall
-    ) {
+    // Cap hit on an already-bounced completion (or at depth cap): give up
+    // honestly instead of looping.
+    if (hitCleanOutputCap(main)) {
       const reasoningTokens =
         main.usage?.completion_tokens_details?.reasoning_tokens;
       logger.warn(
-        {
-          conversationId,
-          completionTokens: main.usage?.completion_tokens,
-          reasoningTokens,
-          reasoningPresent: Boolean(main.reasoning),
-          contentLength: main.content.length,
-        },
+        capHitDebugLog(conversationId, main),
         "Completion hit the server output-token cap again; surfacing as length",
       );
       main.finishState = "length";
@@ -1416,28 +1665,53 @@ export class LumoClient {
     }
 
     // Bounce misrouted tool calls: ask Lumo to re-output as JSON text.
-    if (!isBounce && main.native.misrouted && main.native.toolCall) {
-      const bounceInstruction = buildBounceInstruction(main.native.toolCall);
-      logger.info(
-        { tool: main.native.toolCall.name },
-        "Bouncing misrouted tool call",
-      );
+    // Depth-capped (TOOL_BOUNCE.MAX_DEPTH): a SECOND misroute after the
+    // first bounce used to fall through silently — the turn ended with the
+    // correct call visible to nobody. Now it gets one more chance; at the
+    // cap the turn ends honestly with a visible footer + exhausted metric.
+    if (main.native.misrouted && main.native.toolCall) {
+      if (canBounceAgain) {
+        const bounceInstruction = buildBounceInstruction(
+          main.native.toolCall,
+        );
+        logger.info(
+          { tool: main.native.toolCall.name, bounceDepth },
+          "Bouncing misrouted tool call",
+        );
 
-      return this.bounceOnce(
-        turns,
-        main.content,
-        bounceInstruction,
-        onChunk,
-        options,
-        titlePromise,
+        return this.bounceOnce(
+          turns,
+          main.content,
+          bounceInstruction,
+          onChunk,
+          options,
+          titlePromise,
+          "misroute",
+          bounceDepth,
+        );
+      }
+      // Exhausted: surface instead of dropping the turn silently.
+      getMetrics()?.toolBouncesTotal.inc({
+        kind: "misroute",
+        result: "exhausted",
+      });
+      logger.warn(
+        { tool: main.native.toolCall.name, bounceDepth },
+        "Misrouted tool call persisted after corrective bounces; surfacing as text",
       );
+      const footer =
+        "\n\n[System] The tool call above was routed through the built-in " +
+        "pipeline again despite the correction request; giving up on this " +
+        "turn so the caller can see what happened.";
+      main.content += footer;
+      onChunk?.(footer);
     }
 
     // Image tool arguments written as text ({"image_id": …} in a code block)
     // instead of calling the native function: nothing runs and the agent
     // stops. Ask once more, with the same image tools offered.
     if (
-      !isBounce &&
+      canBounceAgain &&
       offerImageTools.length > 0 &&
       !main.native.toolCall &&
       IMAGE_ARGS_AS_TEXT_RE.test(main.content)
@@ -1460,6 +1734,8 @@ export class LumoClient {
           imageToolsOverride: offerImageTools,
         },
         titlePromise,
+        "image",
+        bounceDepth,
       );
     }
 
@@ -1478,6 +1754,8 @@ export class LumoClient {
         onChunk,
         options,
         titlePromise,
+        "announce",
+        bounceDepth,
       );
     }
 

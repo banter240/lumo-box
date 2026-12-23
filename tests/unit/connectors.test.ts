@@ -479,3 +479,65 @@ describe("bash armement: config.yaml is the SSOT", () => {
     }
   });
 });
+
+describe("mcp endpoint migration (upstream build_mcp_connectors parity)", () => {
+  const legacyServer = {
+    id: "atlassian",
+    display_name: "Atlassian",
+    transport: { type: "http", url: "https://mcp.atlassian.com/v1/mcp", auth: { type: "oauth" } },
+  };
+
+  function migratingEngine(): EngineRegistry & {
+    migrateMcpServers: (servers: unknown[]) => Promise<{ servers: unknown[]; migrated: string[] }>;
+  } {
+    return {
+      ...fakeEngineRegistry({ bashEnabled: true, roots: [] }),
+      migrateMcpServers: async (servers) => {
+        const migrated = servers
+          .filter((s) => (s as { transport?: { url?: string } }).transport?.url?.includes("/v1/mcp"))
+          .map((s) => (s as { id: string }).id);
+        return {
+          servers: servers.map((s) => {
+            const server = s as { transport: { url: string } };
+            if (migrated.includes((s as { id: string }).id)) {
+              return { ...server, transport: { ...server.transport, url: "https://mcp.atlassian.com/v2/mcp" } };
+            }
+            return server;
+          }),
+          migrated,
+        };
+      },
+    } as EngineRegistry & {
+      migrateMcpServers: (servers: unknown[]) => Promise<{ servers: unknown[]; migrated: string[] }>;
+    };
+  }
+
+  function registryFor(engine?: EngineRegistry): ConnectorRegistry {
+    const config = {
+      filesystem: { enabled: false, roots: [], policy: "ask" },
+      bash: { enabled: false, policy: "ask" },
+      browser: { enabled: false, policy: "auto_approve" },
+      approvals: { timeoutSec: 1 },
+    } as unknown as WebappConfig["connectors"];
+    return new ConnectorRegistry(
+      config,
+      () => {},
+      () => {},
+      engine,
+    );
+  }
+
+  it("forwards the saved list and returns the rewritten one", async () => {
+    const registry = registryFor(migratingEngine());
+    const outcome = await registry.migrateMcpServers([legacyServer]);
+    expect(outcome.migrated).toEqual(["atlassian"]);
+    expect((outcome.servers[0] as { transport: { url: string } }).transport.url).toBe(
+      "https://mcp.atlassian.com/v2/mcp",
+    );
+  });
+
+  it("throws not_found when the addon predates migrateMcpServers", async () => {
+    const registry = registryFor(fakeEngineRegistry({ bashEnabled: true, roots: [] }));
+    await expectConnectorError(registry.migrateMcpServers([]), "not_found");
+  });
+});

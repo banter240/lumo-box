@@ -37,7 +37,7 @@ type Scenario = MockConfig["scenario"];
 const callCounts = new Map<string, number>();
 const MAX_CALLS = 10;
 
-const v2chunk = (fields: Record<string, unknown>) =>
+export const v2chunk = (fields: Record<string, unknown>) =>
   `data: ${JSON.stringify({ object: "CompletionChunk", model: "lumo-mock", ...fields })}\n\n`;
 const v2object = (obj: Record<string, unknown>) =>
   `data: ${JSON.stringify(obj)}\n\n`;

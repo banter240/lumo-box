@@ -18,13 +18,12 @@ import { Role, ConversationStatus } from "@lumo/types.js";
 import type { Turn, AssistantMessageData } from "../../lumo-client/types.js";
 
 import {
+  appendAssistantResponseImpl,
   appendAssistantToolCallsImpl,
+  appendMessagesImpl,
+  appendUserMessageImpl,
   createFromTurnsImpl,
   effectiveSaveTitle,
-  findAppendableMessages,
-  lastMessageId,
-  persistableRole,
-  semanticIdFor,
   serializeToolCall,
   turnsFromMessages,
 } from "../append-helpers.js";
@@ -93,7 +92,7 @@ export class FallbackStore {
       view = created;
       this.projectViews.set(projectName, view);
     }
-    return view!
+    return view!;
   }
 
   /**
@@ -143,63 +142,20 @@ export class FallbackStore {
   appendMessages(id: ConversationId, incoming: MessageForStore[]): Message[] {
     const state = this.getOrCreate(id);
 
-    const newMessages = findAppendableMessages(id, incoming, state.messages);
-    if (newMessages.length === 0) {
-      return [];
-    }
-
-    // Convert to Message format and append
-    const now = new Date().toISOString();
-
-    const addedMessages: Message[] = [];
-    let parentId = lastMessageId(state.messages);
-
-    for (const msg of newMessages) {
-      // Persisted role: the Lumo API only has user/assistant RoleInts;
-      // tool traffic is stored as speaker-role messages carrying the tool
-      // JSON as content (same mapping as the primary store / sync codec).
-      const persistRole = persistableRole(msg.role);
-      // Use provided ID (for tool messages) or compute hash (for regular messages)
-      const semanticId = semanticIdFor(persistRole, msg.content, msg.id);
-
-      const message: Message = {
-        id: randomUUID(),
-        conversationId: id,
-        createdAt: now,
-        role: persistRole,
-        parentId,
-        status: "succeeded",
-        content: msg.content,
-        semanticId,
-      };
-
-      state.messages.push(message);
-      addedMessages.push(message);
-      parentId = message.id;
-    }
-
-    // Mark as dirty
-    this.markDirty(state);
-    state.metadata.updatedAt = new Date().toISOString();
-
-    // Track metrics for new messages only
-    const metrics = getMetrics();
-    if (metrics) {
-      for (const msg of addedMessages) {
-        metrics.messagesTotal.inc({ role: msg.role });
-      }
-    }
-
-    logger.debug(
+    return appendMessagesImpl(
       {
+        store: this,
         conversationId: id,
-        addedCount: addedMessages.length,
-        totalCount: state.messages.length,
+        messages: state.messages,
+        persist: (message) => {
+          state.messages.push(message);
+          this.markDirty(state);
+          state.metadata.updatedAt = message.createdAt;
+          return message.id;
+        },
       },
-      "Appended messages",
+      incoming,
     );
-
-    return addedMessages;
   }
 
   /**
@@ -218,46 +174,24 @@ export class FallbackStore {
     semanticId?: string,
   ): Message {
     const state = this.getOrCreate(id);
-    const now = new Date();
 
-    const parentId = lastMessageId(state.messages);
-
-    const message: Message = {
-      id: randomUUID(),
-      conversationId: id,
-      createdAt: now.toISOString(),
-      role: Role.Assistant,
-      parentId,
-      status,
-      content: messageData.content,
-      toolCall: messageData.toolCall,
-      toolResult: messageData.toolResult,
-      semanticId: semanticIdFor(
-        Role.Assistant,
-        messageData.content,
-        semanticId,
-      ),
-    };
-
-    state.messages.push(message);
-    this.markDirty(state);
-    state.metadata.updatedAt = now.toISOString();
-    state.status = ConversationStatus.COMPLETED;
-
-    getMetrics()?.messagesTotal.inc({ role: Role.Assistant });
-
-    logger.debug(
+    return appendAssistantResponseImpl(
       {
+        store: this,
         conversationId: id,
-        messageId: message.id,
-        contentLength: messageData.content.length,
-        hasToolCall: !!messageData.toolCall,
-        hasToolResult: !!messageData.toolResult,
+        messages: state.messages,
+        persist: (msg) => {
+          state.messages.push(msg);
+          this.markDirty(state);
+          state.metadata.updatedAt = msg.createdAt;
+          state.status = ConversationStatus.COMPLETED;
+          return msg.id;
+        },
       },
-      "Appended assistant response",
+      messageData,
+      status,
+      semanticId,
     );
-
-    return message;
   }
 
   /**
@@ -283,35 +217,21 @@ export class FallbackStore {
    */
   appendUserMessage(id: ConversationId, content: string): Message {
     const state = this.getOrCreate(id);
-    const now = new Date();
 
-    const parentId = lastMessageId(state.messages);
-
-    const message: Message = {
-      id: randomUUID(),
-      conversationId: id,
-      createdAt: now.toISOString(),
-      role: Role.User,
-      parentId,
-      status: "succeeded",
-      content,
-      semanticId: semanticIdFor(Role.User, content),
-    };
-
-    state.messages.push(message);
-    this.markDirty(state);
-    state.metadata.updatedAt = now.toISOString();
-
-    logger.debug(
+    return appendUserMessageImpl(
       {
+        store: this,
         conversationId: id,
-        messageId: message.id,
-        contentLength: content.length,
+        messages: state.messages,
+        persist: (msg) => {
+          state.messages.push(msg);
+          this.markDirty(state);
+          state.metadata.updatedAt = msg.createdAt;
+          return msg.id;
+        },
       },
-      "Appended user message",
+      content,
     );
-
-    return message;
   }
 
   /**

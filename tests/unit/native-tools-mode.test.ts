@@ -2,10 +2,15 @@
  * Native tools mode: the request carries mixed tools (name-only server
  * tools + full client function tools) and the processor collects every
  * client-tool call from the stream instead of treating it as misrouted.
+ *
+ * The wire-body tests exercise the UPSTREAM builder (toChatCompletionsBody)
+ * — the local dialect builder was dead code and has been removed; the
+ * normalization behavior it duplicated is pinned here against the real
+ * builder so the parity claim stays tested.
  */
 
 import { describe, it, expect } from "vitest";
-import { buildChatCompletionsBody } from "../../src/proton/chat-completions-body.js";
+import { toChatCompletionsBody } from "@lumo/lib/lumo-api-client/core/chat-completions.js";
 import type { Turn } from "../../src/lumo-client/types.js";
 import { Role } from "../../src/lumo-client/types.js";
 import { NativeToolCallProcessor } from "../../src/api/tools/native-tool-call-processor.js";
@@ -21,53 +26,46 @@ const clientTool = {
 
 const turns: Turn[] = [{ role: Role.User, content: "hi" }];
 
-describe("buildChatCompletionsBody with mixed tools", () => {
-  it("passes client function tools through and normalizes defaults", () => {
-    const body = buildChatCompletionsBody({
-      turns,
-      tier: "auto",
-      enableReasoning: false,
-      tools: ["web_search", clientTool],
-      encrypted: false,
-    });
-    expect(body.tool_choice).toBe("auto");
-    expect(body.tools).toEqual([
-      { name: "web_search" },
+describe("toChatCompletionsBody with mixed tools (upstream builder)", () => {
+  it("merges server tools (name-only) ahead of client tools and sets tool_choice", () => {
+    const body = toChatCompletionsBody(
       {
-        type: "function",
-        function: {
-          name: "user:edit",
-          description: "Edit a file",
-          parameters: {
-            type: "object",
-            properties: { path: { type: "string" } },
-            $schema: "https://json-schema.org/draft/2020-12/schema",
-          },
-        },
+        type: "generation_request",
+        turns: turns as never,
+        options: { tools: ["web_search"] },
       },
-    ]);
+      {
+        modelTier: "auto",
+        enableReasoning: false,
+        clientTools: [clientTool as never],
+      },
+    );
+    // Upstream contract (chat-completions.ts:274-282): server tools first,
+    // client tools appended RAW (the caller normalizes them upstream — our
+    // client.ts passes mergedClientTools already normalized), and any tool
+    // presence forces tool_choice 'auto'.
+    expect(body.tool_choice).toBe("auto");
+    expect(body.tools).toEqual([{ name: "web_search" }, clientTool]);
   });
 
-  it("fills missing parameters defaults like upstream", () => {
-    const body = buildChatCompletionsBody({
-      turns,
-      tier: "auto",
-      enableReasoning: false,
-      tools: [{ type: "function", function: { name: "bare" } }],
-      encrypted: false,
-    });
-    expect(body.tools?.[0]).toMatchObject({
-      type: "function",
-      function: {
-        name: "bare",
-        description: "",
-        parameters: {
-          type: "object",
-          properties: {},
-          $schema: "https://json-schema.org/draft/2020-12/schema",
-        },
+  it("client tools ride as given (defaults are the caller's job, not the builder's)", () => {
+    const bare = {
+      type: "function" as const,
+      function: { name: "bare" },
+    };
+    const body = toChatCompletionsBody(
+      {
+        type: "generation_request",
+        turns: turns as never,
+        options: {},
       },
-    });
+      {
+        modelTier: "auto",
+        enableReasoning: false,
+        clientTools: [bare as never],
+      },
+    );
+    expect(body.tools?.[0]).toEqual(bare);
   });
 });
 

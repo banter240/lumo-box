@@ -4,11 +4,8 @@
 > understand exactly how the real Proton Lumo clients talk to the Proton backend, and how
 > lumo-box bridges an OpenAI-compatible agent (OpenCode) onto that wire.
 >
-> **Reference revisions:** WebClients `764bb92` (2026-12-11) · lumo-desktop `0.5.9` (Tauri) ·
+> **Reference revisions:** WebClients `764bb92` (2026-12-11) · lumo-desktop `0.5.12` (Tauri) ·
 > lumo-box `4113e184`. Line numbers refer to those revisions; re-verify after upstream syncs.
->
-> **Local upstream copies for research** (do not edit): `dev/tmp/wc-clone` (WebClients clone)
-> and `dev/tmp/lumo-desktop` (desktop app source).
 
 ---
 
@@ -46,7 +43,7 @@ that run before any web bundle executes:
 
 | Injection | Effect |
 |---|---|
-| `window.lumoDesktopVersion = "<semver>"` | Desktop build version, taken from the Cargo package version (e.g. `0.5.9`). Consumed by web app config to build the appversion header. |
+| `window.lumoDesktopVersion = "<semver>"` | Desktop build version, taken from the Cargo package version (e.g. `0.5.12`). Consumed by web app config to build the appversion header. |
 | `window.isTauri = true` | Set by Tauri itself (`withGlobalTauri: true` in `tauri.conf.json`). Generic shell detection. |
 | `connectors.js`, `account-identity.js`, `schedules.js`, `notifications.js`, `skills.js`, `quick-ask.js`, … | Build `window.__TAURI__.external_tools` / `window.LumoConnectors`: the desktop bridge object exposing local tools (filesystem, shell, browser) over Tauri IPC. |
 
@@ -102,7 +99,7 @@ Resulting header values:
 | Environment | `x-pm-appversion` |
 |---|---|
 | Browser web app | `web-lumo@5.0.0` |
-| Desktop app | `web-lumo@5.0.0+0.5.9` |
+| Desktop app | `web-lumo@5.0.0+0.5.12` |
 
 `APP_VERSION` ('5.0.0') is the *web bundle* version injected by the build. The desktop version
 follows the desktop app's semver. Malformed injections are silently ignored (fallback to plain
@@ -115,9 +112,11 @@ web version).
    `src/proton/webapp-fork.ts`.
 2. The desktop shell reserves a session fork **anonymously**:
    `lumo-desktop/src-tauri/src/browser_login.rs:196-207` calls
-   `GET /api/auth/v4/sessions/forks` with header `x-pm-appversion: lumo@<cargo-version>` —
-   the *only* request in the entire flow that identifies as platform client `lumo` rather than
-   `web-lumo`. `RESERVE_CLIENT_ID = PLATFORM_CLIENT_ID = "lumo"` (:26).
+       `GET /api/auth/v4/sessions/forks` with header `x-pm-appversion: <platform>-lumo@<cargo-version>`
+       (e.g. `linux-lumo@0.5.12`) — the *only* request in the entire flow that identifies as the
+       platform client rather than `web-lumo` (`PLATFORM_CLIENT_ID = macos/windows/linux-lumo`, :26).
+       lumo-box mirrors this in `src/auth/desktop-login.ts` (`desktopAppVersionHeader()`,
+       `platformClientId()` from `src/lumo-client/wire-constants.ts`).
 3. The fork selector is redeemed in the webview with `pullForkSession(selector)` — carried by
    `applications/lumo/src/app/remote/externalSession.ts` (`pushForkSession({ChildClientID:
    <web-lumo>, Independent: 0})` → `pullForkSession` → `getLatestID` for an event cursor).
@@ -262,7 +261,7 @@ persistence (`persistInboundTurns`), project-space routing, and title-request de
 
 | Wire element | Real desktop | lumo-box | lumo-box implementation |
 |---|---|---|---|
-| `x-pm-appversion` | `web-lumo@5.0.0+0.5.9` | same, via env | `packages/lumo/src/config.ts` — upstream merge logic ported; `LUMO_DESKTOP_VERSION` env (Node) or `window.lumoDesktopVersion` (browser contexts); validated with upstream's `desktopVersionPattern`; unset/malformed → plain `web-lumo@5.0.0` (exact browser fallback). The sync-layer's `protonHeaders()` (`packages/lumo/src/remote/api.ts:186-193`) uses `getAppVersionHeaders(getClientID('proton-lumo'), …)`, identical to upstream. |
+| `x-pm-appversion` | `web-lumo@5.0.0+0.5.12` | same, via env | `packages/lumo/src/config.ts` — upstream merge logic ported; `LUMO_DESKTOP_VERSION` env (Node) or `window.lumoDesktopVersion` (browser contexts); validated with upstream's `desktopVersionPattern`; unset/malformed → plain `web-lumo@5.0.0` (exact browser fallback). The sync-layer's `protonHeaders()` (`packages/lumo/src/remote/api.ts:186-193`) uses `getAppVersionHeaders(getClientID('proton-lumo'), …)`, identical to upstream. |
 | `x-pm-uid`, `Authorization` | forked browser session | same mechanism | `src/auth/` (login, token refresh), `src/proton/webapp-fork.ts` (`FORK_CHILD_CLIENT_ID = "web-lumo"`) |
 | `lumo.client_type` | `lumo_desktop` (bridge-derived) | `lumo_desktop` (pinned) | `src/app/config.ts` `server.clientType` (default `lumo_desktop`), consumed in `src/lumo-client/client.ts:642-644` |
 | `lumo.target` | `message`/`title` | same | title generation rides a separate lumo-lite call, source text extracted like the web app |
@@ -336,14 +335,14 @@ Environment (set by the launcher):
 
 | Var | Default | Purpose |
 |---|---|---|
-| `LUMO_DESKTOP_VERSION` | `0.5.9` (launcher default) | Appended as build metadata to `x-pm-appversion`. Unset/malformed → plain web header. |
+| `LUMO_DESKTOP_VERSION` | `0.5.12` (Dockerfile/compose default) | Appended as build metadata to `x-pm-appversion`. Unset/malformed → plain web header. Keep in sync with `DESKTOP_APP_VERSION` (wire-constants.ts). |
 | `LUMO_PROJECT_HEADER` | `1` | `0` disables the launcher's stamping of the project name into the slot's opencode.json. |
 | `BOX_PORT`, `BOX_HOME` | launcher-managed | Slot port (3003+) and slot state dir. |
 
 ### 4.2 Launcher integration (`ai-core/bin/dev-opencode.sh`)
 
 - Allocates a free slot (`slot-<port>`), exports `BOX_PORT`/`BOX_HOME`, and exports
-  `LUMO_DESKTOP_VERSION="${LUMO_DESKTOP_VERSION:-0.5.9}"`.
+  `LUMO_DESKTOP_VERSION="${LUMO_DESKTOP_VERSION:-0.5.12}"`.
 - Heals the slot's `opencode.json` on every start (port sed, template regeneration) and —
   unless `LUMO_PROJECT_HEADER=0` — stamps `provider.options.headers["x-lumo-project"]` with
   the sanitized `basename` of the project directory OpenCode is started from (trimmed,
@@ -356,7 +355,7 @@ Environment (set by the launcher):
 ```bash
 # What appversion is actually being sent?
 grep -o 'web-lumo@[0-9.+]*' <slot>/lumo-tamer.log | sort | uniq -c
-# expect: web-lumo@5.0.0+0.5.9  (desktop parity) on slots started with the new env
+# expect: web-lumo@5.0.0+0.5.12  (desktop parity) on slots started with the new env
 
 # Quota / rate-limit behavior
 grep -iE 'quota|rate_limit|remaining' <slot>/lumo-tamer.log | tail
@@ -377,7 +376,8 @@ ss -tlnp | grep :<port>; curl -sf http://127.0.0.1:<port>/health
   (`packages/lumo/patches/series`), and **warns when upstream `APP_VERSION` changes** —
   after bumping `packages/lumo/src/config.ts`, re-verify the header recipes above. The
   desktop metadata version (`LUMO_DESKTOP_VERSION` default in the launcher) should track
-  the real lumo-desktop release (`dev/tmp/lumo-desktop/package.json` → `version`).
+  the real lumo-desktop release — the pinned reference clone's `package.json` → `version`
+  (`npm run upstream:refs` materialises the pins).
 - After any wire-touching change: `npx tsc --noEmit`, `npm test`, copy changed sources to
   the production tree (production has its own source copy — no git checkout there),
   `npm run build` in the production root, restart affected slots with the documented env
@@ -385,7 +385,7 @@ ss -tlnp | grep :<port>; curl -sf http://127.0.0.1:<port>/health
 
 ### 4.5 Adding a new wire element (checklist for AI assistants)
 
-1. Find the upstream implementation in `dev/tmp/wc-clone` (grep for the field/header name).
+1. Find the upstream implementation in `proton-webclients` (grep for the field/header name).
 2. Decide: mirror file exists in `packages/lumo/src` or `packages/proton/src`?
    - Yes → change the local file; if it must diverge, check whether the divergence is
      already captured in a patch under `packages/lumo/patches/` and regenerate the patch
@@ -401,7 +401,7 @@ ss -tlnp | grep :<port>; curl -sf http://127.0.0.1:<port>/health
 
 ## 5. File map (quick reference)
 
-**Upstream (WebClients, `dev/tmp/wc-clone`):**
+**Upstream (WebClients):**
 
 | Path | Role |
 |---|---|
@@ -415,7 +415,7 @@ ss -tlnp | grep :<port>; curl -sf http://127.0.0.1:<port>/health
 | `applications/lumo/src/app/util/unleashFeatureFlags.ts` | feature_flags serialization |
 | `applications/lumo/src/app/remote/externalSession.ts` | fork/pull session flow |
 
-**Desktop app (`dev/tmp/lumo-desktop`):**
+**Desktop app (lumo-desktop):**
 
 | Path | Role |
 |---|---|
@@ -438,4 +438,4 @@ ss -tlnp | grep :<port>; curl -sf http://127.0.0.1:<port>/health
 | `src/conversations/` | stores, spaces, reconcile, saga supervision |
 | `scripts/upstream/sync.sh` | upstream sync + patch application + APP_VERSION watch |
 
-**Launcher:** `/mnt/wd_red_6tb/Coding/ai-core/bin/dev-opencode.sh` (slots, env, project header).
+**Launcher:** a local wrapper script (slots, env, project header); not part of this repo.

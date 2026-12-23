@@ -5,10 +5,10 @@ mod migrations;
 mod tool_cache;
 
 pub use config::{validate_server_id, CustomHeader, HttpAuth, McpServerConfig, McpTransport};
+pub use migrations::{migrate_legacy_endpoints, ATLASSIAN_MCP_URL};
 #[cfg(test)]
 use credentials::secret_keys;
 pub use credentials::{destination_fingerprint, secret_keys_for_id};
-use migrations::migrate_legacy_endpoints;
 pub use tool_cache::{mcp_tools_path, NoToolCache, ToolCache};
 
 use crate::auth::{
@@ -31,7 +31,7 @@ use credentials::{
     client_secret_key, credential_state, env_secret_key, header_secret_key, token_key,
     BoundSecrets, KeychainCredentialStore, McpCredentialInput, UserAgentOAuthHttpClient,
 };
-use log::{debug, info, warn};
+use log::debug;
 use reqwest::header::{HeaderName, HeaderValue, AUTHORIZATION};
 use rmcp::model::{CallToolRequestParams, ClientConfig, ProtocolVersion};
 use rmcp::service::{RoleClient, RunningService, ServiceError};

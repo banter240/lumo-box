@@ -49,7 +49,7 @@ Further highlights (kept short — details in [docs/](docs/)):
 
 - **Human-like request pacing** spaces outgoing Proton requests so agent tool loops don't hammer the API back-to-back. On by default. See [docs/pacing.md](docs/pacing.md).
 - **Images inbound and outbound**: vision input plus native generate / edit / describe tools. See [docs/images.md](docs/images.md).
-- **Model tiers and thinking mode** (Lumo 2.0 Lite / Max) selectable per request via the OpenAI `model` and `reasoning_effort` fields. See [docs/models.md](docs/models.md).
+- **Model tiers and thinking mode** (Lumo 2.0 Lite / Max) selectable per request via the OpenAI `model` field plus binary thinking (`reasoning_effort: "none" / "high"` or a pinned `-thinking` model). See [docs/models.md](docs/models.md).
 - **Proxied Lumo web app** (`webapp.enabled`): the official web app served same-origin through this server on localhost/LAN-IP hosts (foreign DNS names get a 400 — the host gate keeps cookies and sign-in same-origin safe), with single sign-in, plus the `/config` web editor and the `/logs` live log viewer.
 - **Desktop-parity skills bridge**: skill bundles synced by the web app execute through the shell connector's approval gate, using the same IPC contract as the official desktop app. Upstream provenance: [docs/upstream.md](docs/upstream.md).
 - **Skills on the API** (`skills.enabled`): the same Lumo skills, pulled from your account by a sync service and offered to API clients (OpenCode, Home Assistant, …) as server-executed `use_skill` / `read_skill_file` / `execute_skill_script` tools — native tool-call transport, executed through the bash connector's approval gate. See [docs/custom-tools.md](docs/custom-tools.md#skills-server-executed).
@@ -207,7 +207,7 @@ Short overviews here; each topic links to a full page in [docs/](docs/).
 
 ### Request Pacing
 
-To be gentle on Proton's servers, lumo-box spaces out every outgoing completion (chat, title, bounces) with human-like timing instead of firing them back-to-back: a minimum interval plus skewed random jitter, simulated reading/typing pauses, occasional long "got distracted" pauses, burst-aware spacing and a quiet-hours multiplier, with exponential backoff on 429/5xx. All knobs live under `server.pacing`. Like `log`, `conversations` and `commands`, pacing can be overridden per mode with `server.pacing:` / `cli.pacing:` in config.yaml.
+To be gentle on Proton's servers, lumo-box spaces out every outgoing completion (chat, title, bounces) with human-like timing instead of firing them back-to-back: a minimum interval plus skewed random jitter, simulated reading/typing pauses, occasional long "got distracted" pauses, burst-aware spacing, with exponential backoff on 429/5xx. All knobs live under `server.pacing`. Like `log`, `conversations` and `commands`, pacing can be overridden per mode with `server.pacing:` / `cli.pacing:` in config.yaml.
 
 Full walkthrough with the annotated YAML example: [docs/pacing.md](docs/pacing.md).
 
@@ -219,7 +219,7 @@ Full details: [docs/images.md](docs/images.md).
 
 ### Model Tiers and Thinking Mode
 
-lumo-box maps the OpenAI `model` field to a Lumo 2.0 tier (`lumo`, `lumo-lite`, `lumo-max`, `apertus-15`) and `reasoning_effort` to Lumo's binary thinking mode. Defaults, extra model aliases and auto-advertised `-thinking` variants are configurable under `server.reasoning` / `extraModels`.
+lumo-box maps the OpenAI `model` field to a Lumo 2.0 tier (`lumo`, `lumo-lite`, `lumo-max`, `apertus-15`) and `reasoning_effort` to Lumo's binary thinking mode (`none` / `high`; legacy effort grades return HTTP 400). Defaults are uniform across tiers; extra model aliases and auto-advertised `-thinking` variants (pinned thinking, for clients without a reasoning field) are configurable under `server.reasoning` / `extraModels`.
 
 Field mappings, config example and known limitations: [docs/models.md](docs/models.md).
 

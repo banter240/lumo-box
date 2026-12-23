@@ -1,400 +1,365 @@
 // Redux sagas for handling async operations and side effects
-import type { Saga, SagaIterator } from "redux-saga";
-import {
-  all,
-  call,
-  cancel,
-  getContext,
-  put,
-  select,
-  spawn,
-  take,
-  takeEvery,
-  takeLeading,
-} from "redux-saga/effects";
+import type { Saga, SagaIterator } from 'redux-saga';
+import { all, call, cancel, getContext, put, select, spawn, take, takeEvery, takeLeading } from 'redux-saga/effects';
 
-import type { AesGcmCryptoKey } from "../../crypto/types";
-import { type DbApi, type UnsyncedMaps } from "../../indexedDb/db";
-import { SearchService } from "../../services/search/searchService";
+import type { AesGcmCryptoKey } from '../../crypto/types';
+import type { DbApi, UnsyncedMaps } from '../../indexedDb/db';
+import { SearchService } from '../../services/search/searchService';
+import type {
+    Attachment,
+    AttachmentId,
+    Conversation,
+    ConversationId,
+    Message,
+    SerializedAttachment,
+    Space,
+    SpaceId,
+} from '../../types';
+import { getSpaceDek } from '../../types';
+import { mapEmpty, mapIds, mapLength } from '../../util/collections';
+import { reloadReduxRequest, stopRootSaga, unloadReduxRequest } from '../slices/core';
 import {
-  type Attachment,
-  type AttachmentId,
-  type Conversation,
-  type ConversationId,
-  type Message,
-  type SerializedAttachment,
-  type Space,
-  type SpaceId,
-  getSpaceDek,
-} from "../../types";
-import { mapEmpty, mapIds, mapLength } from "../../util/collections";
+    addAttachment,
+    deleteAllAttachments,
+    indexAttachmentRequest,
+    locallyDeleteAttachmentFromLocalRequest,
+    locallyDeleteAttachmentFromRemoteRequest,
+    locallyRefreshFilledAttachmentFromRemoteRequest,
+    locallyRefreshShallowAttachmentFromRemoteRequest,
+    pullAttachmentFailure,
+    pullAttachmentRequest,
+    pullAttachmentSuccess,
+    pushAttachmentFailure,
+    pushAttachmentNeedsRetry,
+    pushAttachmentNoop,
+    pushAttachmentRequest,
+    pushAttachmentSuccess,
+    unindexAttachmentRequest,
+} from '../slices/core/attachments';
 import {
-  reloadReduxRequest,
-  stopRootSaga,
-  unloadReduxRequest,
-} from "../slices/core";
+    addConversation,
+    deleteAllConversations,
+    locallyDeleteConversationFromLocalRequest,
+    locallyDeleteConversationFromRemoteRequest,
+    locallyRefreshConversationFromRemoteRequest,
+    pullConversationFailure,
+    pullConversationRequest,
+    pullConversationSuccess,
+    pushConversationFailure,
+    pushConversationNeedsRetry,
+    pushConversationRequest,
+    pushConversationSuccess,
+} from '../slices/core/conversations';
+import { addMasterKey } from '../slices/core/credentials';
+import { addIdMapEntry, deleteAllIdMaps } from '../slices/core/idmap';
 import {
-  addAttachment,
-  deleteAllAttachments,
-  indexAttachmentRequest,
-  locallyDeleteAttachmentFromLocalRequest,
-  locallyDeleteAttachmentFromRemoteRequest,
-  locallyRefreshFilledAttachmentFromRemoteRequest,
-  locallyRefreshShallowAttachmentFromRemoteRequest,
-  pullAttachmentFailure,
-  pullAttachmentRequest,
-  pullAttachmentSuccess,
-  pushAttachmentFailure,
-  pushAttachmentNeedsRetry,
-  pushAttachmentNoop,
-  pushAttachmentRequest,
-  pushAttachmentSuccess,
-  unindexAttachmentRequest,
-} from "../slices/core/attachments";
+    addMessage,
+    deleteAllMessages,
+    deleteMessage,
+    locallyRefreshMessageFromRemoteRequest,
+    pullMessageFailure,
+    pullMessageRequest,
+    pullMessageSuccess,
+    pushMessageFailure,
+    pushMessageNeedsRetry,
+    pushMessageNoop,
+    pushMessageRequest,
+    pushMessageSuccess,
+} from '../slices/core/messages';
 import {
-  addConversation,
-  deleteAllConversations,
-  locallyDeleteConversationFromLocalRequest,
-  locallyDeleteConversationFromRemoteRequest,
-  locallyRefreshConversationFromRemoteRequest,
-  pullConversationFailure,
-  pullConversationRequest,
-  pullConversationSuccess,
-  pushConversationFailure,
-  pushConversationNeedsRetry,
-  pushConversationRequest,
-  pushConversationSuccess,
-} from "../slices/core/conversations";
-import { addMasterKey } from "../slices/core/credentials";
-import { addIdMapEntry, deleteAllIdMaps } from "../slices/core/idmap";
+    addSpace,
+    deleteAllSpaces,
+    deleteAllSpacesFailure,
+    deleteAllSpacesRequest,
+    deleteAllSpacesSuccess,
+    locallyDeleteSpaceFromLocalRequest,
+    locallyDeleteSpaceFromRemoteRequest,
+    locallyRefreshSpaceFromRemoteRequest,
+    pullSpaceFailure,
+    pullSpaceRequest,
+    pullSpaceSuccess,
+    pullSpacesFailure,
+    pullSpacesPageResponse,
+    pullSpacesRequest,
+    pullSpacesSuccess,
+    pushSpaceFailure,
+    pushSpaceNeedsRetry,
+    pushSpaceNoop,
+    pushSpaceRequest,
+    pushSpaceSuccess,
+} from '../slices/core/spaces';
+import { setReduxLoadedFromIdb } from '../slices/meta/initialization';
+import type { LumoState } from '../store';
 import {
-  addMessage,
-  deleteAllMessages,
-  locallyRefreshMessageFromRemoteRequest,
-  pullMessageFailure,
-  pullMessageRequest,
-  pullMessageSuccess,
-  pushMessageFailure,
-  pushMessageNeedsRetry,
-  pushMessageNoop,
-  pushMessageRequest,
-  pushMessageSuccess,
-} from "../slices/core/messages";
+    deserializeAttachmentSaga,
+    indexAttachment,
+    logPullAttachmentFailure,
+    logPushAttachmentFailure,
+    logPushAttachmentNoop,
+    logPushAttachmentSuccess,
+    processPullAttachmentResult,
+    pullAttachment,
+    pushAttachment,
+    refreshFilledAttachmentFromRemote,
+    refreshShallowAttachmentFromRemote,
+    retryPushAttachment,
+    softDeleteAttachmentFromLocal,
+    softDeleteAttachmentFromRemote,
+    unindexAttachment,
+} from './attachments';
 import {
-  addSpace,
-  deleteAllSpaces,
-  deleteAllSpacesFailure,
-  deleteAllSpacesRequest,
-  deleteAllSpacesSuccess,
-  locallyDeleteSpaceFromLocalRequest,
-  locallyDeleteSpaceFromRemoteRequest,
-  locallyRefreshSpaceFromRemoteRequest,
-  pullSpaceFailure,
-  pullSpaceRequest,
-  pullSpaceSuccess,
-  pullSpacesFailure,
-  pullSpacesPageResponse,
-  pullSpacesRequest,
-  pullSpacesSuccess,
-  pushSpaceFailure,
-  pushSpaceNeedsRetry,
-  pushSpaceNoop,
-  pushSpaceRequest,
-  pushSpaceSuccess,
-} from "../slices/core/spaces";
-import { setReduxLoadedFromIdb } from "../slices/meta/initialization";
-import type { LumoState } from "../store";
+    deserializeConversationSaga,
+    logPullConversationFailure,
+    logPushConversationFailure,
+    logPushConversationSuccess,
+    processPullConversationResult,
+    pullConversation,
+    pushConversation,
+    refreshConversationFromRemote,
+    retryPushConversation,
+    softDeleteConversationFromLocal,
+    softDeleteConversationFromRemote,
+} from './conversations';
+import { considerSavingIdMapToIdb } from './idmap';
+import type { WaitingMessageUploads } from './messages';
 import {
-  deserializeAttachmentSaga,
-  indexAttachment,
-  logPullAttachmentFailure,
-  logPushAttachmentFailure,
-  logPushAttachmentNoop,
-  logPushAttachmentSuccess,
-  processPullAttachmentResult,
-  pullAttachment,
-  pushAttachment,
-  refreshFilledAttachmentFromRemote,
-  refreshShallowAttachmentFromRemote,
-  retryPushAttachment,
-  softDeleteAttachmentFromLocal,
-  softDeleteAttachmentFromRemote,
-  unindexAttachment,
-} from "./attachments";
+    deserializeMessageSaga,
+    forgetWaitingMessageUploads,
+    logPullMessageFailure,
+    logPushMessageFailure,
+    logPushMessageNoop,
+    logPushMessageSuccess,
+    processPullMessageResult,
+    pullMessage,
+    pushMessage,
+    refreshMessageFromRemote,
+    resumeUploadsWaitingForParent,
+    retryPushMessage,
+} from './messages';
 import {
-  deserializeConversationSaga,
-  logPullConversationFailure,
-  logPushConversationFailure,
-  logPushConversationSuccess,
-  processPullConversationResult,
-  pullConversation,
-  pushConversation,
-  refreshConversationFromRemote,
-  retryPushConversation,
-  softDeleteConversationFromLocal,
-  softDeleteConversationFromRemote,
-} from "./conversations";
-import { considerSavingIdMapToIdb } from "./idmap";
-import {
-  deserializeMessageSaga,
-  logPullMessageFailure,
-  logPushMessageFailure,
-  logPushMessageNoop,
-  logPushMessageSuccess,
-  processPullMessageResult,
-  pullMessage,
-  pushMessage,
-  refreshMessageFromRemote,
-  retryPushMessage,
-} from "./messages";
-import {
-  deserializeSpaceSaga,
-  handleDeleteAllSpaces,
-  logDeleteAllSpacesFailure,
-  logDeleteAllSpacesSuccess,
-  logPullSpaceFailure,
-  logPullSpacesFailure,
-  logPullSpacesSuccess,
-  logPushSpaceFailure,
-  logPushSpaceNoop,
-  logPushSpaceSuccess,
-  processPullSpaceResult,
-  processPullSpacesPage,
-  pullSpace,
-  pullSpaces,
-  pushSpace,
-  refreshSpaceFromRemote,
-  retryPushSpace,
-  softDeleteSpaceFromLocal,
-  softDeleteSpaceFromRemote,
-} from "./spaces";
+    deserializeSpaceSaga,
+    handleDeleteAllSpaces,
+    logDeleteAllSpacesFailure,
+    logDeleteAllSpacesSuccess,
+    logPullSpaceFailure,
+    logPullSpacesFailure,
+    logPullSpacesSuccess,
+    logPushSpaceFailure,
+    logPushSpaceNoop,
+    logPushSpaceSuccess,
+    processPullSpaceResult,
+    processPullSpacesPage,
+    pullSpace,
+    pullSpaces,
+    pushSpace,
+    refreshSpaceFromRemote,
+    retryPushSpace,
+    softDeleteSpaceFromLocal,
+    softDeleteSpaceFromRemote,
+} from './spaces';
 
 // Error/retry primitives live in ./sagaErrors (vendored from upstream so that
 // remote/api.ts can use them without importing this sagas barrel).
-// Re-exported here for the existing local sagas that import from './index'.
+// Re-exported here for the local sagas that import from './index'.
 export {
-  RETRY_PUSH_EVERY_MS,
-  setRetryPushEveryMs,
-  ClientError,
-  ConflictClientError,
-  LimitReachedError,
-  isClientError,
-  isConflictClientError,
-  isLimitReachedError,
-  callWithRetry,
-  reportLocalSaveFailure,
-} from "./sagaErrors";
+    RETRY_PUSH_EVERY_MS,
+    setRetryPushEveryMs,
+    ClientError,
+    ConflictClientError,
+    LimitReachedError,
+    isClientError,
+    isConflictClientError,
+    isLimitReachedError,
+    callWithRetry,
+    reportLocalSaveFailure,
+} from './sagaErrors';
 
-export type SagaReturnType<F extends (...args: any[]) => any> =
-  ReturnType<F> extends SagaIterator<infer R> ? R : never;
+export type SagaReturnType<F extends (...args: any[]) => any> = ReturnType<F> extends SagaIterator<infer R> ? R : never;
 
 /**
  * Wraps a saga so that calls with the same action.payload.id
  * are queued and run one-by-one.
  */
 export function noRaceSameId<A extends { payload: { id: string } }>(
-  worker: (action: A) => SagaIterator,
+    worker: (action: A) => SagaIterator,
+    skipWhileBusy?: (action: A) => boolean
 ): Saga<[action: A]> {
-  const queues: Record<string, A[]> = {};
-  const processing: Record<string, boolean> = {};
+    const queues: Record<string, A[]> = {};
+    const processing: Record<string, boolean> = {};
 
-  return function* (action: A): SagaIterator {
-    const id = action.payload.id;
-    queues[id] = queues[id] || [];
-    queues[id].push(action);
-
-    if (!processing[id]) {
-      try {
-        processing[id] = true;
-        while (queues[id].length) {
-          const next = queues[id].shift()! as A;
-          try {
-            // blocks until this one finishes
-            yield call(worker, next);
-          } catch (e) {
-            console.error(e);
-          }
+    return function* (action: A): SagaIterator {
+        const id = action.payload.id;
+        if (processing[id] && skipWhileBusy?.(action)) {
+            return;
         }
-      } finally {
-        processing[id] = false;
-      }
-    }
-  };
+        queues[id] = queues[id] || [];
+        queues[id].push(action);
+
+        if (!processing[id]) {
+            try {
+                processing[id] = true;
+                while (queues[id].length) {
+                    const next = queues[id].shift()! as A;
+                    try {
+                        // blocks until this one finishes
+                        yield call(worker, next);
+                    } catch (e) {
+                        console.error(e);
+                    }
+                }
+            } finally {
+                processing[id] = false;
+            }
+        }
+    };
 }
 
 /**
  * Wraps a saga so that calls with the same action.payload.id
  * are ignored if one is already running.
  */
-export function dedupSameId<A extends { payload: { id: string } }>(
-  worker: (action: A) => SagaIterator,
-): Saga<[action: A]> {
-  const processing: Record<string, boolean> = {};
+export function dedupSameId<A extends { payload: { id: string } }>(worker: (action: A) => SagaIterator): Saga<[action: A]> {
+    const processing: Record<string, boolean> = {};
 
-  return function* (action: A): SagaIterator {
-    const id = action.payload.id;
-    if (!processing[id]) {
-      processing[id] = true;
-      try {
-        yield call(worker, action);
-      } catch (e) {
-        console.error(e);
-      } finally {
-        processing[id] = false;
-      }
-    }
-  };
+    return function* (action: A): SagaIterator {
+        const id = action.payload.id;
+        if (!processing[id]) {
+            processing[id] = true;
+            try {
+                yield call(worker, action);
+            } catch (e) {
+                console.error(e);
+            } finally {
+                processing[id] = false;
+            }
+        }
+    };
 }
 
 export function* loadReduxFromIdb(): SagaIterator {
-  console.log("Saga triggered: loadReduxFromIdb");
-  const dbApi: DbApi = yield getContext("dbApi");
+    console.log('Saga triggered: loadReduxFromIdb');
+    const dbApi: DbApi = yield getContext('dbApi');
 
-  // indexeddbshim auto-commits shared transactions at the first await, so
-  // each store is read in its own transaction (see
-  // docs/upstream-storage-research.md). Attachments are loaded lazily by id
-  // below to keep a single payload in memory (upstream behaviour).
-  const getAllIdbData = () =>
-    Promise.all([
-      dbApi.getAllIdMaps(),
-      dbApi.getAllSpaces(),
-      dbApi.getAllConversations(),
-      dbApi.getAllMessages(),
-      dbApi.getAllAttachmentIds(),
-    ]).then(
-      ([idMapEntries, spaces, conversations, messages, attachmentIds]) => ({
-        idMapEntries,
-        spaces,
-        conversations,
-        messages,
-        attachmentIds,
-      }),
-    );
+    // indexeddbshim auto-commits shared transactions at the first await, so
+    // each store is read in its own transaction. Attachments are loaded
+    // lazily by id below to keep a single payload in memory.
+    const getAllIdbData = () =>
+        Promise.all([
+            dbApi.getAllIdMaps(),
+            dbApi.getAllSpaces(),
+            dbApi.getAllConversations(),
+            dbApi.getAllMessages(),
+            dbApi.getAllAttachmentIds(),
+        ]).then(([idMapEntries, spaces, conversations, messages, attachmentIds]) => ({
+            idMapEntries,
+            spaces,
+            conversations,
+            messages,
+            attachmentIds,
+        }));
 
-  const allIdbData = yield call(getAllIdbData);
-  const { idMapEntries, spaces, conversations, messages } = allIdbData;
+    const allIdbData = yield call(getAllIdbData);
+    const { idMapEntries, spaces, conversations, messages } = allIdbData;
 
-  for (const entry of idMapEntries) {
-    try {
-      yield put(addIdMapEntry({ ...entry, saveToIdb: false }));
-    } catch (e) {
-      console.warn("Error while loading Redux state from IndexedDB:", e);
+    for (const entry of idMapEntries) {
+        try {
+            yield put(addIdMapEntry({ ...entry, saveToIdb: false }));
+        } catch (e) {
+            console.warn('Error while loading Redux state from IndexedDB:', e);
+        }
     }
-  }
 
-  const spaceDekMap: Record<SpaceId, AesGcmCryptoKey> = {};
-  const spaceStats = {
-    total: spaces.length,
-    deleted: 0,
-    loaded: 0,
-    failed: 0,
-    projects: 0,
-  };
-  for (const serializedSpace of spaces) {
-    try {
-      const { id, deleted } = serializedSpace;
-      if (deleted) {
-        spaceStats.deleted++;
-        continue;
-      }
-      const space: Space = yield call(deserializeSpaceSaga, serializedSpace);
-      yield put(addSpace(space));
-      spaceStats.loaded++;
-      if (space.isProject) {
-        spaceStats.projects++;
-      }
-      if (!spaceDekMap[id]) {
-        spaceDekMap[id] = yield call(getSpaceDek, space);
-      }
-    } catch (e) {
-      spaceStats.failed++;
-      console.warn(
-        `Error loading space ${serializedSpace?.id} from IndexedDB:`,
-        e,
-      );
+    const spaceDekMap: Record<SpaceId, AesGcmCryptoKey> = {};
+    const spaceStats = { total: spaces.length, deleted: 0, loaded: 0, failed: 0, projects: 0 };
+    for (const serializedSpace of spaces) {
+        try {
+            const { id, deleted } = serializedSpace;
+            if (deleted) {
+                spaceStats.deleted++;
+                continue;
+            }
+            const space: Space = yield call(deserializeSpaceSaga, serializedSpace);
+            yield put(addSpace(space));
+            spaceStats.loaded++;
+            if (space.isProject) {
+                spaceStats.projects++;
+            }
+            if (!spaceDekMap[id]) {
+                spaceDekMap[id] = yield call(getSpaceDek, space);
+            }
+        } catch (e) {
+            spaceStats.failed++;
+            console.warn(`Error loading space ${serializedSpace?.id} from IndexedDB:`, e);
+        }
     }
-  }
-  console.log("[loadReduxFromIdb] Space loading stats:", spaceStats);
+    console.log('[loadReduxFromIdb] Space loading stats:', spaceStats);
 
-  const spaceDekMapByConversation: Record<ConversationId, AesGcmCryptoKey> = {};
-  for (const serializedConversation of conversations) {
-    try {
-      const { id, spaceId, deleted } = serializedConversation;
-      if (deleted) continue;
-      const spaceDek = spaceDekMap[spaceId];
-      if (!spaceDek) {
-        throw new Error(
-          `deserializing conversation ${id} failed: cannot get space dek for space ${spaceId}`,
-        );
-      }
-      const conversation: Conversation = yield call(
-        deserializeConversationSaga,
-        serializedConversation,
-        spaceDek,
-      );
-      yield put(addConversation(conversation));
-      spaceDekMapByConversation[id] = spaceDek;
-    } catch (e) {
-      console.warn("Error while loading Redux state from IndexedDB:", e);
+    const spaceDekMapByConversation: Record<ConversationId, AesGcmCryptoKey> = {};
+    for (const serializedConversation of conversations) {
+        try {
+            const { id, spaceId, deleted } = serializedConversation;
+            if (deleted) continue;
+            const spaceDek = spaceDekMap[spaceId];
+            if (!spaceDek) {
+                throw new Error(`deserializing conversation ${id} failed: cannot get space dek for space ${spaceId}`);
+            }
+            const conversation: Conversation = yield call(
+                deserializeConversationSaga,
+                serializedConversation,
+                spaceDek
+            );
+            yield put(addConversation(conversation));
+            spaceDekMapByConversation[id] = spaceDek;
+        } catch (e) {
+            console.warn('Error while loading Redux state from IndexedDB:', e);
+        }
     }
-  }
 
-  for (const serializedMessage of messages) {
-    try {
-      const { id, conversationId, deleted } = serializedMessage;
-      if (deleted) continue;
-      const spaceDek = spaceDekMapByConversation[conversationId];
-      if (!spaceDek) {
-        throw new Error(
-          `deserializing message ${id} failed: cannot get space dek for conversation ${conversationId}`,
-        );
-      }
-      const message: Message = yield call(
-        deserializeMessageSaga,
-        serializedMessage,
-        spaceDek,
-      );
-      yield put(addMessage(message));
-    } catch (e) {
-      console.warn("Error while loading Redux state from IndexedDB:", e);
+    for (const serializedMessage of messages) {
+        try {
+            const { id, conversationId, deleted } = serializedMessage;
+            if (deleted) continue;
+            const spaceDek = spaceDekMapByConversation[conversationId];
+            if (!spaceDek) {
+                throw new Error(
+                    `deserializing message ${id} failed: cannot get space dek for conversation ${conversationId}`
+                );
+            }
+            const message: Message = yield call(deserializeMessageSaga, serializedMessage, spaceDek);
+            yield put(addMessage(message));
+        } catch (e) {
+            console.warn('Error while loading Redux state from IndexedDB:', e);
+        }
     }
-  }
 
-  // Attachments hold file bytes, so they are read one at a time to keep a
-  // single payload in memory.
-  const attachmentIds: AttachmentId[] = allIdbData.attachmentIds;
-  for (const attachmentId of attachmentIds) {
-    try {
-      const serializedAttachment: SerializedAttachment | undefined = yield call(
-        [dbApi, dbApi.getAttachmentById],
-        attachmentId,
-      );
-      if (!serializedAttachment || serializedAttachment.deleted) continue;
-      const { id, spaceId } = serializedAttachment;
-      const spaceDek = spaceId === undefined ? undefined : spaceDekMap[spaceId];
-      if (!spaceDek) {
-        console.warn(
-          `deserializing attachment ${id} failed: cannot get space dek for space ${spaceId}`,
-        );
-        continue;
-      }
-      const attachment: Attachment = yield call(
-        deserializeAttachmentSaga,
-        serializedAttachment,
-        spaceDek,
-      );
-      // Cache is populated inside deserializeAttachmentSaga
-      yield put(addAttachment(attachment));
-    } catch (e) {
-      console.warn("Error while loading attachment from IndexedDB:", e);
+    // Attachments hold file bytes, so they are read one at a time to keep a single payload in memory.
+    const attachmentIds: AttachmentId[] = allIdbData.attachmentIds;
+    for (const attachmentId of attachmentIds) {
+        try {
+            const serializedAttachment: SerializedAttachment | undefined = yield call(
+                [dbApi, dbApi.getAttachmentById],
+                attachmentId
+            );
+            if (!serializedAttachment || serializedAttachment.deleted) continue;
+            const { id, spaceId } = serializedAttachment;
+            const spaceDek = spaceId === undefined ? undefined : spaceDekMap[spaceId];
+            if (!spaceDek) {
+                console.warn(`deserializing attachment ${id} failed: cannot get space dek for space ${spaceId}`);
+                continue;
+            }
+            const attachment: Attachment = yield call(deserializeAttachmentSaga, serializedAttachment, spaceDek);
+            // Cache is populated inside deserializeAttachmentSaga
+            yield put(addAttachment(attachment));
+        } catch (e) {
+            console.warn('Error while loading attachment from IndexedDB:', e);
+        }
     }
-  }
 
-  // Reindex uploaded assets into the search service
-  // This ensures project files are available for RAG after app restart
-  yield spawn(reindexUploadedAttachments);
+    // Reindex uploaded assets into the search service
+    // This ensures project files are available for RAG after app restart
+    yield spawn(reindexUploadedAttachments);
 
-  yield put(setReduxLoadedFromIdb());
+    yield put(setReduxLoadedFromIdb());
 }
 
 /**
@@ -402,152 +367,140 @@ export function* loadReduxFromIdb(): SagaIterator {
  * Runs after attachments are loaded from IDB to ensure they're indexed for RAG.
  */
 function* reindexUploadedAttachments(): SagaIterator {
-  try {
-    // Get userId from Redux state
-    const userId: string | undefined = yield select(
-      (state: LumoState) => state.user?.value?.ID,
-    );
-    if (!userId) {
-      console.log("[reindexUploadedAttachments] No userId available, skipping");
-      return;
+    try {
+        // Get userId from Redux state
+        const userId: string | undefined = yield select((state: LumoState) => state.user?.value?.ID);
+        if (!userId) {
+            console.log('[reindexUploadedAttachments] No userId available, skipping');
+            return;
+        }
+
+        // TODO: the filtering logic below would be better as a Redux selector on the attachments slice
+
+        // Get attachments and spaces from Redux state
+        const attachments: Record<string, Attachment> = yield select((state: LumoState) => state.attachments);
+        const spaces: Record<string, Space> = yield select((state: LumoState) => state.spaces);
+        const validSpaceIds = new Set(Object.keys(spaces));
+
+        const attachmentList = Object.values(attachments);
+
+        // Filter to project attachments that:
+        // - Have spaceId and markdown content
+        // - Are not from Drive (no driveNodeId)
+        // - Belong to a space that still exists
+        const projectAttachments = attachmentList.filter(
+            (attachment) =>
+                attachment.spaceId &&
+                attachment.markdown &&
+                !attachment.driveNodeId &&
+                validSpaceIds.has(attachment.spaceId)
+        );
+
+        if (projectAttachments.length === 0) {
+            console.log('[reindexUploadedAttachments] No uploaded attachments to reindex');
+            return;
+        }
+
+        console.log(
+            `[reindexUploadedAttachments] Checking ${projectAttachments.length} uploaded attachments for indexing`
+        );
+
+        const searchService = SearchService.get(userId);
+        const result: { success: boolean; indexed: number } = yield call(
+            [searchService, searchService.reindexUploadedAttachments],
+            projectAttachments
+        );
+
+        console.log('[reindexUploadedAttachments] Result:', result);
+    } catch (error) {
+        console.error('[reindexUploadedAttachments] Failed:', error);
     }
-
-    // TODO: the filtering logic below would be better as a Redux selector on the attachments slice
-
-    // Get attachments and spaces from Redux state
-    const attachments: Record<string, Attachment> = yield select(
-      (state: LumoState) => state.attachments,
-    );
-    const spaces: Record<string, Space> = yield select(
-      (state: LumoState) => state.spaces,
-    );
-    const validSpaceIds = new Set(Object.keys(spaces));
-
-    const attachmentList = Object.values(attachments);
-
-    // Filter to project attachments that:
-    // - Have spaceId and markdown content
-    // - Are not from Drive (no driveNodeId)
-    // - Belong to a space that still exists
-    const projectAttachments = attachmentList.filter(
-      (attachment) =>
-        attachment.spaceId &&
-        attachment.markdown &&
-        !attachment.driveNodeId &&
-        validSpaceIds.has(attachment.spaceId),
-    );
-
-    if (projectAttachments.length === 0) {
-      console.log(
-        "[reindexUploadedAttachments] No uploaded attachments to reindex",
-      );
-      return;
-    }
-
-    console.log(
-      `[reindexUploadedAttachments] Checking ${projectAttachments.length} uploaded attachments for indexing`,
-    );
-
-    const searchService = SearchService.get(userId);
-    const result: { success: boolean; indexed: number } = yield call(
-      [searchService, searchService.reindexUploadedAttachments],
-      projectAttachments,
-    );
-
-    console.log("[reindexUploadedAttachments] Result:", result);
-  } catch (error) {
-    console.error("[reindexUploadedAttachments] Failed:", error);
-  }
 }
 
 export function* unloadRedux(): SagaIterator {
-  yield put(deleteAllSpaces());
-  yield put(deleteAllConversations());
-  yield put(deleteAllMessages());
-  yield put(deleteAllAttachments());
-  yield put(deleteAllIdMaps());
+    yield put(deleteAllSpaces());
+    yield put(deleteAllConversations());
+    yield put(deleteAllMessages());
+    yield put(deleteAllAttachments());
+    yield put(deleteAllIdMaps());
 }
 
 export function* reloadRedux({}: { payload: any }): SagaIterator<any> {
-  console.log("Saga triggered: reloadRedux");
-  yield call(unloadRedux);
-  yield call(loadReduxFromIdb);
+    console.log('Saga triggered: reloadRedux');
+    yield call(unloadRedux);
+    yield call(loadReduxFromIdb);
 }
 
 export function* pushDirtyResources(): SagaIterator {
-  console.log("Saga triggered: pushDirtyResources");
-  const dbApi: DbApi = yield getContext("dbApi");
+    console.log('Saga triggered: pushDirtyResources');
+    const dbApi: DbApi = yield getContext('dbApi');
 
-  const unsynced: UnsyncedMaps = yield call([
-    dbApi,
-    dbApi.findUnsyncedResources,
-  ]);
-  const {
-    unsyncedMessages,
-    unsyncedConversations,
-    unsyncedSpaces,
-    unsyncedAttachments,
-  } = unsynced;
+    const unsynced: UnsyncedMaps = yield call([dbApi, dbApi.findUnsyncedResources]);
+    const { unsyncedMessages, unsyncedConversations, unsyncedSpaces, unsyncedAttachments } = unsynced;
 
-  // todo: better if we build a graph and try to regroup spaces/convs/messages together
+    // todo: better if we build a graph and try to regroup spaces/convs/messages together
 
-  const allEmpty =
-    mapEmpty(unsyncedSpaces) &&
-    mapEmpty(unsyncedConversations) &&
-    mapEmpty(unsyncedMessages) &&
-    mapEmpty(unsyncedAttachments);
-  if (allEmpty) {
-    console.log("pushDirtyResources: found no resource that needs sync.");
-    return;
-  }
+    const allEmpty =
+        mapEmpty(unsyncedSpaces) &&
+        mapEmpty(unsyncedConversations) &&
+        mapEmpty(unsyncedMessages) &&
+        mapEmpty(unsyncedAttachments);
+    if (allEmpty) {
+        console.log('pushDirtyResources: found no resource that needs sync.');
+        return;
+    }
 
-  const mapLengths = {
-    spaces: mapLength(unsyncedSpaces),
-    conversations: mapLength(unsyncedConversations),
-    messages: mapLength(unsyncedMessages),
-    attachments: mapLength(unsyncedAttachments),
-  };
-  console.log(
-    "pushDirtyResources: found resources that needs sync: ",
-    mapLengths,
-  );
+    const mapLengths = {
+        spaces: mapLength(unsyncedSpaces),
+        conversations: mapLength(unsyncedConversations),
+        messages: mapLength(unsyncedMessages),
+        attachments: mapLength(unsyncedAttachments),
+    };
+    console.log('pushDirtyResources: found resources that needs sync: ', mapLengths);
 
-  for (const id of mapIds(unsyncedSpaces)) {
-    console.log(`Requesting push of space ${id} in background`);
-    yield put(pushSpaceRequest({ id, priority: "background" }));
-  }
+    for (const id of mapIds(unsyncedSpaces)) {
+        console.log(`Requesting push of space ${id} in background`);
+        yield put(pushSpaceRequest({ id, priority: 'background' }));
+    }
 
-  for (const id of mapIds(unsyncedConversations)) {
-    console.log(`Requesting push of conversation ${id} in background`);
-    yield put(pushConversationRequest({ id, priority: "background" }));
-  }
+    for (const id of mapIds(unsyncedConversations)) {
+        console.log(`Requesting push of conversation ${id} in background`);
+        yield put(pushConversationRequest({ id, priority: 'background' }));
+    }
 
-  for (const id of mapIds(unsyncedMessages)) {
-    console.log(`Requesting push of message ${id} in background`);
-    yield put(pushMessageRequest({ id, priority: "background" }));
-  }
+    for (const id of mapIds(unsyncedMessages)) {
+        console.log(`Requesting push of message ${id} in background`);
+        yield put(pushMessageRequest({ id, priority: 'background' }));
+    }
 
-  for (const id of mapIds(unsyncedAttachments)) {
-    console.log(`Requesting push of attachment ${id} in background`);
-    yield put(pushAttachmentRequest({ id, priority: "background" }));
-  }
+    for (const id of mapIds(unsyncedAttachments)) {
+        console.log(`Requesting push of attachment ${id} in background`);
+        yield put(pushAttachmentRequest({ id, priority: 'background' }));
+    }
 }
 
 export function* initAppSaga({}: { payload: any }): SagaIterator<any> {
-  console.log("Saga triggered: initAppSaga");
-  yield call(loadReduxFromIdb);
-  yield put(pullSpacesRequest());
-  yield spawn(pushDirtyResources);
+    console.log('Saga triggered: initAppSaga');
+    yield call(loadReduxFromIdb);
+    yield put(pullSpacesRequest());
+    yield spawn(pushDirtyResources);
 }
 
 export function* rootSaga(opts?: { crashIfErrors: boolean }) {
-  console.log("in rootSaga");
-  const crashIfErrors = opts?.crashIfErrors ?? false;
+    console.log('in rootSaga');
+    const crashIfErrors = opts?.crashIfErrors ?? false;
+    const waitingMessageUploads: WaitingMessageUploads = new Map();
+    const pushMessageInOrder = noRaceSameId(
+        (action: ReturnType<typeof pushMessageRequest>) => pushMessage(action, waitingMessageUploads),
+        ({ payload }) => payload.retryIfIdle === true
+    );
 
-  // prettier-ignore
-  // @formatter:off
-  const watchers = ([
+    // oxfmt-ignore
+    // @formatter:off
+    const watchers = ([
         function*() { yield takeEvery(addIdMapEntry, considerSavingIdMapToIdb) },
+        function*() { yield takeEvery(addIdMapEntry, resumeUploadsWaitingForParent, waitingMessageUploads) },
+        function*() { yield takeEvery([deleteMessage, deleteAllMessages], forgetWaitingMessageUploads, waitingMessageUploads) },
 
         function*() { yield takeEvery(pushSpaceRequest, noRaceSameId(pushSpace))},
         function*() { yield takeEvery(pushSpaceSuccess, logPushSpaceSuccess)},
@@ -558,7 +511,6 @@ export function* rootSaga(opts?: { crashIfErrors: boolean }) {
         function*() { yield takeEvery(pullSpaceSuccess, processPullSpaceResult)},
         function*() { yield takeEvery(pullSpaceFailure, logPullSpaceFailure)},
         function*() { yield takeLeading(pullSpacesRequest, pullSpaces)},
-        function*() { yield takeEvery(pullSpacesPageResponse, processPullSpacesPage)},
         function*() { yield takeEvery(pullSpacesSuccess, logPullSpacesSuccess)},
         function*() { yield takeEvery(pullSpacesFailure, logPullSpacesFailure)},
         function*() { yield takeEvery(locallyDeleteSpaceFromLocalRequest, softDeleteSpaceFromLocal)},
@@ -579,7 +531,7 @@ export function* rootSaga(opts?: { crashIfErrors: boolean }) {
         function*() { yield takeEvery(locallyDeleteConversationFromRemoteRequest, softDeleteConversationFromRemote)},
         function*() { yield takeEvery(locallyRefreshConversationFromRemoteRequest, refreshConversationFromRemote)},
 
-        function*() { yield takeEvery(pushMessageRequest, noRaceSameId(pushMessage))},
+        function*() { yield takeEvery(pushMessageRequest, pushMessageInOrder)},
         function*() { yield takeEvery(pushMessageSuccess, logPushMessageSuccess)},
         function*() { yield takeEvery(pushMessageFailure, logPushMessageFailure)},
         function*() { yield takeEvery(pushMessageNoop, logPushMessageNoop)},
@@ -604,29 +556,31 @@ export function* rootSaga(opts?: { crashIfErrors: boolean }) {
         function*() { yield takeEvery(indexAttachmentRequest, indexAttachment)},
         function*() { yield takeEvery(unindexAttachmentRequest, unindexAttachment)},
 
+
         function*() { yield takeEvery(addMasterKey, initAppSaga)},
         function*() { yield takeEvery(reloadReduxRequest, reloadRedux) },
         function*() { yield takeEvery(unloadReduxRequest, unloadRedux) },
+
     ]);
-  // @formatter:on
+    // @formatter:on
 
-  // @ts-ignore
-  const rootWatcher = yield all(
-    watchers.map((w) =>
-      spawn(function* wrappedWatcher() {
-        while (true) {
-          try {
-            yield call(w);
-          } catch (err) {
-            if (crashIfErrors) throw err;
-            console.error(`Watcher crashed, restarting`, err);
-          }
-        }
-      }),
-    ),
-  );
+    // @ts-ignore
+    const rootWatcher = yield all(
+        watchers.map((w) =>
+            spawn(function* wrappedWatcher() {
+                while (true) {
+                    try {
+                        yield call(w);
+                    } catch (err) {
+                        if (crashIfErrors) throw err;
+                        console.error(`Watcher crashed, restarting`, err);
+                    }
+                }
+            })
+        )
+    );
 
-  yield take(stopRootSaga);
-  console.log("Stopping root saga");
-  yield cancel(rootWatcher);
+    yield take(stopRootSaga);
+    console.log('Stopping root saga');
+    yield cancel(rootWatcher);
 }

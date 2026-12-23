@@ -42,6 +42,7 @@ import {
   locallyDeleteSpaceFromRemoteRequest,
 } from "@lumo/redux/slices/core/spaces.js";
 import { registerSpaceReconcile } from "./space-reconcile.js";
+import { waitForReduxLoaded } from "./wait-for-redux.js";
 
 /** Periodic space pull: repairs spaces deleted remotely while the
  * bridge runs headless. The webapp reconciles on every app open; an
@@ -259,27 +260,6 @@ export async function initializeStore(
     spaceId,
     dispose,
   };
-}
-
-/**
- * Wait for Redux state to be loaded from IndexedDB
- */
-async function waitForReduxLoaded(
-  store: LumoStore,
-  timeoutMs: number = 10000,
-): Promise<void> {
-  const start = Date.now();
-
-  while (Date.now() - start < timeoutMs) {
-    const state = store.getState();
-    if (state.initialization?.reduxLoadedFromIdb) {
-      logger.debug("Redux loaded from IDB via saga");
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-
-  logger.warn("Timeout waiting for Redux to load from IDB");
 }
 
 /**

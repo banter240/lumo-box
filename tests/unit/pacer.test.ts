@@ -97,9 +97,9 @@ describe("request pacing (computePacingDelay)", () => {
     longPauseMinMs: 0,
     longPauseMaxMs: 0,
     readingPause: { enabled: false, charsPerSec: 100, maxMs: 0 },
-    circadian: { enabled: false, multiplier: 2, startHour: 23, endHour: 7 },
     typingPause: { enabled: false, charsPerSec: 200, maxMs: 0 },
     processingPause: { enabled: false, minMs: 500, maxMs: 2500 },
+    identitySwitch: { enabled: false, minMs: 3000, maxMs: 8000 },
     burst: {
       enabled: false,
       gapMs: 180000,
@@ -368,17 +368,6 @@ describe("request pacing (computePacingDelay)", () => {
     // 400 chars at 200 chars/sec = 2000ms
     expect(computePacingDelay(withTyping, userPlan(400), now)).toBe(2000);
   });
-
-  it("multiplies the wait during quiet hours", async () => {
-    const { computePacingDelay } = await freshPacer();
-    const now = 1_000_000;
-    const night = cfg({
-      minJitterMs: 100,
-      maxJitterMs: 100,
-      circadian: { enabled: true, multiplier: 3, startHour: 0, endHour: 23 },
-    });
-    expect(computePacingDelay(night, userPlan(), now)).toBe(300);
-  });
 });
 
 describe("burst-aware spacing", () => {
@@ -397,9 +386,9 @@ describe("burst-aware spacing", () => {
     longPauseMinMs: 0,
     longPauseMaxMs: 0,
     readingPause: { enabled: false, charsPerSec: 100, maxMs: 0 },
-    circadian: { enabled: false, multiplier: 2, startHour: 23, endHour: 7 },
     typingPause: { enabled: false, charsPerSec: 200, maxMs: 0 },
     processingPause: { enabled: false, minMs: 500, maxMs: 2500 },
+    identitySwitch: { enabled: false, minMs: 3000, maxMs: 8000 },
     burst: {
       enabled: true,
       gapMs: 180000,
@@ -466,38 +455,6 @@ describe("burst-aware spacing", () => {
     // We are in a new burst (resume delay < gap): second request inside it.
     // But full minInterval? No — new burst is active, so 400 applies.
     expect(second).toBe(400);
-  });
-});
-
-describe("isQuietHour (wraparound)", () => {
-  it("handles ranges that wrap midnight", async () => {
-    const { isQuietHour } = await import("../../src/lumo-client/pacer.js");
-    const c = {
-      enabled: true,
-      multiplier: 2,
-      startHour: 23,
-      endHour: 7,
-    } as PacingConfig["circadian"];
-    expect(isQuietHour(23, c)).toBe(true);
-    expect(isQuietHour(3, c)).toBe(true);
-    expect(isQuietHour(6, c)).toBe(true);
-    expect(isQuietHour(7, c)).toBe(false);
-    expect(isQuietHour(12, c)).toBe(false);
-    expect(isQuietHour(22, c)).toBe(false);
-  });
-
-  it("handles same-day ranges", async () => {
-    const { isQuietHour } = await import("../../src/lumo-client/pacer.js");
-    const c = {
-      enabled: true,
-      multiplier: 2,
-      startHour: 9,
-      endHour: 17,
-    } as PacingConfig["circadian"];
-    expect(isQuietHour(9, c)).toBe(true);
-    expect(isQuietHour(16, c)).toBe(true);
-    expect(isQuietHour(17, c)).toBe(false);
-    expect(isQuietHour(8, c)).toBe(false);
   });
 });
 

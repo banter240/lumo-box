@@ -3,6 +3,8 @@ import {
   detectRepeatedToolCall,
   buildStuckWarning,
   classifyResult,
+  detectRepeatedFamily,
+  NEAR_FAMILY_BREAKER_THRESHOLD,
 } from "../../src/lumo-client/repeat-guard.js";
 import { Role, type Turn } from "../../src/lumo-client/types.js";
 
@@ -208,5 +210,63 @@ describe("buildStuckWarning", () => {
     expect(warning).toContain("Do not issue this exact call again");
     // Kind is internal (logging/metrics); it must NOT be asserted in text.
     expect(warning).not.toMatch(/definitive|failure/i);
+  });
+});
+
+// Repeated-family escalation (breaker-reachable near repeats)
+
+describe("detectRepeatedFamily", () => {
+  const vitestOut = (dur: string) =>
+    `Tests  1 failed | 1161 passed (1162)\nDuration  ${dur}s (transform 7.82s)`;
+
+  it("detects a jittering loop with informationally identical results", () => {
+    const turns: Turn[] = [];
+    for (let i = 1; i <= 5; i++) {
+      turns.push(call("shell", { command: `npx vitest run tests/unit | tail -${i}` }));
+      turns.push(result(vitestOut(`0.${40 + i}`)));
+    }
+    const det = detectRepeatedFamily(turns, NEAR_FAMILY_BREAKER_THRESHOLD);
+    expect(det).not.toBeNull();
+    expect(det!.name).toBe("shell");
+    expect(det!.count).toBe(5);
+    expect(det!.argVariants.length).toBe(5);
+  });
+
+  it("detects echo halt1/2/3 numeric-suffix variants", () => {
+    const turns: Turn[] = [];
+    for (let i = 1; i <= 6; i++) {
+      turns.push(call("shell", { command: `echo halt${i}` }));
+      turns.push(result(`halt${i}`));
+    }
+    const det = detectRepeatedFamily(turns, NEAR_FAMILY_BREAKER_THRESHOLD);
+    expect(det).not.toBeNull();
+  });
+
+  it("never fires for reads that return different content", () => {
+    const contents = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+    const turns: Turn[] = [];
+    for (const c of contents) {
+      turns.push(call("read", { path: `src/${c.slice(0, 1)}.ts` }));
+      turns.push(result(`file content: ${c}`));
+    }
+    expect(detectRepeatedFamily(turns, NEAR_FAMILY_BREAKER_THRESHOLD)).toBeNull();
+  });
+
+  it("never fires for waiting tools", () => {
+    const turns: Turn[] = [];
+    for (let i = 1; i <= 6; i++) {
+      turns.push(call("sleep", { ms: 1000 + i }));
+      turns.push(result("ok"));
+    }
+    expect(detectRepeatedFamily(turns, NEAR_FAMILY_BREAKER_THRESHOLD)).toBeNull();
+  });
+
+  it("stays below threshold with fewer rounds", () => {
+    const turns: Turn[] = [];
+    for (let i = 1; i <= 4; i++) {
+      turns.push(call("shell", { command: `echo halt${i}` }));
+      turns.push(result(`halt${i}`));
+    }
+    expect(detectRepeatedFamily(turns, NEAR_FAMILY_BREAKER_THRESHOLD)).toBeNull();
   });
 });

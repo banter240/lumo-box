@@ -67,13 +67,17 @@ describe("agent-skill alias", () => {
       },
       {
         type: "function",
-        function: { name: "shell", description: "", parameters: undefined },
+        function: {
+          name: "network_connect",
+          description: "",
+          parameters: undefined,
+        },
       },
     ];
     const names = (normalizeClientTools(tools) ?? []).map(
       (t) => t.function.name,
     );
-    expect(names).toEqual(["use_skill", "shell"]);
+    expect(names).toEqual(["use_skill", "network_connect"]);
   });
 
   it("inbound: `agent_skill` native tool_call maps back to `skill`", () => {

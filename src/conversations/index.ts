@@ -187,13 +187,14 @@ export async function initializeConversationStore(
 }
 
 /**
- * Initialize the primary conversation store
+ * Bootstrap the shared KeyManager singleton (cached keys preferred over
+ * API round-trips), used by both primary-store and fallback-sync paths.
  */
-async function initializePrimaryStore(
+async function initKeyManager(
   options: InitializeStoreOptions,
   keyPassword: string,
-): Promise<StoreResult | null> {
-  const { protonApi, uid, authProvider, conversationsConfig } = options;
+) {
+  const { protonApi, authProvider } = options;
 
   // Get cached keys from browser provider if available
   const cachedUserKeys = authProvider.getCachedUserKeys?.();
@@ -205,7 +206,7 @@ async function initializePrimaryStore(
       hasCachedUserKeys: !!cachedUserKeys,
       hasCachedMasterKeys: !!cachedMasterKeys,
     },
-    "Initializing KeyManager for primary store...",
+    "Initializing KeyManager...",
   );
 
   // Initialize KeyManager
@@ -215,6 +216,15 @@ async function initializePrimaryStore(
     cachedMasterKeys,
   });
   await keyManager.initialize(keyPassword);
+  return keyManager;
+}
+async function initializePrimaryStore(
+  options: InitializeStoreOptions,
+  keyPassword: string,
+): Promise<StoreResult | null> {
+  const { uid, authProvider, conversationsConfig } = options;
+
+  const keyManager = await initKeyManager(options, keyPassword);
 
   // Get master key as base64 for crypto layer
   const masterKeyBase64 = keyManager.getMasterKeyBase64();
@@ -304,7 +314,7 @@ export interface InitializeSyncResult {
 export async function initializeSync(
   options: InitializeSyncOptions,
 ): Promise<InitializeSyncResult> {
-  const { protonApi, uid, authProvider, conversationsConfig } = options;
+  const { uid, authProvider, conversationsConfig } = options;
 
   if (!conversationsConfig?.enableSync) {
     logger.info("Sync is disabled, skipping sync initialization");
@@ -335,26 +345,7 @@ export async function initializeSync(
     }
 
     // Fallback store: use SyncService + AutoSyncService
-    const cachedUserKeys = authProvider.getCachedUserKeys?.();
-    const cachedMasterKeys = authProvider.getCachedMasterKeys?.();
-
-    logger.info(
-      {
-        method: authProvider.method,
-        hasCachedUserKeys: !!cachedUserKeys,
-        hasCachedMasterKeys: !!cachedMasterKeys,
-      },
-      "Initializing KeyManager for fallback sync...",
-    );
-
-    // Initialize KeyManager (needed for fallback sync)
-    const keyManager = getKeyManager({
-      protonApi,
-      cachedUserKeys,
-      cachedMasterKeys,
-    });
-
-    await keyManager.initialize(keyPassword);
+    const keyManager = await initKeyManager(options, keyPassword);
 
     // Initialize SyncService
     const syncService = getSyncService({

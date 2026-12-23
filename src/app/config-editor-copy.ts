@@ -125,12 +125,6 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Run shell commands through configured executors.",
   },
   {
-    id: "connectorsBrowser",
-    title: "Browser",
-    parent: "connectors",
-    blurb: "Browser automation backend.",
-  },
-  {
     id: "connectorsApprovals",
     title: "Approvals",
     parent: "connectors",
@@ -415,6 +409,11 @@ const COPY: Record<string, FieldCopy> = {
     more: "Legacy teaches the model the JSON-block protocol by injecting instructions and parses calls back out of the reply — works everywhere. Native sends the client tools as structured function tools on the chat request (upstream clientTools support) and receives structured tool_calls back: no protocol prompt, no heuristics. Requires the Lumo backend to accept client function tools; flip back to legacy if Proton changes the wire format.",
     choices: ["native", "legacy"],
   },
+  "server.customTools.native.toolPin": {
+    label: "Native tool pin",
+    hint: "Append the 'use native function-calling, never JSON text' note to native requests.",
+    more: "Desktop parity: the desktop app sends its system prompt unmodified, while the box appends this pin so the model does not fall back to the legacy JSON-in-text protocol. Set false to measure desktop parity (A/B testing).",
+  },
   "server.customTools.native.instructions.modules": {
     label: "Native instruction modules",
     hint: "Per-module prompts for native mode: domain/workflow knowledge only.",
@@ -425,6 +424,18 @@ const COPY: Record<string, FieldCopy> = {
     hint: "auto = hide native tools when custom tools are active. Leave on auto.",
     more: `auto hides Lumo's native tools (web search etc.) whenever a client sends custom tools — mixing both confuses Lumo into announcing instead of calling. always forces native tools on (pre-fix behavior, useful for debugging). never disables them entirely.`,
     choices: ["auto", "always", "never"],
+  },
+  "server.customTools.desktop.aliases": {
+    label: "Desktop tool names",
+    hint: "Advertise OpenCode tools under the Lumo Desktop wire names (bash__run, filesystem__fs_read, ...).",
+    more: "The Lumo Desktop advertises its connector tools as <connector>__<tool> (bash__run, filesystem__fs_read/fs_write/fs_edit). Models trained on the desktop surface recognize those names; OpenCode speaks shell/read/write/edit. On: rename outbound and map back inbound (native mode only). Off: the wire speaks pure OpenCode names — flip it to measure which works better. Legacy mode is never affected.",
+    choices: ["on", "off"],
+  },
+  "server.customTools.desktop.fsSearch": {
+    label: "Desktop fs_search tool",
+    hint: "Synthesize filesystem__fs_search (desktop's unified search) and route it to glob/grep by mode.",
+    more: "The desktop has one search tool (filesystem__fs_search: query/root/mode) while OpenCode has glob+grep. auto: advertise fs_search whenever glob and grep are both in the request, route mode 'name' to glob and 'content' to grep. off: never synthesize. Native mode only.",
+    choices: ["auto", "on", "off"],
   },
   "auth.method": {
     label: "Sign-in method",
@@ -463,6 +474,11 @@ const COPY: Record<string, FieldCopy> = {
     label: "Failover strategy",
     hint: "Which account a quota failover picks. sequential = roster order; balanced = the fullest account, so the roster wears down evenly.",
     choices: ["sequential", "balanced"],
+  },
+  "auth.multiAccount.routing": {
+    label: "Account routing",
+    hint: "How the box picks the account behind a request. account (default): one active account serves everything; quota walls, rebalancing and recovery swap the whole account, exactly as before. bucket (per-tier routing): the lite and max model pools each keep their own serving account — a lite-model storm fails only lite traffic over to another account while max stays where it is. Conversations stay pinned to one account per model pool until that pool truly walls, so Proton never sees one chat continued from two accounts. Requires auth.multiAccount.enabled: per-tier pools need stored accounts.",
+    choices: ["account", "bucket"],
   },
   "auth.multiAccount.balanceThreshold": {
     label: "Balance threshold",
@@ -680,17 +696,6 @@ const COPY: Record<string, FieldCopy> = {
     more: "Executes arbitrary shell commands — keep ask or disable unless you have a reason.",
     choices: ["auto_approve", "ask", "disable"],
   },
-  "connectors.browser.enabled": {
-    label: "Browser connector",
-    hint: "Let the web app fetch pages server-side (no CORS limits).",
-    more: "Off by default. browser__fetch runs on this server and returns page text into chat.",
-  },
-  "connectors.browser.policy": {
-    label: "Fetch policy",
-    hint: "auto_approve fetches without asking, ask shows an approval card first.",
-    more: "Desktop vocabulary (ToolPolicy in connector_state.rs): auto_approve / ask / disable.",
-    choices: ["auto_approve", "ask", "disable"],
-  },
   "connectors.approvals.timeoutSec": {
     label: "Approval timeout (seconds)",
     hint: "How long an ask approval waits for an answer before it is denied.",
@@ -820,8 +825,8 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.reasoning.default": {
     label: "Thinking when omitted",
-    hint: "Thinking when the client omits reasoning_effort. none = compact/fast; high = think. lumo-max still thinks.",
-    more: 'none = compact / most Assist use). high = always think. lumo-max thinks even when this is none, unless the request sends reasoning_effort "none". OpenCode/Assist that should always think: set high.',
+    hint: "Thinking when the client omits reasoning_effort. none = fast; high = think. Uniform across tiers.",
+    more: 'none = fast (most Assist use). high = always think. Applies to all tiers uniformly — base models default fast, so clients that should always think either send reasoning_effort "high" or request a -thinking model (pinned, e.g. for integrations with no reasoning field).',
     choices: REASONING,
   },
   "server.reasoning.autoVariants": {
@@ -909,25 +914,6 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Maximum time the simulated reading pause can add.",
     examples: sample("8000"),
   },
-  "server.pacing.circadian.enabled": {
-    label: "Night-time slowdown",
-    hint: "Stretch all pacing waits during quiet hours (local time).",
-  },
-  "server.pacing.circadian.multiplier": {
-    label: "Night multiplier",
-    hint: "Multiplier applied to the computed wait during quiet hours.",
-    examples: sample("2.5"),
-  },
-  "server.pacing.circadian.startHour": {
-    label: "Quiet hours start",
-    hint: "Local hour at which quiet hours begin (0-23).",
-    examples: sample("23"),
-  },
-  "server.pacing.circadian.endHour": {
-    label: "Quiet hours end",
-    hint: "Local hour at which quiet hours end (0-23). Wrap-around ranges like 23-7 are allowed.",
-    examples: sample("7"),
-  },
   "server.pacing.typingPause.enabled": {
     label: "Simulated typing pause",
     hint: "Wait as if typing the outgoing message before it is sent.",
@@ -947,6 +933,21 @@ const COPY: Record<string, FieldCopy> = {
     label: "Processing pause min (ms)",
     hint: "Lower bound of the pause before bounce/tool-continuation requests.",
     examples: sample("500"),
+  },
+  "server.pacing.identitySwitch.enabled": {
+    label: "Cross-identity switch delay",
+    hint: "Before the first request on an identity that has not served yet, when another account fired recently.",
+    more: "A human switching browser profiles needs seconds to orient, not milliseconds. When the serving identity changes, the first outgoing request on the new identity pays a randomized wait so two accounts never post within the same instant.",
+  },
+  "server.pacing.identitySwitch.minMs": {
+    label: "Identity switch delay min (ms)",
+    hint: "Lower bound of the randomized first-request wait after an identity change.",
+    examples: sample("3000"),
+  },
+  "server.pacing.identitySwitch.maxMs": {
+    label: "Identity switch delay max (ms)",
+    hint: "Upper bound of the randomized first-request wait after an identity change.",
+    examples: sample("8000"),
   },
   "server.pacing.processingPause.maxMs": {
     label: "Processing pause max (ms)",
@@ -1308,6 +1309,10 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "auth.multiAccount.enabled",
     showValues: [true],
   },
+  "auth.multiAccount.routing": {
+    parent: "auth.multiAccount.enabled",
+    showValues: [true],
+  },
   "auth.multiAccount.balanceThreshold": {
     parent: "auth.multiAccount.strategy",
     showValues: ["balanced"],
@@ -1420,6 +1425,10 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "server.customTools.mode",
     showValues: ["legacy"],
   },
+  "server.customTools.native.toolPin": {
+    parent: "server.customTools.mode",
+    showValues: ["native"],
+  },
   "server.customTools.native.instructions.modules.homeAssistant.enabled": {
     parent: "server.customTools.mode",
     showValues: ["native"],
@@ -1445,10 +1454,6 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
 
   "connectors.bash.policy": {
     parent: "connectors.bash.enabled",
-    showValues: [true],
-  },
-  "connectors.browser.policy": {
-    parent: "connectors.browser.enabled",
     showValues: [true],
   },
   // No single-parent gate fits: approvals also fire for the CLI tool loop
@@ -1534,18 +1539,6 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "server.pacing.readingPause.enabled",
     showValues: [true],
   },
-  "server.pacing.circadian.multiplier": {
-    parent: "server.pacing.circadian.enabled",
-    showValues: [true],
-  },
-  "server.pacing.circadian.startHour": {
-    parent: "server.pacing.circadian.enabled",
-    showValues: [true],
-  },
-  "server.pacing.circadian.endHour": {
-    parent: "server.pacing.circadian.enabled",
-    showValues: [true],
-  },
   "server.pacing.typingPause.charsPerSec": {
     parent: "server.pacing.typingPause.enabled",
     showValues: [true],
@@ -1597,10 +1590,6 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     showValues: [true],
   },
   "server.pacing.readingPause.enabled": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.circadian.enabled": {
     parent: "server.pacing.enabled",
     showValues: [true],
   },
@@ -1782,8 +1771,10 @@ export function fieldCategory(path: string): string {
     )
   )
     return "promptsGeneral";
+  if (path.startsWith("server.customTools.native.")) return "promptsGeneral";
   if (path.startsWith("server.customTools.recovery.")) return "recovery";
   if (path.startsWith("server.customTools.routing.")) return "routing";
+  if (path.startsWith("server.customTools.desktop.")) return "routing";
   // The transport switch lives with its worlds (native/legacy modules),
   // not among host/port plumbing.
   if (path === "server.customTools.mode") return "toolsTransport";
@@ -1805,7 +1796,6 @@ export function fieldCategory(path: string): string {
   if (path.startsWith("connectors.filesystem.")) return "connectorsFilesystem";
   if (path.startsWith("connectors.bash.")) return "connectorsBash";
   if (path.startsWith("connectors.approvals.")) return "connectorsApprovals";
-  if (path.startsWith("connectors.browser.")) return "connectorsBrowser";
   if (path.startsWith("server.compaction.")) return "compaction";
   if (path.startsWith("server.reasoning.")) return "reasoning";
   if (path.startsWith("server.terse.")) return "terse";

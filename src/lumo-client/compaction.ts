@@ -20,11 +20,9 @@
 import { getCompactionConfig } from "../app/config.js";
 import { logger } from "../app/logger.js";
 import { countTokens, type RequestBudget } from "./request-budget.js";
-import { Role, TOOL_RESULT_PREFIX, type Turn } from "./types.js";
+import { isToolResultContent, type Turn } from "./types.js";
 
-const isToolResult = (turn: Turn): boolean =>
-  turn.role === Role.User &&
-  (turn.content ?? "").trimStart().startsWith(TOOL_RESULT_PREFIX);
+const isToolResult = isToolResultContent;
 
 /** Stubbed by a previous request: cache stability keeps it a stub. */
 const isStubbed = (turn: Turn): boolean => {
@@ -66,10 +64,7 @@ const estimateTurnTokens = (turns: Turn[]): number =>
  * never stubbed (webapp: the verbatim recent tail). Stubbed-by-earlier-request
  * turns always stay stubbed regardless of the window (monotone).
  */
-export function compactTurns(
-  turns: Turn[],
-  budget?: RequestBudget,
-): Turn[] {
+export function compactTurns(turns: Turn[], budget?: RequestBudget): Turn[] {
   const config = getCompactionConfig();
   if (!config.enabled) {
     return turns;

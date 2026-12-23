@@ -13,7 +13,7 @@ import { estimatePromptTokens } from "../../../app/token-estimate.js";
 import { logger } from "../../../app/logger.js";
 import { ResponseEventEmitter } from "./events.js";
 import type { Turn } from "../../../lumo-client/index.js";
-import { backoffSleep } from "../../../lumo-client/pacer.js";
+import type { FinishState } from "../../../lumo-client/types.js";
 import type { ConversationId } from "../../../conversations/index.js";
 import { generateCallId } from "../../tools/call-id.js";
 import { createStreamingToolProcessor } from "../../tools/streaming-processor.js";
@@ -31,6 +31,10 @@ import {
   setSSEHeaders,
   nowEpoch,
   runCompletionAndPersist,
+  attachDisconnectAbort,
+  quotaExhaustedErrorBody,
+  runWithQuotaFailover,
+  type QuotaFailoverCallbacks,
   type ToolCallForPersistence,
 } from "../shared.js";
 import { respondToRouteError } from "../../error-handler.js";
@@ -39,11 +43,8 @@ import { resolveRequestTier } from "../../request-prep.js";
 import type { FunctionTool } from "../../../proton/chat-completions-body.js";
 import { runSkillCompletionLoop } from "../skill-completion.js";
 import {
-  FAILOVER_RETRY_DELAY_MS,
   FINISH_STATE_LIMIT_REACHED,
-  OPENAI_ERROR_TYPE_RATE_LIMIT,
   QUOTA_EXHAUSTED_MESSAGE,
-  WIRE_ERROR_CODE_LIMIT_REACHED,
 } from "../../../lumo-client/wire-constants.js";
 
 // ── Output building ────────────────────────────────────────────────
@@ -225,17 +226,8 @@ export async function handleRequest(
     emitter.emitContentPartAdded(itemId, 0, 0);
   }
 
-  // Client-disconnect abort (ESC/stop in the host UI): same rationale
-  // (token burn + lane hold) as the chat-completions route, speaking the
-  // Responses wire shape.
-  const abortController = new AbortController();
-  req.on("close", () => {
-    if (res.writableEnded) return;
-    abortController.abort(
-      new Error("Client disconnected; generation cancelled"),
-    );
-  });
-  const signal = abortController.signal;
+  // Client-disconnect abort (ESC/stop): see attachDisconnectAbort.
+  const signal = attachDisconnectAbort(req, res);
 
   logger.debug(
     { hasCustomTools: ctx.hasCustomTools, toolCount: request.tools?.length },
@@ -255,12 +247,11 @@ export async function handleRequest(
     accumulatedText = commandResult.response;
     emitter?.emitOutputTextDelta(itemId, 0, 0, accumulatedText);
   } else {
-    // Normal flow: call Lumo. A quota-exhausted first finish retries ONCE
-    // on the failover account (non-streaming only, nothing emitted yet;
-    // streaming cannot retry — the SSE envelope is already out).
-    for (let attempt = 0; ; attempt++) {
-      let nextOutputIndex = 1;
-      const processor = createStreamingToolProcessor(
+    // Normal flow: call Lumo. The shared skeleton (runWithQuotaFailover)
+    // owns the reservation-floor pre-flight and the single failover retry.
+    let nextOutputIndex = 1;
+    const newProcessor = () =>
+      createStreamingToolProcessor(
         ctx.hasCustomTools,
         {
           emitTextDelta(text) {
@@ -280,173 +271,153 @@ export async function handleRequest(
         extractClientToolNames(request.tools),
         extractClientToolSignatures(request.tools),
       );
+    let processor = newProcessor();
 
-      const emitReasoning = (text: string) => {
-        if (!text) return;
-        reasoningText += text;
-        if (!emitter) return;
-        if (!reasoningItemId) {
-          reasoningItemId = generateItemId();
-          reasoningOutputIndex = nextOutputIndex++;
-          emitter.emitOutputItemAdded(
-            {
-              id: reasoningItemId,
-              type: "reasoning",
-              status: "in_progress",
-              content: [],
-            },
-            reasoningOutputIndex,
-          );
-          emitter.emitReasoningPartAdded(
-            reasoningItemId,
-            reasoningOutputIndex,
-            0,
-          );
-        }
-        emitter.emitReasoningTextDelta(
+    const emitReasoning = (text: string): void => {
+      if (!text) return;
+      reasoningText += text;
+      if (!emitter) return;
+      if (!reasoningItemId) {
+        reasoningItemId = generateItemId();
+        reasoningOutputIndex = nextOutputIndex++;
+        emitter.emitOutputItemAdded(
+          {
+            id: reasoningItemId,
+            type: "reasoning",
+            status: "in_progress",
+            content: [],
+          },
+          reasoningOutputIndex,
+        );
+        emitter.emitReasoningPartAdded(
           reasoningItemId,
           reasoningOutputIndex,
           0,
-          text,
         );
-      };
+      }
+      emitter.emitReasoningTextDelta(
+        reasoningItemId,
+        reasoningOutputIndex,
+        0,
+        text,
+      );
+    };
 
-      /** Shared quota-exhausted renderer (real hit AND reservation floor):
-       * 429 rate_limit_error — streaming needs the explicit res.end()
-       * (the Responses emitter does not terminate the stream itself). */
-      const respondQuotaExhausted = (): void => {
-        if (emitter) {
-          emitter.emitError(new Error(QUOTA_EXHAUSTED_MESSAGE));
-          res.statusCode = 429;
-          res.end();
-        } else {
-          res.status(429).json({
-            error: {
-              message: QUOTA_EXHAUSTED_MESSAGE,
-              type: OPENAI_ERROR_TYPE_RATE_LIMIT,
-              code: WIRE_ERROR_CODE_LIMIT_REACHED,
+    /** Quota-exhausted renderer (real hit AND reservation floor): 429
+     * rate_limit_error — streaming needs the explicit res.end() (the
+     * Responses emitter does not terminate the stream itself). */
+    const respondQuotaExhausted = (): void => {
+      if (emitter) {
+        emitter.emitError(new Error(QUOTA_EXHAUSTED_MESSAGE));
+        res.statusCode = 429;
+        res.end();
+      } else {
+        res.status(429).json(quotaExhaustedErrorBody());
+      }
+    };
+
+    const outcome = await runWithQuotaFailover(
+      deps,
+      tier,
+      conversationId ?? null,
+      {
+        // Full upstream attempt + post-processing; sets the outer
+        // accumulation state (deltas have already streamed by now).
+        runAttempt: async () => {
+          const result = await runSkillCompletionLoop(
+            deps,
+            ctx,
+            conversationId,
+            turns,
+            processor,
+            {
+              instructions,
+              injectInstructionsInto,
+              modelTier: tier,
+              enableReasoning,
+              onReasoning: surfaceThinking ? emitReasoning : undefined,
+              clientTools,
+              conversationId: conversationId ?? null,
+              projectName,
+              streamText: streaming
+                ? (t: string) => emitter?.emitOutputTextDelta(itemId, 0, 0, t)
+                : undefined,
+              signal,
             },
-          });
-        }
-      };
-
-      /** Shared failover continuation: non-streaming only, nothing emitted
-       * yet, first attempt. Resets per-attempt state and returns true so
-       * the LOOP BODY continues (the helper cannot — it lives outside
-       * the loop). False = render the 429. */
-      const retryOnFailoverAccount = async (): Promise<boolean> => {
-        if (
-          !emitter ||
-          accumulatedText ||
-          toolCallsForPersist ||
-          reasoningText
-        ) {
-          return false;
-        }
-        const nextId = await deps.accountFailover?.();
-        if (!nextId || attempt !== 0) return false;
-        // Breather between switch and retry: the failover just re-booted
-        // the whole session; hammering the next call immediately doubles
-        // the burst Proton sees from this box.
-        await backoffSleep(FAILOVER_RETRY_DELAY_MS);
-        // A second quota hit falls through to the 429 (never chained).
-        accumulatedText = "";
-        reasoningText = "";
-        reasoningItemId = undefined;
-        reasoningOutputIndex = 1;
-        toolCallsForPersist = undefined;
-        completionTokens = undefined;
-        return true;
-      };
-
-      try {
-        // Reservation-floor pre-flight: same rationale as the
-        // chat-completions route.
-        const floorHit = await deps.quotaFloorCheck?.(tier);
-        if (floorHit?.depleted) {
-          logger.info(
-            { bucket: floorHit.bucket, remaining: floorHit.remaining },
-            "Reservation floor reached — not calling upstream",
           );
+
+          if (surfaceThinking && !streaming && result.reasoning) {
+            reasoningText = result.reasoning;
+            reasoningItemId = reasoningItemId || generateItemId();
+          }
+          toolCallsForPersist = mapToolCallsForPersistence(
+            processor.toolCallsEmitted.length > 0
+              ? processor.toolCallsEmitted
+              : (mapClientToolCalls(result.clientToolCalls) ?? []),
+          );
+          // Native-path client tool calls bypass the processor's
+          // emitToolCall callback; emit their function_call events here.
+          if (
+            emitter &&
+            processor.toolCallsEmitted.length === 0 &&
+            toolCallsForPersist
+          ) {
+            for (const tc of toolCallsForPersist) {
+              emitter.emitFunctionCallEvents(
+                tc.call_id,
+                tc.call_id,
+                tc.name,
+                tc.arguments,
+                nextOutputIndex++,
+              );
+            }
+          }
+          completionTokens = result.usage?.completion_tokens;
+          // The skeleton inspects only the wall bit; the render phase below
+          // keys off the real per-attempt state.
+          return result.finishState ?? "stop";
+        },
+        // Floor sentinel: never calls upstream; clears whatever a prior
+        // attempt left so the 429 renders from clean state.
+        runFloor: () => {
           toolCallsForPersist = undefined;
           completionTokens = undefined;
-          if (await retryOnFailoverAccount()) continue;
-          respondQuotaExhausted();
-          return;
-        }
-        const result = await runSkillCompletionLoop(
-          deps,
-          ctx,
-          conversationId,
-          turns,
-          processor,
-          {
-            instructions,
-            injectInstructionsInto,
-            modelTier: tier,
-            enableReasoning,
-            onReasoning: surfaceThinking ? emitReasoning : undefined,
-            clientTools,
-            conversationId: conversationId ?? null,
-            projectName,
-            streamText: streaming
-              ? (t: string) => emitter?.emitOutputTextDelta(itemId, 0, 0, t)
-              : undefined,
-            signal,
-          },
-        );
-
-        if (surfaceThinking && !streaming && result.reasoning) {
-          reasoningText = result.reasoning;
-          reasoningItemId = reasoningItemId || generateItemId();
-        }
-        toolCallsForPersist = mapToolCallsForPersistence(
-          processor.toolCallsEmitted.length > 0
-            ? processor.toolCallsEmitted
-            : (mapClientToolCalls(result.clientToolCalls) ?? []),
-        );
-        // Native-path client tool calls bypass the processor's
-        // emitToolCall callback; emit their function_call events here.
-        if (
-          emitter &&
-          processor.toolCallsEmitted.length === 0 &&
-          toolCallsForPersist
-        ) {
-          for (const tc of toolCallsForPersist) {
-            emitter.emitFunctionCallEvents(
-              tc.call_id,
-              tc.call_id,
-              tc.name,
-              tc.arguments,
-              nextOutputIndex++,
-            );
+          return FINISH_STATE_LIMIT_REACHED;
+        },
+        isQuotaWall: (fs) => fs === FINISH_STATE_LIMIT_REACHED,
+        // Preserved from the inlined loop: a retry only proceeds while the
+        // streaming emitter is live and nothing has been emitted yet.
+        canRetry: () =>
+          !!emitter &&
+          !accumulatedText &&
+          !toolCallsForPersist &&
+          !reasoningText,
+        // A second attempt on the failover account: reset accumulation state
+        // so nothing from the quota-dead run leaks into the retried one.
+        resetForRetry: () => {
+          accumulatedText = "";
+          reasoningText = "";
+          reasoningItemId = undefined;
+          reasoningOutputIndex = 1;
+          toolCallsForPersist = undefined;
+          completionTokens = undefined;
+          nextOutputIndex = 1;
+          processor = newProcessor();
+        },
+        respondExhausted: respondQuotaExhausted,
+        respondError: (error) => {
+          // The Responses emitter does not terminate the stream itself;
+          // end() stays with the caller.
+          if (emitter) {
+            respondToRouteError(res, error, { emitter });
+            res.end();
+          } else {
+            respondToRouteError(res, error, { req });
           }
-        }
-        completionTokens = result.usage?.completion_tokens;
-
-        // Quota exhausted: end as a rate-limit error instead of a clean
-        // response.completed — agents would immediately fire the next
-        // request against the exhausted bucket.
-        if (result.finishState === FINISH_STATE_LIMIT_REACHED) {
-          // Failover continuation shared with the floor pre-flight.
-          if (await retryOnFailoverAccount()) continue;
-          respondQuotaExhausted();
-          return;
-        }
-        // Success (or a non-quota finish): leave the retry loop.
-        break;
-      } catch (error) {
-        // The Responses emitter does not terminate the stream itself;
-        // end() stays with the caller.
-        if (emitter) {
-          respondToRouteError(res, error, { emitter });
-          res.end();
-        } else {
-          respondToRouteError(res, error, { req });
-        }
-        return;
-      }
-    }
+        },
+      } satisfies QuotaFailoverCallbacks<FinishState>,
+    );
+    if (outcome === undefined) return; // exhausted or errored: rendered
   }
 
   try {

@@ -16,7 +16,10 @@ describe('desktop login URL', () => {
     const parts = payload.split(':');
     expect(parts[0]).toBe('0');
     expect(parts[1]).toBe('USERCODE');
-    expect(parts[3]).toBe('web-lumo');
+    // Desktop parity (browser_login.rs): the payload carries the PLATFORM
+    // desktop client id (linux-lumo on this CI host), not the web-lumo
+    // browser identity.
+    expect(parts[3]).toBe('linux-lumo');
     expect(Buffer.from(parts[2], 'base64').equals(key)).toBe(true);
   });
 

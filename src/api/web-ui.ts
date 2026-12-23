@@ -175,6 +175,43 @@ body.box-nav-expanded { padding-left: 200px; }
 @media (max-width: 640px) { #box-nav-host { display: none; } body { padding-left: 0; } }
 `;
 
+/** SSOT HTML escaper for every box-rendered page fragment (attribute or
+ * text position). */
+export function escapeHtml(value: string): string {
+  return value.replace(
+    /[&<>"']/g,
+    (ch) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        ch
+      ] ?? ch,
+  );
+}
+
+/** Client-side twin of escapeHtml for inline page scripts (logs.ts); same
+ * character coverage so the two escapers cannot drift apart. */
+export const ESCAPE_JS = `function __esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}`;
+
+/** Minimal standalone page shell (no nav, brand, or theme plumbing) for
+ * pre-session surfaces: the fork holding page and the UI unlock form. */
+export function minimalPage(options: {
+  title: string;
+  body: string;
+  extraCss?: string;
+}): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${options.title}</title>
+<style>${options.extraCss ?? ""}</style>
+</head>
+<body>
+${options.body}
+</body>
+</html>`;
+}
+
 export function htmlPage(options: {
   title: string;
   body: string;

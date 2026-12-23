@@ -57,11 +57,12 @@ describe("multiAccount config schema", () => {
       resumeLitePercent: 40,
       resumeMaxPercent: 40,
       resumeImagesPercent: 10,
+      routing: "account",
       reprobe: {
         intervalMs: 60_000,
         idleMinutesMin: 5,
         idleMinutesMax: 15,
-        idlePollMinutes: 15,
+        idlePollMinutes: 10,
       },
     });
   });

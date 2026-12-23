@@ -12,7 +12,7 @@
 import { logger } from "../../app/logger.js";
 import type { AccountMeta } from "./manifest.js";
 import type { QuotaBucketName } from "./plans.js";
-import { isAccountUsableNow } from "./plans.js";
+import { isAccountUsableNow, isAccountWritableNow } from "./plans.js";
 
 export interface ProbeAccount {
   meta: AccountMeta;
@@ -41,6 +41,11 @@ export interface ReprobeConfig {
 }
 
 export type ScanPhase = "idle" | "hunting" | "cooldown";
+
+/** Breathing room between two accounts' idle probes: jittered around
+ * ~7s (roughly 4-10s) so a roster sweep never looks like a scripted
+ * burst. */
+export const IDLE_POLL_GAP_MS = 7_000;
 
 /** Human-ish randomization: uniform base +/- 40%, never below half. */
 export function jittered(baseMs: number): number {
@@ -85,8 +90,7 @@ export class QuotaReprobeScanner {
   /** Probes fired during the current rotation (lock detection). */
   private probesThisRotation = 0;
   /** Consecutive full rotations WITHOUT a find; each grows the cooldown
-   * (×1.5, capped) — endless fruitless hunts space out like a person who
-   * checks less often when nothing keeps arriving. */
+   * (×1.5, capped), so endless fruitless hunts space out. */
   private failedRotations = 0;
   /** Account probed last, and when — a same-account back-to-back across a
    * rotation boundary gets one interval of air. */
@@ -146,6 +150,12 @@ export class QuotaReprobeScanner {
         } catch {
           // Free and silent by design; the next tick retries.
         }
+        // A short gap between accounts: firing the whole roster
+        // back-to-back reads as a scripted sweep. Next iteration's
+        // jitter handles the irregularity; this just breaks the cadence.
+        await new Promise((resolve) =>
+          setTimeout(resolve, jittered(IDLE_POLL_GAP_MS)),
+        );
       }
       this.pollTimer = setTimeout(() => void tick(), this.pollDelayMs());
       this.pollTimer.unref?.();
@@ -244,13 +254,24 @@ export class QuotaReprobeScanner {
     // Usable = above the user's reservation FLOOR, not merely above zero;
     // quota at/below a floor belongs to other clients. A standing
     // resume-lock disqualifies the bucket too: the trickle back does not
-    // count until it reaches the resume target.
+    // count until it reaches the resume target — UNLESS the locked bucket
+    // still holds a meaningful absolute reserve (bestMessageRemaining at
+    // least UPSTREAM_WRITE_MARGIN): when every account is walled, real
+    // spendable quota beats waiting for the official unlock. Mirrors the
+    // round-2 admission of the request failover (server.ts).
+    const locked = account.isLocked?.("max") || account.isLocked?.("lite");
     const usable = isAccountUsableNow(
       { max: maxLeft ?? null, lite: liteLeft ?? null },
       { isLocked: account.isLocked, floors },
     );
+    const reserveUsable =
+      locked &&
+      isAccountWritableNow(
+        { max: maxLeft ?? null, lite: liteLeft ?? null },
+        { floors },
+      );
     if (
-      usable &&
+      (usable || reserveUsable) &&
       (typeof maxLeft === "number" || typeof liteLeft === "number")
     ) {
       logger.info(
@@ -259,15 +280,29 @@ export class QuotaReprobeScanner {
       );
       // A find ends the cooldown growth streak.
       this.failedRotations = 0;
-      this.onRecovered?.(account.meta.id);
-      this.stop();
+      // The swap hook may veto (or fail) — returning false keeps the hunt
+      // alive so a later candidate (or a retry after recovery) is still
+      // found instead of leaving the box stranded on a failed commit.
+      void Promise.resolve(this.onRecovered?.(account.meta.id)).then(
+        (result) => {
+          if (result === false) {
+            logger.info(
+              { accountId: account.meta.id },
+              "Re-probe find not committed (swap vetoed); hunt continues",
+            );
+            this.scheduleHunt(jittered(this.config.intervalMs));
+          } else {
+            this.stop();
+          }
+        },
+      );
       return;
     }
 
     if (this.probesThisRotation >= accounts.length) {
       // Full rotation, nothing recovered: cool down. The window grows
-      // ×1.5 per consecutive fruitless rotation (capped) — an exhausted
-      // roster at night winds down instead of polling eagerly for hours.
+      // ×1.5 per consecutive fruitless rotation (capped), so the poll
+      // rate decays instead of staying eager for hours.
       this.probesThisRotation = 0;
       this.rotation = null;
       this.failedRotations++;
@@ -297,5 +332,6 @@ export class QuotaReprobeScanner {
     | ((accountId: string, limits: Record<string, number | null>) => void)
     | undefined;
   /** Recovery notification (caller may switch the active account). */
-  onRecovered: ((accountId: string) => void) | undefined;
+  onRecovered:
+    ((accountId: string) => void | Promise<boolean | void>) | undefined;
 }

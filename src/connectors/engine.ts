@@ -59,6 +59,13 @@ export interface EngineRegistry {
    * `server` is a desktop McpServerConfig record; resolves to the
    * connector id (`mcp-<id>`). Optional: absent on older addons/fixtures. */
   addMcpServer?(server: unknown): Promise<string>;
+  /** Migrate saved MCP servers off deprecated endpoints
+   * (Atlassian v1 → v2 OAuth). Returns the possibly rewritten list
+   * plus migrated ids; callers persist and register from the result.
+   * Optional: absent on older addons/fixtures. */
+  migrateMcpServers?(
+    servers: unknown[],
+  ): Promise<{ servers: unknown[]; migrated: string[] }>;
   /** Retire an MCP server and drop its cached tool list. */
   removeMcpServer?(serverId: string): void;
   /** Persist an "Always allow" with fingerprint pin (lapses when the MCP
@@ -254,7 +261,7 @@ export function createEngineBackends(
             ? // Point at the actual remedy. The registry knows why bash is
               // disarmed (settings toggle vs container opt-in gate) — see
               // bashBlockedDetail in EngineBackendOptions.
-              options.bashBlockedDetail ?? BASH_ENABLE_HINT
+              (options.bashBlockedDetail ?? BASH_ENABLE_HINT)
             : FILESYSTEM_BLOCKED_DETAIL
           : ADDON_MISSING_DETAIL,
       );
@@ -278,39 +285,46 @@ export function createEngineBackends(
           id === "bash" && toolName === "script" ? "run" : toolName;
         const wireInput =
           id === "bash" && toolName === "script" ? { script: input } : input;
-        // Contract (single truth, see crates/lumo-tools-core-napi/src/lib.rs):
-        // invoke returns one JSON envelope string {ok, value?, error?} where
-        // value is the tool result as an embedded JSON value (never a string
-        // needing a second parse). Malformed envelopes throw loudly — masking
-        // them cost us a debugging round (unknown-rust-engine-error era).
-        const raw = await registry!.invoke(id, wireTool, wireInput);
-        if (typeof raw !== "string") {
-          throw new ConnectorError(
-            `engine: non-string invoke envelope (${typeof raw})`,
-            "execution",
-          );
-        }
-        let outcome: NapiInvokeOutcome;
-        try {
-          outcome = JSON.parse(raw);
-        } catch {
-          throw new ConnectorError(
-            `engine: unparseable invoke envelope: ${String(raw).slice(0, 200)}`,
-            "execution",
-          );
-        }
-        if (outcome.ok) {
-          return outcome.value ?? undefined;
-        }
-        const err = outcome.error ?? {
-          code: "execution",
-          message: "engine: ok=false without error payload",
-        };
-        throw new ConnectorError(err.message, err.code as never);
+        return parseInvokeEnvelope(
+          await registry!.invoke(id, wireTool, wireInput),
+        );
       },
     };
   });
   return { backends, engine: registry };
+}
+
+/**
+ * Parse the addon's invoke envelope. Contract (single truth, see
+ * crates/lumo-tools-core-napi/src/lib.rs): invoke returns one JSON envelope
+ * string {ok, value?, error?} where value is the tool result as an embedded
+ * JSON value (never a string needing a second parse). Malformed envelopes
+ * throw loudly.
+ */
+function parseInvokeEnvelope(raw: unknown): unknown {
+  if (typeof raw !== "string") {
+    throw new ConnectorError(
+      `engine: non-string invoke envelope (${typeof raw})`,
+      "execution",
+    );
+  }
+  let outcome: NapiInvokeOutcome;
+  try {
+    outcome = JSON.parse(raw);
+  } catch {
+    throw new ConnectorError(
+      `engine: unparseable invoke envelope: ${String(raw).slice(0, 200)}`,
+      "execution",
+    );
+  }
+  if (outcome.ok) {
+    return outcome.value ?? undefined;
+  }
+  const err = outcome.error ?? {
+    code: "execution",
+    message: "engine: ok=false without error payload",
+  };
+  throw new ConnectorError(err.message, err.code as never);
 }
 
 /**
@@ -339,31 +353,7 @@ export function createMcpBackend(
       },
     hasTool: (toolName) =>
       liveManifest()?.tools.some((tool) => tool.name === toolName) ?? false,
-    run: async (toolName, input) => {
-      const raw = await engine.invoke(id, toolName, input);
-      if (typeof raw !== "string") {
-        throw new ConnectorError(
-          `engine: non-string invoke envelope (${typeof raw})`,
-          "execution",
-        );
-      }
-      let outcome: NapiInvokeOutcome;
-      try {
-        outcome = JSON.parse(raw);
-      } catch {
-        throw new ConnectorError(
-          `engine: unparseable invoke envelope: ${String(raw).slice(0, 200)}`,
-          "execution",
-        );
-      }
-      if (outcome.ok) {
-        return outcome.value ?? undefined;
-      }
-      const err = outcome.error ?? {
-        code: "execution",
-        message: "engine: ok=false without error payload",
-      };
-      throw new ConnectorError(err.message, err.code as never);
-    },
+    run: async (toolName, input) =>
+      parseInvokeEnvelope(await engine.invoke(id, toolName, input)),
   };
 }

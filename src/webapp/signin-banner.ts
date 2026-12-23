@@ -12,11 +12,14 @@
  * pill shows (and a later guest landing heals again).
  */
 
+import { onLoginPath, throttled } from "./session-guard.js";
+
 (function () {
   "use strict";
 
   const HEAL_THROTTLE_MS = 60_000;
   const HEAL_KEY = "box-guest-heal-at";
+  const healThrottle = throttled(HEAL_KEY, HEAL_THROTTLE_MS);
 
   /** True when the bridge reports a live server session. */
   async function serverSignedIn(): Promise<boolean> {
@@ -29,19 +32,8 @@
     }
   }
 
-  function healedRecently(): boolean {
-    try {
-      const at = Number(sessionStorage.getItem(HEAL_KEY));
-      return Number.isFinite(at) && Date.now() - at < HEAL_THROTTLE_MS;
-    } catch {
-      return false;
-    }
-  }
-
   function autoHeal(): void {
-    try {
-      sessionStorage.setItem(HEAL_KEY, String(Date.now()));
-    } catch {}
+    healThrottle.mark();
     window.location.href = "/webapp-signin/auto";
   }
 
@@ -54,17 +46,12 @@
         showPill("Sign in with Proton");
         return;
       }
-      if (inGuest && !healedRecently()) {
+      if (inGuest && !healThrottle.throttled()) {
         autoHeal();
         return;
       }
       if (inGuest) showPill("Sign in with Proton");
     })();
-  }
-
-  function onLoginPath(): boolean {
-    // The app may be redeeming a fork right now; navigating aborts it.
-    return window.location.pathname.startsWith("/login");
   }
 
   function showPill(text: string): void {

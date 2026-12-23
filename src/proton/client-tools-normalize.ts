@@ -10,12 +10,13 @@
 
 import type { OpenAITool } from "../api/types.js";
 import { toWireToolName } from "../api/tools/agent-skill-alias.js";
+import { maybeApplyDesktopAlias } from "../api/tools/desktop-tool-alias.js";
 
 export function normalizeClientTools(
   tools: OpenAITool[] | undefined,
 ): OpenAITool[] | undefined {
   if (!tools?.length) return tools;
-  return tools.map((tool) => {
+  const aliased = tools.map((tool) => {
     // Wire alias (agent-skill-alias.ts): the host's `skill` tool is
     // advertised to Lumo as `agent_skill` so it can never collide with
     // Proton's skill machinery. Internal names stay untouched; the
@@ -38,7 +39,7 @@ export function normalizeClientTools(
     };
     if (!flat.name) return tool;
     return {
-      type: "function",
+      type: "function" as const,
       function: {
         name: toWireToolName(flat.name),
         description: flat.description ?? "",
@@ -46,4 +47,10 @@ export function normalizeClientTools(
       },
     };
   });
+  // Desktop connector tool-name aliases (desktop-tool-alias.ts), layered
+  // AFTER the agent-skill alias: native mode only (legacy stays pinned —
+  // maybeApplyDesktopAlias is a no-op there). Renames ONLY the wire name
+  // (shell→bash__run, read/write/edit→filesystem__fs_*) for exact,
+  // unprefixed matches; schemas and every other tool stay OpenCode.
+  return maybeApplyDesktopAlias(aliased);
 }

@@ -2,16 +2,28 @@ import { createDecipheriv, randomBytes } from "crypto";
 import { APP_VERSION_HEADER } from "@lumo/config.js";
 import { logger } from "../app/logger.js";
 import { AUTH } from "../app/const.js";
-import { getMultiAccountConfig } from "../app/config.js";
-import { configuredVault } from "./vault/index.js";
-import { AccountStore } from "./accounts/index.js";
+import {
+  finalizeAuthTokens,
+  persistExtractedTokens,
+} from "./accounts/store.js";
 import { createProtonApi } from "./api-factory.js";
 import { fetchKeys } from "./fetch-keys.js";
 import { hasProtonSyncKeys } from "./sync-capability.js";
 import type { StoredTokens } from "./types.js";
 import { FORK_CHILD_CLIENT_ID } from "../proton/webapp-fork.js";
+import {
+  desktopAppVersionHeader,
+  platformClientId,
+} from "../lumo-client/wire-constants.js";
 
 const TTL_MS = 10 * 60 * 1000;
+
+/** Desktop parity (browser_login.rs validate_reserve): userCode is
+ * exactly 8 chars UPPERCASE Crockford Base32 (digits or A-Z minus I/L/O/U).
+ * The API's own userCodeRegex rejects anything else, so a mismatching
+ * response means endpoint drift — fail loudly instead of building a login
+ * URL nobody can complete. */
+const USER_CODE_RE = /^[0-9A-HJ-KM-NP-TV-Z]{8}$/;
 
 const ENDPOINTS = [
   { api: "https://mail.proton.me/api", app: "proton-lumo" },
@@ -29,17 +41,23 @@ type Pending = {
 
 const pending = new Map<string, Pending>();
 
-// Slot id of the most recent forkTokens() save (multi-account only).
-// Handoff channel into checkDesktopLogin: both run in the same process,
-// strictly in save-then-consume order (status poll → ready response), and
-// consumeLastSavedAccountId resets it so a stale value never leaks into a
-// later, unrelated sign-in.
+// Slot id + was-new flag of the most recent forkTokens() save
+// (multi-account only). Handoff channel into checkDesktopLogin: both run
+// in the same process, strictly in save-then-consume order (status poll →
+// ready response), and consumeLastSavedAccountId resets it so a stale
+// value never leaks into a later, unrelated sign-in. `wasNew` decides the
+// post-sign-in behavior: a NEW account saved while others existed is an
+// "add" (stays passive — the active one keeps serving); otherwise the
+// sign-in is the primary act and the saved slot boots.
 let lastSavedAccountId: string | undefined;
+let lastSavedWasNew: boolean | undefined;
 
-function consumeLastSavedAccountId(): string | undefined {
+function consumeLastSavedAccountId(): { id?: string; wasNew?: boolean } {
   const id = lastSavedAccountId;
+  const wasNew = lastSavedWasNew;
   lastSavedAccountId = undefined;
-  return id;
+  lastSavedWasNew = undefined;
+  return { id, wasNew };
 }
 
 export type DesktopLoginStart = {
@@ -54,7 +72,10 @@ async function protonGet(
   const res = await fetch(`${api}${path}`, {
     headers: {
       Accept: "application/json",
-      "x-pm-appversion": APP_VERSION_HEADER,
+      // Desktop parity (browser_login.rs:201-203): the sign-in reserve is
+      // made as the PLATFORM desktop client (<platform>-lumo@<version>),
+      // not the web-lumo browser identity the vendored mirror defaults to.
+      "x-pm-appversion": desktopAppVersionHeader(),
     },
   });
   const text = await res.text();
@@ -73,7 +94,7 @@ export function desktopLoginUrl(
   app: string,
   redirectUrl?: string,
 ): string {
-  const fragment = `0:${userCode}:${key.toString("base64")}:${FORK_CHILD_CLIENT_ID}`;
+  const fragment = `0:${userCode}:${key.toString("base64")}:${platformClientId()}`;
   const u = new URL("https://account.proton.me/desktop/login");
   u.searchParams.set("app", app);
   u.searchParams.set("pv", "3");
@@ -94,6 +115,12 @@ export async function reserveFork(
   const userCode = typeof json.UserCode === "string" ? json.UserCode : "";
   if (status < 200 || status > 299 || !selector || !userCode) {
     throw new Error(`Proton login init ${status}`);
+  }
+  // Desktop parity: userCode is 8 chars Crockford Base32. A mismatching
+  // response means the endpoint shape drifted — fail loudly (the login
+  // URL built from a bad code can never be completed by the user).
+  if (!USER_CODE_RE.test(userCode)) {
+    throw new Error(`Proton login init returned a malformed userCode`);
   }
   return { selector, userCode };
 }
@@ -187,41 +214,48 @@ export async function forkTokens(
     userKeys: fetched.userKeys,
     masterKeys: fetched.masterKeys,
   };
-  if (!hasProtonSyncKeys(tokens) && tokens.keyPassword) {
-    const { generateLocalKeys } = await import("./key-generator.js");
-    const generated = await generateLocalKeys(tokens.keyPassword);
-    tokens.userKeys = generated.userKeys;
-    tokens.masterKeys = generated.masterKeys;
-  }
+  // Shared finalization (local-key fallback gated on real Proton sync
+  // keys — the expiry is already stamped above, so finalizeAuthTokens
+  // only needs to consider the keys).
+  await finalizeAuthTokens(tokens, tokens.keyPassword, {
+    requireProtonSyncKeys: true,
+  });
 
-  const multiAccount = getMultiAccountConfig();
-  // BOTH branches run through the AccountStore now: single-account mode is
-  // the multi-account machinery with maxAccounts=1 in spirit — the token
-  // lives in a slot with a manifest entry, the legacy vault file stays a
-  // pure migration input (read once, moved into the slot, never written).
-  // A stray legacy file from an older install is adopted below instead
-  // of orphaning the login.
-  const store = new AccountStore(
-    multiAccount.enabled ? multiAccount.maxAccounts : 1,
-  );
-  const { id } = await store.saveAccount(tokens);
+  // Shared save+log tail (both modes route through the AccountStore:
+  // single-account mode is the multi-account machinery with
+  // maxAccounts=1; the token lives in a slot with a manifest entry,
+  // and the legacy vault file is a read-once migration input only).
+  const result = await persistExtractedTokens(tokens);
+  if (!("id" in result)) {
+    throw new Error("persistExtractedTokens did not return an account id");
+  }
+  const { id, isNew } = result;
   // Remember which slot this sign-in landed in: the caller re-boots the
   // session onAuthenticated, and WITHOUT the id the boot falls back to
   // manifest.activeId — activating the OLD account instead of the one
-  // the user just typed credentials for (seen live on slot 3021).
+  // the user just typed credentials for (fresh-credential logins
+  // would silently resurrect a retired account otherwise).
   lastSavedAccountId = id;
+  lastSavedWasNew = isNew;
   logger.info(
-    { accountId: id, sync: hasProtonSyncKeys(tokens) },
+    { accountId: id, isNew, sync: hasProtonSyncKeys(tokens) },
     "Proton desktop login saved",
   );
   return tokens;
 }
 
-export async function checkDesktopLogin(
-  id: string,
-): Promise<
+export async function checkDesktopLogin(id: string): Promise<
   | { ready: false; expired?: boolean }
-  | { ready: true; sync: boolean; method: "login"; accountId?: string }
+  | {
+      ready: true;
+      sync: boolean;
+      method: "login";
+      accountId?: string;
+      /** True when the save CREATED the slot (an add): the caller keeps
+       * the previously active account and only seeds the new one's
+       * quota. False/undefined = first login or re-login → boot it. */
+      wasNew?: boolean;
+    }
 > {
   dropExpired();
   const item = pending.get(id);
@@ -239,15 +273,16 @@ export async function checkDesktopLogin(
 
   const tokens = await forkTokens(json, item.key);
   pending.delete(id);
-  // Consumed by takeLastSavedAccountId(): the route tells onAuthenticated
-  // WHICH slot to boot, so a fresh login activates the account that was
-  // just signed in, not whatever the manifest happens to point at.
-  const accountId = consumeLastSavedAccountId();
+  // Handoff into the sign-in route: the id tells onAuthenticated WHICH
+  // slot to boot; `wasNew` marks an ADD (active account stays put) vs
+  // a first login or re-login (boots the saved slot).
+  const { id: accountId, wasNew } = consumeLastSavedAccountId();
   return {
     ready: true,
     sync: hasProtonSyncKeys(tokens),
     method: "login",
     accountId,
+    wasNew,
   };
 }
 

@@ -36,7 +36,10 @@ import {
   toolsForChoice,
 } from "./tools/tool-choice.js";
 import { normalizeClientTools } from "../proton/client-tools-normalize.js";
-import { NEW_CONVERSATION_TITLE, type ConversationId } from "../conversations/types.js";
+import {
+  NEW_CONVERSATION_TITLE,
+  type ConversationId,
+} from "../conversations/types.js";
 import type {
   ConversationStore,
   FallbackStore,
@@ -203,7 +206,7 @@ export function invalidModelOrEffort(
   }
   if (!isValidReasoningEffort(effort)) {
     return {
-      message: `Invalid ${effortParam} '${String(effort)}'. Allowed: none, minimal, low, medium, high, xhigh, default`,
+      message: `Invalid ${effortParam} '${String(effort)}'. Lumo supports only fast or thinking: send "none" (fast) or "high" (thinking), or "default" for the configured default. Clients that cannot send an effort can request a -thinking model instead.`,
       param: effortParam,
       code: "invalid_reasoning_effort",
     };
@@ -240,7 +243,6 @@ export function resolveRequestTier(
     enableReasoning: resolveReasoning(
       typeof effort === "string" ? effort : undefined,
       reasoningConfig.default === "high",
-      tier,
       resolved?.reasoning,
       resolved?.pinned,
     ),
@@ -364,6 +366,13 @@ export function prepareToolsAndInstructions(
       hasCodeModeExecutor(effective)
         ? CODE_MODE_HINT_INSTRUCTION
         : undefined;
+    // Desktop parity switch: the desktop app sends the system prompt
+    // unmodified. toolPin=false drops the native-function-calling pin on top
+    // of that (customTools.native.toolPin=false, default true).
+    const toolPin =
+      getCustomToolsConfig().native?.toolPin === false
+        ? undefined
+        : NATIVE_TOOL_PIN_INSTRUCTION;
     const terse = terseInstruction(
       Boolean(clientInstructions),
       Boolean(extraInstructions),
@@ -377,7 +386,7 @@ export function prepareToolsAndInstructions(
         buildNativeModuleInstructions(),
         codeModeHint,
         terse,
-        NATIVE_TOOL_PIN_INSTRUCTION,
+        toolPin,
         extraInstructions,
       ),
       injectInto: resolveInjectInto(0),

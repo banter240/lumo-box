@@ -8,7 +8,13 @@ export {
   accountIdFromTokens,
   sanitizeAccountId,
   defaultLabelFor,
+  chooseBootAccountId,
   accountStorePaths,
+  DEAD_VAULT_TRIP_THRESHOLD,
+  DEAD_VAULT_COOLDOWN_MS,
+  isBreakerTripped,
+  isBreakerCooldownElapsed,
+  isHalfOpenRetryInFlight,
 } from "./store.js";
 export type { AccountStorePaths, SaveAccountResult } from "./store.js";
 export {

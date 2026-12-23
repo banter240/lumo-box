@@ -8,7 +8,7 @@ This document is for contributors maintaining the integration with Proton's WebC
 
 - **Repository:** https://github.com/ProtonMail/WebClients
 - **Branch:** `main`
-- **Last sync:** commit `7ebe4547b3a6706fd67bdd041f1d8c5e5381318b` — 2026-12-15 (updated by `sync.sh`; the authoritative pins are `scripts/upstream/last-sync-commit` and the per-package `UPSTREAM` files)
+- **Last sync:** commit `769ab3324ceb07e204c9cc6d5839ac15056d9181` — 2026-12-17 (updated by `sync.sh`; the authoritative pins are `scripts/upstream/last-sync-commit` and the per-package `UPSTREAM` files)
 - **Paths:**
   - `applications/lumo/src/app/` - Lumo application code
   - `packages/lumo-api-client/` - Extracted Lumo API client package (successor of the former
@@ -32,7 +32,7 @@ by what you need to do with it:
 | Our own wire adapters (protocol mirrors of WebClients logic) | `src/proton/`                        | Editable; each file carries an upstream-reference header                                                                                              | Adapters intentionally diverge (scoped to what the proxy needs); mixing them into `packages/` would break the 1:1 sync guarantee         |
 | Derivative ports of desktop Rust code                        | e.g. `src/skills/skill-cache.ts`     | Editable; provenance header names the upstream file and every intentional divergence                                                                  | Ported to the connector registry, not synced; kept next to the layer it plugs into                                                       |
 | Vendored desktop tool engine (Rust)                          | `crates/lumo-tools-core/`            | DO NOT EDIT; refreshed by `scripts/upstream/sync-tools-core.sh`; provenance in `crates/lumo-tools-core/UPSTREAM(.md)`; seam deltas live in `patches/` | Synced crate so `git diff` against a fresh extraction stays reviewable; NAPI bindings (`crates/lumo-tools-core-napi/`) expose it to Node |
-| Upstream research clones                                     | `dev/tmp/`                           | Disposable; never imported, never shipped                                                                                                             | Scratch space only — the source of truth is GitHub, pinned per package in `UPSTREAM` files and `scripts/upstream/last-sync-commit`       |
+| Upstream reference clones (pinned)                           | Local, gitignored, never in git     | Never imported, never shipped. Local tooling checks them out at the PINS in `UPSTREAM` files / `last-sync-commit` / `lumo-code-pin` and reports drift | Local only — the repo source of truth is the pins, never a clone |
 
 **The rule:** `packages/` means "Proton land — don't edit, sync it"; anything under
 `src/` is ours, but when it mirrors or ports upstream logic, the file header

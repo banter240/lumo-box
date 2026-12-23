@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WireImage } from "@lumo/types-api.js";
 import type { RequestEncryptionParams } from "@lumo/lib/lumo-api-client/index.js";
+import { base64ToBytes } from "../shims/uint8array-base64-polyfill.js";
 import {
   Role,
   type ToolName,
@@ -244,11 +245,7 @@ export function extractGeneratedImages(text: string): {
 }
 
 /** Decode a base64 payload into bytes and back (normalizes / validates base64). */
-export function bytesToBase64(bytes: Uint8Array): string {
-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
-    "base64",
-  );
-}
+export { bytesToBase64 } from "../shims/uint8array-base64-polyfill.js";
 
 /**
  * Keep only the most recent `max` images across the conversation (upstream rule).
@@ -289,14 +286,6 @@ export function stripImages(turns: Turn[]): Turn[] {
 
 export function countImages(turns: Turn[]): number {
   return turns.reduce((n, t) => n + (t.images?.length ?? 0), 0);
-}
-
-/** Base64 -> bytes (Node Buffer, no atob dependency). */
-function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
-  const buf = Buffer.from(base64, "base64");
-  const out = new Uint8Array(new ArrayBuffer(buf.length));
-  out.set(buf);
-  return out;
 }
 
 /** Encrypt one image with the request key + request AD (upstream encryptImage). */
@@ -420,23 +409,6 @@ export function selectImageTools(
   return [...IMAGE_TOOLS];
 }
 
-/**
- * Text of the last real user message, or null on agent helper requests (title,
- * compaction) and when there is none. Tool-result turns are skipped.
- */
-export function latestUserRequestText(
-  turns: Turn[],
-  instructions?: string,
-): string | null {
-  if (instructions && HELPER_REQUEST_RE.test(instructions)) return null;
-  let g = turns.length - 1;
-  while (g >= 0 && !isGenuineUserTurn(turns[g])) g--;
-  if (g < 0) return null;
-  const text = (turns[g].content ?? "").replace(MARKER_RE, " ");
-  return HELPER_REQUEST_RE.test(text) ? null : text;
-}
-
-/** Safety net: true if any image would be sent in plaintext. */
 export function hasPlaintextImages(turns: Turn[]): boolean {
   return turns.some((t) => t.images?.some((im) => !im.encrypted) ?? false);
 }

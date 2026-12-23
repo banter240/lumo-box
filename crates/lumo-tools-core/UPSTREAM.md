@@ -5,7 +5,7 @@ GNU GENERAL PUBLIC LICENSE v3 (see LICENSE); this crate is distributed under
 the same license.
 
 Extracted from ProtonLumo/lumo-desktop, commit 54d374ad3db80d844e22fe67ba352b788728ac31
-(release 0.5.12, 2026-12-11). Reference clone: dev/workspace/filebox/lumo-desktop.
+(release 0.5.12, 2026-12-11).
 
 Source map (upstream src-tauri/src/tools/ → crates/lumo-tools-core/src/,
 all files synced by scripts/upstream/sync-tools-core.sh):
@@ -105,6 +105,9 @@ shapes wherever the napi seam does not force visibility):
   consumes them.
 - Owned `connectors/mcp/tests.rs` pins the 0.5.12 reality that
   ToolDefinition caches without a policy no longer deserialize.
+- `Cargo.toml` drops `rand`: upstream's only consumer is
+  `browser_login.rs` (not adopted — Tauri browser flow). Resync must
+  drop it again when the manifest hash is copied from upstream.
 
 Reproduction contract: running the sync script against the pinned commit
 above reproduces this crate byte-exactly (residual `git diff` = 0). Any

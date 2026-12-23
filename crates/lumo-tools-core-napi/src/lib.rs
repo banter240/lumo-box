@@ -68,6 +68,15 @@ pub struct JsInvokeOutcome {
     pub value: Option<String>,
 }
 
+/// Result of migrate_mcp_servers: the full (possibly rewritten) server
+/// list ready to persist, plus the ids that were rewritten. An empty
+/// `migrated` means "nothing changed, skip the save".
+#[napi(object)]
+pub struct McpMigrationOutcome {
+    pub servers: Vec<serde_json::Value>,
+    pub migrated: Vec<String>,
+}
+
 /// Secret storage for the box server: a JSON file inside the data dir
 /// (upstream: the OS keychain behind Tauri). Named `connector-secrets.json`;
 /// one flat map, same namespacing keys as upstream (mcp-<id>:...).
@@ -438,6 +447,34 @@ impl FacadeRegistry {
         // (upstream's browser only). MCP request URLs live behind the
         // connector's request_url, not implemented in the port yet.
         None
+    }
+
+    /// Upstream runs migrate_legacy_endpoints inside build_mcp_connectors,
+    /// behind Tauri's server-list loader. The embedding owns the saved
+    /// list, so the migration surfaces here: pass the servers read from
+    /// disk, get back the (possibly rewritten) list plus the migrated
+    /// ids. Persist the returned list when `migrated` is non-empty, then
+    /// register from it.
+    #[napi]
+    pub async fn migrate_mcp_servers(
+        &self,
+        servers: Vec<serde_json::Value>,
+    ) -> Result<McpMigrationOutcome> {
+        let mut configs: Vec<mcp::McpServerConfig> = servers
+            .into_iter()
+            .map(|v| {
+                serde_json::from_value(v)
+                    .map_err(|e| Error::new(Status::InvalidArg, e.to_string()))
+            })
+            .collect::<Result<_>>()?;
+        let secrets: Secrets = self.secrets.clone();
+        let migrated = mcp::migrate_legacy_endpoints(&mut configs, secrets.as_ref()).await;
+        let servers = configs
+            .into_iter()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
+        Ok(McpMigrationOutcome { servers, migrated })
     }
 
     /// Register or replace an MCP server (desktop registry.replace).

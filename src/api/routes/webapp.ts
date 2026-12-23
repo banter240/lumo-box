@@ -19,6 +19,7 @@ import type { Request, Response as ExpressResponse } from "express";
 import { Router } from "express";
 import { Readable } from "stream";
 import { getWebappConfig } from "../../app/config.js";
+import { requestOrigin, safeConfig } from "../error-handler.js";
 import { captureChatBody } from "./wire-capture.js";
 import { logger } from "../../app/logger.js";
 import { insertAfterHead } from "../../webapp/head-inject.js";
@@ -169,21 +170,16 @@ export function isWebappCandidatePath(
 
 /** Config-aware variant used by the middleware gates. */
 export function isWebappRequestPath(path: string): boolean {
-  try {
-    return isWebappCandidatePath(path, getWebappConfig().enabled);
-  } catch {
-    return false;
-  }
+  return safeConfig(
+    () => isWebappCandidatePath(path, getWebappConfig().enabled),
+    false,
+  );
 }
 
 /** Bridge endpoints get the same machine-or-unlock gate as proxied pages. */
 export function isBridgeRequestPath(path: string): boolean {
-  try {
-    if (!getWebappConfig().enabled) return false;
-    return hasPrefix(path, BRIDGE_WEB_PREFIX);
-  } catch {
-    return false;
-  }
+  if (!safeConfig(() => getWebappConfig().enabled, false)) return false;
+  return hasPrefix(path, BRIDGE_WEB_PREFIX);
 }
 
 /**
@@ -191,11 +187,10 @@ export function isBridgeRequestPath(path: string): boolean {
  * (Proton fork sign-in). Same machine-or-unlock gate as the proxy.
  */
 export function isWebappOwnedPath(path: string): boolean {
-  try {
-    return getWebappConfig().enabled && hasPrefix(path, SIGNIN_WEB_PREFIX);
-  } catch {
-    return false;
-  }
+  return (
+    safeConfig(() => getWebappConfig().enabled, false) &&
+    hasPrefix(path, SIGNIN_WEB_PREFIX)
+  );
 }
 
 /**
@@ -210,16 +205,6 @@ export function isWebappSurfacePath(path: string): boolean {
     isBridgeRequestPath(path) ||
     isWebappOwnedPath(path)
   );
-}
-
-/**
- * SSOT for "the origin the browser used to reach us": Location and CSP
- * rewrites must agree on it (a drifting pair breaks either redirects or
- * the retargeted policy).
- */
-function requestOrigin(req: Request): string {
-  const proto = req.protocol || "http";
-  return `${proto}://${req.get("host") ?? ""}`;
 }
 
 function forwardRequestHeaders(req: Request): Headers {

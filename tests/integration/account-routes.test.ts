@@ -20,6 +20,7 @@ import {
 } from "../../src/api/middleware.js";
 import { listen, closeServer } from "../helpers/listen.js";
 import type { AccountMeta } from "../../src/auth/accounts/index.js";
+import { testAccount } from "../helpers/account-meta.js";
 
 /**
  * Config flip: getMultiAccountConfig() reads the merged config; tests
@@ -70,16 +71,7 @@ function resetConfig(): void {
   reloadConfig();
 }
 
-function account(id: string): AccountMeta {
-  return {
-    id,
-    label: `Account ${id}`,
-    userId: id,
-    method: "login",
-    createdAt: new Date().toISOString(),
-    lastRefreshAt: new Date().toISOString(),
-  };
-}
+const account = testAccount;
 
 interface Harness {
   server: Server;

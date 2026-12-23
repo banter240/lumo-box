@@ -15,10 +15,17 @@
 import { JsonBraceTracker } from "./json-brace-tracker.js";
 import { stripToolPrefix } from "./prefix.js";
 import { fromWireToolName } from "./agent-skill-alias.js";
+import {
+  DESKTOP_FS_SEARCH,
+  fromDesktopWireName,
+  resolveFsSearchCall,
+  translateDesktopArgs,
+} from "./desktop-tool-alias.js";
 import { getCustomToolsConfig } from "../../app/config.js";
 import { getMetrics } from "../../app/metrics.js";
 import { logger } from "../../app/logger.js";
 import { contentForLog } from "../../app/log-content.js";
+import stableStringify from "../../shims/json-stable-stringify.js";
 import type { ParsedToolCall } from "./types.js";
 
 const KNOWN_NATIVE_TOOLS = new Set([
@@ -42,8 +49,17 @@ const KNOWN_NATIVE_TOOLS = new Set([
  *
  * Handles Lumo's internal format quirk where `arguments` may be an object containing
  * `{arguments, name, parameters}` - in that case, extract `parameters` from the nested structure.
+ *
+ * `desktopAliasReverseMap` resolves desktop connector wire names
+ * (`bash__run`, `filesystem__fs_*`) back to the internal names advertised
+ * on this request, and translates desktop snake_case argument keys to
+ * OpenCode ones (desktop-tool-alias.ts). An empty map leaves everything
+ * untouched (legacy pin / no mapped tools).
  */
-function parseToolCallJson(json: string): ParsedToolCall | null {
+function parseToolCallJson(
+  json: string,
+  desktopAliasReverseMap: ReadonlyMap<string, string> = new Map(),
+): ParsedToolCall | null {
   try {
     const parsed = JSON.parse(json);
     if (
@@ -57,6 +73,29 @@ function parseToolCallJson(json: string): ParsedToolCall | null {
     // Lumo uses 'parameters', our ParsedToolCall uses 'arguments'
     let args = parsed.arguments ?? parsed.parameters ?? {};
 
+    // Double-encode corruption guard: a frame carrying only {value:"{...}"}
+    // holds the real payload in that JSON string — unwrap it, so a single
+    // stray frame cannot leak the wrapper shape into replayed history
+    // (the model imitates history verbatim) and downstream tool schemas
+    // see the real keys instead of a bogus `value` argument.
+    if (
+      typeof args === "object" &&
+      args !== null &&
+      Object.keys(args).length === 1 &&
+      typeof (args as Record<string, unknown>).value === "string"
+    ) {
+      try {
+        const inner = JSON.parse(
+          (args as Record<string, unknown>).value as string,
+        );
+        if (inner && typeof inner === "object" && !Array.isArray(inner)) {
+          args = inner;
+        }
+      } catch {
+        // not nested JSON — leave untouched
+      }
+    }
+
     // Handle Lumo's internal format quirk: if arguments contains nested {arguments, name, parameters},
     // extract the actual parameters from that nested structure
     if (
@@ -68,12 +107,46 @@ function parseToolCallJson(json: string): ParsedToolCall | null {
       args = args.parameters ?? {};
     }
 
+    // Wire alias (agent-skill-alias.ts): `agent_skill` on the wire is the
+    // host's `skill` tool — map back before the name reaches the loop,
+    // routes, or persistence, all of which speak the host name.
+    // Desktop connector alias (desktop-tool-alias.ts) resolves AFTER the
+    // agent-skill step, against what THIS request advertised, and repairs
+    // desktop snake_case args to OpenCode keys (caller keys win). The arg
+    // table is keyed by the WIRE name (bash__run, filesystem__fs_*); the
+    // resolved internal name is only the resulting tool surface.
+    const agentSkillResolved = fromWireToolName(parsed.name);
+    const desktopAliasResolved = fromDesktopWireName(
+      agentSkillResolved,
+      desktopAliasReverseMap,
+    );
+    // Desktop unified search (filesystem__fs_search): one wire tool covering
+    // TWO OpenCode targets — routed by `mode` (name→glob, content→grep) and
+    // args translated (query→pattern, root→path, max_results→limit). The
+    // reverse map still resolves the name to itself; the route override
+    // replaces the result when the name is the desktop search tool.
+    const fsSearchRouted =
+      desktopAliasResolved === DESKTOP_FS_SEARCH
+        ? resolveFsSearchCall(
+            desktopAliasResolved,
+            args,
+            desktopAliasReverseMap.has(DESKTOP_FS_SEARCH),
+          )
+        : undefined;
+    const finalName = fsSearchRouted?.name ?? desktopAliasResolved;
+    const finalArgs = fsSearchRouted
+      ? fsSearchRouted.arguments
+      : translateDesktopArgs(
+          agentSkillResolved,
+          typeof args === "object" && args !== null ? args : {},
+        );
     return {
-      // Wire alias (agent-skill-alias.ts): `agent_skill` on the wire is the
-      // host's `skill` tool — map back before the name reaches the loop,
-      // routes, or persistence, all of which speak the host name.
-      name: fromWireToolName(parsed.name),
-      arguments: typeof args === "object" && args !== null ? args : {},
+      name: finalName,
+      arguments: finalArgs as Record<string, unknown>,
+      // Upstream parity (PendingClientToolCall.id / ServerToolCallMessage.call_id):
+      // carry the frame's call id so the dedup in feedToolCall can collapse the
+      // announce/dispatch pair that shares it.
+      ...(typeof parsed.id === "string" ? { id: parsed.id } : {}),
     };
   } catch {
     return null;
@@ -216,6 +289,15 @@ export class NativeToolCallProcessor {
   private firstToolCall: ParsedToolCall | null = null;
   /** Native mode: every client-tool call in stream order (parallel calls allowed). */
   private allClientToolCalls: ParsedToolCall[] = [];
+  /** Upstream parity (mergePendingClientToolCalls, client-tools.ts:70-99):
+   * dedup stage 1 — client calls keyed by their OpenAI call id. The announce
+   * (empty/degraded args) and the real dispatch frame share the id; the
+   * entry with real arguments wins. Missing ids land on unique synthetic keys. */
+  private clientCallById = new Map<string, ParsedToolCall>();
+  /** Dedup stage 2 memory: canonical content keys `${name}:${args}` already kept. */
+  private seenContentKeys = new Set<string>();
+  /** Counter for synthetic map keys of calls whose frame carried no id. */
+  private syntheticKeySeq = 0;
   private firstToolResult: string | null = null;
   private failed = false;
   private _misrouted = false;
@@ -233,12 +315,17 @@ export class NativeToolCallProcessor {
      * channel. Client-tool calls do NOT fire
      * this — they surface as function_call events on the routes. */
     private onNativeActivity?: (label: string) => void,
+    /** Desktop connector alias (desktop-tool-alias.ts): wire name → the
+     * internal name advertised on this request. Empty map = no desktop
+     * aliasing (legacy mode or no mapped tools); unknown wire names then
+     * pass through untouched. */
+    private desktopAliasReverseMap: ReadonlyMap<string, string> = new Map(),
   ) {}
 
   /** Feed tool_call SSE content. Returns true if should abort early. */
   feedToolCall(content: string): boolean {
     for (const json of this.toolCallTracker.feed(content)) {
-      const toolCall = parseToolCallJson(json);
+      const toolCall = parseToolCallJson(json, this.desktopAliasReverseMap);
       if (!toolCall) continue;
 
       // Surface Cloud-native tool activity
@@ -259,7 +346,7 @@ export class NativeToolCallProcessor {
       }
 
       if (this.expectedToolNames.has(toolCall.name)) {
-        this.allClientToolCalls.push(toolCall);
+        this.addClientToolCall(toolCall);
       }
 
       if (this.isMisrouted(toolCall)) {
@@ -344,5 +431,52 @@ export class NativeToolCallProcessor {
   private isMisrouted(toolCall: ParsedToolCall): boolean {
     if (this.expectedToolNames.has(toolCall.name)) return false;
     return !KNOWN_NATIVE_TOOLS.has(toolCall.name);
+  }
+
+  /** Canonical content key for dedup stage 2: `name:arguments` over
+   * STABLE-stringified arguments so key order differences collapse at ANY
+   * nesting depth (upstream mergePendingClientToolCalls compares the raw
+   * strings; we canonicalize because our arguments are parsed objects).
+   * Reuses the project-wide stableStringify shim — same tool as the
+   * repeat-guard, no hand-rolled sorting (nested objects defeated the
+   * previous top-level sort). */
+  private static contentKey(call: ParsedToolCall): string {
+    return `${call.name}:${stableStringify(call.arguments) ?? ""}`;
+  }
+
+  /** Two-stage client-call dedup (upstream mergePendingClientToolCalls
+   * semantics, applied incrementally as the stream feeds calls):
+   * stage 1 collapses entries sharing a call id — the entry with real
+   * (non-empty) arguments replaces a degraded announce; stage 2 collapses
+   * exact content duplicates arriving under different/missing ids.
+   * Parity note: legitimate parallel identical calls collapse too — upstream
+   * accepts the same trade-off; parity > clever. */
+  private addClientToolCall(call: ParsedToolCall): void {
+    const hasRealArgs = Object.keys(call.arguments).length > 0;
+    // Namespace-separate real frame ids from synthetic keys so a (buggy or
+    // hostile) frame id literally shaped "#nocallid:…" cannot collide with
+    // an unrelated id-less call's slot.
+    const mapKey =
+      call.id !== undefined
+        ? `real:${call.id}`
+        : `#nocallid:${this.syntheticKeySeq++}:${call.name}`;
+    const existing = this.clientCallById.get(mapKey);
+    if (existing) {
+      // Stage 1 hit: same id again. Real args beat the degraded announce;
+      // a second degraded/empty copy is the announce ghost — drop it.
+      if (!hasRealArgs) return;
+      const index = this.allClientToolCalls.indexOf(existing);
+      if (index < 0) return;
+      this.seenContentKeys.delete(NativeToolCallProcessor.contentKey(existing));
+      this.allClientToolCalls[index] = call;
+      this.clientCallById.set(mapKey, call);
+      this.seenContentKeys.add(NativeToolCallProcessor.contentKey(call));
+      return;
+    }
+    const key = NativeToolCallProcessor.contentKey(call);
+    if (this.seenContentKeys.has(key)) return;
+    this.allClientToolCalls.push(call);
+    this.clientCallById.set(mapKey, call);
+    this.seenContentKeys.add(key);
   }
 }

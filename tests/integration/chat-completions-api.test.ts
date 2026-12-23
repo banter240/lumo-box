@@ -319,4 +319,58 @@ describe("/v1/chat/completions", () => {
       expect(choice.message.content ?? "").not.toContain("Done read");
     });
   });
+
+  describe("duplicated tool history (in-batch dedup, both modes)", () => {
+    // Regression: a client replaying the same call_id twice within ONE
+    // request (e.g. mixed-shape history: assistant.tool_calls + a stray
+    // function_call item, or a duplicated tool result) must be collapsed at
+    // the flatten choke point — in legacy mode TOO, without changing the
+    // legacy text shapes for non-duplicated history.
+    const ghostTool = [
+      {
+        type: "function",
+        function: { name: "GetLiveContext", parameters: {} },
+      },
+    ];
+    for (const mode of ["legacy", "native"] as const) {
+      it(`${mode}: duplicated tool result rows do not double-feed the model (request still succeeds)`, async () => {
+        const ts = await createTestServer("success");
+        (getCustomToolsConfig() as any).enabled = true;
+        (getCustomToolsConfig() as any).mode = mode;
+        try {
+          const messages = [
+            { role: "user", content: "Hi" },
+            {
+              role: "assistant",
+              tool_calls: [
+                {
+                  id: "call_ghost1",
+                  type: "function",
+                  function: { name: "GetLiveContext", arguments: "{}" },
+                },
+              ],
+            },
+            { role: "tool", tool_call_id: "call_ghost1", content: "ctx-ok" },
+            // The ghost: same call's result replayed a second time.
+            { role: "tool", tool_call_id: "call_ghost1", content: "ctx-ok" },
+            { role: "user", content: "Continue" },
+          ];
+          const res = await postChat(ts, {
+            model: "lumo",
+            messages,
+            stream: false,
+            tools: ghostTool,
+          });
+          expect(res.status).toBe(200);
+          const body = await res.json();
+          expect(body.object).toBe("chat.completion");
+          expect(body.choices).toHaveLength(1);
+        } finally {
+          (getCustomToolsConfig() as any).enabled = false;
+          (getCustomToolsConfig() as any).mode = "native";
+          await ts.close();
+        }
+      });
+    }
+  });
 });

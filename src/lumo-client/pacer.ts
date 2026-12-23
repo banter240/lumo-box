@@ -2,26 +2,75 @@
  * Outgoing-request pacing. Keeps a minimum interval between consecutive
  * Proton completions and adds human-like timing: skewed jitter, rare long
  * pauses, simulated reading/typing waits sized by the raw turn, burst-aware
- * spacing, and a night-time slowdown. Tool-result continuations and bounces
+ * spacing. Tool-result continuations and bounces
  * are machine-fed and pay a short processing pause instead.
  */
 import { logger } from "../app/logger.js";
 import { getMetrics } from "../app/metrics.js";
 import { getPacingConfig, type PacingConfig } from "../app/config.js";
-import { Role, type Turn, TOOL_RESULT_PREFIX } from "./types.js";
+import { isToolResultContent, Role, type Turn } from "./types.js";
 
-/** Earliest allowed dispatch time for the next request. */
-let nextSlot = 0;
+/** Per-lane pacing state. Account routing paces every account as its own
+ * identity (one timeline per human): the module-global timeline of the
+ * classic single-active mode becomes the DEFAULT_LANE. */
+interface PacerLane {
+  /** Earliest allowed dispatch time for the next request. */
+  nextSlot: number;
+  /** Scheduled dispatch time of the previous request. */
+  lastDispatchAt: number;
+  /** Length of the last Lumo reply, for the simulated reading pause. */
+  lastResponseChars: number;
+  /** Start of the current parallel batch (pacing.concurrency: parallel). */
+  batchAnchor: number;
+  batchMembers: number;
+}
 
-/** Scheduled dispatch time of the previous request. */
-let lastDispatchAt = 0;
+/** The lane of the classic single-active mode — constant key, so its
+ * state (incl. swap survival) behaves exactly as the former globals. */
+export const PACER_DEFAULT_LANE = "default";
 
-/** Length of the last Lumo reply, for the simulated reading pause. */
-let lastResponseChars = 0;
+const lanes = new Map<string, PacerLane>();
 
-/** Start of the current parallel batch (pacing.concurrency: parallel). */
-let batchAnchor = 0;
-let batchMembers = 0;
+/** Cross-identity hop bookkeeping: the most recent dispatch time across
+ * ALL non-default lanes. A cold lane hopping in checks this to realize
+ * another identity just posted — the hop delay must fire no matter which
+ * mechanism moved the serving pointer. */
+let lastAnyLaneDispatchAt = 0;
+
+/** Within this window after another identity's dispatch, a cold lane's
+ * first request pays the identitySwitch wait. Tuned to the burst gap:
+ * accounts alternating across a wall are one continuous human session
+ * from Proton's vantage point, so the hop must stay visibly paced. */
+const HOP_WINDOW_MS = 180_000;
+
+function laneState(key: string): PacerLane {
+  let s = lanes.get(key);
+  if (!s) {
+    s = {
+      nextSlot: 0,
+      lastDispatchAt: 0,
+      lastResponseChars: 0,
+      batchAnchor: 0,
+      batchMembers: 0,
+    };
+    lanes.set(key, s);
+  }
+  return s;
+}
+
+/**
+ * Lane key for a dispatch — ONE mode-aware helper, not inline branches.
+ * "account" routing: constant key (single shared timeline, today's
+ * behavior). "bucket" routing: per-account lanes so each Proton identity
+ * carries its own burst/batch/reading state and two concurrent serving
+ * accounts never interleave each other's pacing.
+ */
+export function pacerLaneKey(
+  routing: "account" | "bucket",
+  accountId: string,
+): string {
+  return routing === "account" ? PACER_DEFAULT_LANE : accountId;
+}
 
 /** Calls arriving within this window of the batch anchor join it. A
  * fan-out dispatches within milliseconds; later arrivals are sequential
@@ -56,10 +105,7 @@ export function isToolResultTurn(turns: Turn[]): boolean {
   if (last.role === Role.ToolResult || last.role === Role.ToolCall) {
     return true;
   }
-  return (
-    last.role === Role.User &&
-    (last.content ?? "").trimStart().startsWith(TOOL_RESULT_PREFIX)
-  );
+  return isToolResultContent(last);
 }
 
 /** Classify a completion by who authored its last turn:
@@ -75,20 +121,23 @@ export function classifyTurnPacing(
   return { kind: "user", typingChars: last?.content?.length ?? 0 };
 }
 
-/** Feed the length of the latest reply; consumed by the next paced request. */
+/** Feed the length of the latest reply; consumed by the next paced request.
+ * Feeds the default lane — pooled serving accounts feed their own lane via
+ * the client-internal bookkeeping (v1: the booted client owns the default
+ * lane; a pooled client calls the lane-scoped variant below). */
 export function noteResponseVolume(chars: number): void {
-  lastResponseChars = Math.max(0, Math.round(chars));
+  noteResponseVolumeLane(PACER_DEFAULT_LANE, chars);
 }
 
-export function isQuietHour(
-  hour: number,
-  circadian: PacingConfig["circadian"],
-): boolean {
-  const { startHour, endHour } = circadian;
-  if (startHour === endHour) return true;
-  return startHour < endHour
-    ? hour >= startHour && hour < endHour
-    : hour >= startHour || hour < endHour;
+/** Lane-scoped reply-volume feed; undefined key feeds the default lane. */
+export function noteResponseVolumeLane(
+  laneKey: string | undefined,
+  chars: number,
+): void {
+  laneState(laneKey ?? PACER_DEFAULT_LANE).lastResponseChars = Math.max(
+    0,
+    Math.round(chars),
+  );
 }
 
 /**
@@ -100,16 +149,50 @@ export function computePacingDelay(
   cfg: PacingConfig,
   plan: PacingPlan,
   now = Date.now(),
+  laneKey = PACER_DEFAULT_LANE,
 ): number {
   if (!cfg.enabled) return 0;
+  const lane = laneState(laneKey);
+
+  // Cross-identity hop delay: the FIRST dispatch on a cold lane (an
+  // identity that has never served this process) pays a randomized
+  // human wait when another identity fired recently — a profile switch
+  // takes seconds, not milliseconds. Warm/resumed lanes never pay it
+  // (their own burst-resume pacing already separates them), and a lone
+  // cold lane dispatches immediately. Wall migrations, balanced drains,
+  // failbacks and manual switches all land here without call-site wiring.
+  if (
+    cfg.identitySwitch.enabled &&
+    lane.lastDispatchAt === 0 &&
+    laneKey !== PACER_DEFAULT_LANE &&
+    lastAnyLaneDispatchAt > 0 &&
+    now - lastAnyLaneDispatchAt < HOP_WINDOW_MS
+  ) {
+    const range = Math.max(
+      0,
+      cfg.identitySwitch.maxMs - cfg.identitySwitch.minMs,
+    );
+    // Triangular draw around the middle: most waits sit near the
+    // center of the band, extremes are rare — closer to a human
+    // "orienting in the new profile" than a uniform die roll.
+    const delay = Math.round(
+      cfg.identitySwitch.minMs + (range * (1 + triangular())) / 2,
+    );
+
+    lane.lastDispatchAt = now + delay;
+    lane.nextSlot = Math.round(lane.lastDispatchAt + cfg.minIntervalMs);
+    lastAnyLaneDispatchAt = lane.lastDispatchAt;
+    return Math.max(0, delay);
+  }
 
   // Burst detection: quick back-and-forth means an active exchange; a gap
   // beyond burst.gapMs ends it and the next request starts a fresh session.
-  const idleMs = lastDispatchAt > 0 ? now - lastDispatchAt : Infinity;
+  const idleMs = lane.lastDispatchAt > 0 ? now - lane.lastDispatchAt : Infinity;
   const inBurst = cfg.burst.enabled && idleMs < cfg.burst.gapMs;
   // Only burst tracking may retire a stale slot; with bursts off the
   // serialized minimum interval must hold unconditionally.
-  if (cfg.burst.enabled && lastDispatchAt > 0 && !inBurst) nextSlot = 0;
+  if (cfg.burst.enabled && lane.lastDispatchAt > 0 && !inBurst)
+    lane.nextSlot = 0;
 
   // Skewed jitter: exponent > 1 yields mostly short delays with rare long
   // ones, closer to human reaction times than a uniform spread.
@@ -128,17 +211,17 @@ export function computePacingDelay(
     // Simulated reading: a human skims the previous reply before continuing
     // — at varying speed, and sometimes just glances past it. A fixed
     // length-to-delay ratio would correlate perfectly with reply size.
-    if (cfg.readingPause.enabled && lastResponseChars > 0) {
+    if (cfg.readingPause.enabled && lane.lastResponseChars > 0) {
       if (Math.random() >= cfg.noise.skipReadingChance) {
         const speed =
           cfg.readingPause.charsPerSec *
           (1 + triangular() * cfg.noise.speedJitterFraction);
         delay += Math.min(
-          (lastResponseChars / speed) * 1000,
+          (lane.lastResponseChars / speed) * 1000,
           cfg.readingPause.maxMs,
         );
       }
-      lastResponseChars = 0; // consumed either way
+      lane.lastResponseChars = 0; // consumed either way
     }
 
     // Simulated typing: the outgoing message is typed before it is sent,
@@ -167,15 +250,8 @@ export function computePacingDelay(
   // "aux" (title generation): jitter only — background machine traffic.
 
   // A fresh session after idle starts with a "sat back down" wait.
-  if (cfg.burst.enabled && lastDispatchAt > 0 && !inBurst) {
+  if (cfg.burst.enabled && lane.lastDispatchAt > 0 && !inBurst) {
     delay += cfg.burst.resumeDelayMs;
-  }
-
-  if (
-    cfg.circadian.enabled &&
-    isQuietHour(new Date(now).getHours(), cfg.circadian)
-  ) {
-    delay *= cfg.circadian.multiplier;
   }
 
   // Multiplicative wobble over the summed delay, so the composition never
@@ -199,14 +275,19 @@ export function computePacingDelay(
     // agents cost N paces once, not N stacked intervals of queue position.
     // Solo arrivals (no fresh batch) anchor a new batch and keep pairwise
     // spacing against the previous dispatch.
-    const joinsBatch = batchMembers > 0 && now - batchAnchor <= BATCH_WINDOW_MS;
+    const joinsBatch =
+      lane.batchMembers > 0 && now - lane.batchAnchor <= BATCH_WINDOW_MS;
     if (!joinsBatch) {
       // Fresh batch: anchor behind the pairwise floor, never before it —
       // a solo arrival still honors the interval since the last dispatch.
-      batchAnchor = Math.max(nextSlot, lastDispatchAt + minInterval, now);
-      batchMembers = 0;
+      lane.batchAnchor = Math.max(
+        lane.nextSlot,
+        lane.lastDispatchAt + minInterval,
+        now,
+      );
+      lane.batchMembers = 0;
     }
-    const memberIndex = batchMembers++;
+    const memberIndex = lane.batchMembers++;
     // Member spacing: one sub-interval between batch members, so dispatches
     // inside a batch stay visibly ordered but never stack full intervals.
     // The 1/4 divisor is a tuned default (not upstream behavior): keeps a
@@ -217,23 +298,27 @@ export function computePacingDelay(
       Math.round(minInterval / BATCH_MEMBER_SPACING_DIVISOR),
     );
     const earliest = Math.max(
-      batchAnchor + memberIndex * memberSpacing,
+      lane.batchAnchor + memberIndex * memberSpacing,
       Math.round(now + delay),
     );
-    lastDispatchAt = Math.max(lastDispatchAt, earliest);
-    nextSlot = Math.max(nextSlot, earliest + minInterval);
+    lane.lastDispatchAt = Math.max(lane.lastDispatchAt, earliest);
+    lane.nextSlot = Math.max(lane.nextSlot, earliest + minInterval);
+    if (laneKey !== PACER_DEFAULT_LANE)
+      lastAnyLaneDispatchAt = Math.max(lastAnyLaneDispatchAt, earliest);
     return Math.max(0, earliest - now);
   }
 
-  let floor = nextSlot;
+  let floor = lane.nextSlot;
   if (inBurst) {
     // The previous dispatch happened inside this burst; relax its spacing
     // to the active interval instead of the full minimum.
-    floor = Math.min(floor, lastDispatchAt + minInterval);
+    floor = Math.min(floor, lane.lastDispatchAt + minInterval);
   }
   const earliest = Math.max(floor, Math.round(now + delay));
-  nextSlot = earliest + minInterval;
-  lastDispatchAt = earliest;
+  lane.nextSlot = earliest + minInterval;
+  lane.lastDispatchAt = earliest;
+  if (laneKey !== PACER_DEFAULT_LANE)
+    lastAnyLaneDispatchAt = Math.max(lastAnyLaneDispatchAt, earliest);
   return Math.max(0, earliest - now);
 }
 
@@ -261,8 +346,16 @@ async function sleepUnlessTesting(ms: number): Promise<void> {
 }
 
 /** Block until the next request may go out. Call right before dispatching. */
-export async function paceOutgoingRequest(plan: PacingPlan): Promise<void> {
-  const waitMs = computePacingDelay(getPacingConfig(), plan);
+export async function paceOutgoingRequest(
+  plan: PacingPlan,
+  laneKey = PACER_DEFAULT_LANE,
+): Promise<void> {
+  const waitMs = computePacingDelay(
+    getPacingConfig(),
+    plan,
+    Date.now(),
+    laneKey,
+  );
   const metrics = getMetrics();
   metrics?.pacingWaitMs.observe(waitMs);
   metrics?.pacingWaitsTotal.inc({
@@ -279,4 +372,17 @@ export async function backoffSleep(ms: number): Promise<void> {
   if (ms <= 0) return;
   logger.debug({ ms }, "Backing off before retry");
   await sleepUnlessTesting(ms);
+}
+
+/** Standard retry-backoff step shared by the API and completion retry
+ * loops: warn, count the retry against the backoff metric, sleep. */
+export async function backoffThenRetry(
+  attempt: number,
+  reason: string,
+  message: string,
+): Promise<void> {
+  const delayMs = computeRetryDelay(getPacingConfig().retry, attempt);
+  logger.warn({ attempt, delayMs, reason }, message);
+  getMetrics()?.backoffRetriesTotal.inc({ reason });
+  await backoffSleep(delayMs);
 }

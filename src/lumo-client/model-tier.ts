@@ -28,18 +28,12 @@ export function normalizeModelId(model?: unknown): string {
 }
 
 /** Valid inbound reasoning_effort values (plus absent/null meaning "use default").
- * 'minimal'/'xhigh' are accepted for client compatibility (OpenCode's thinking
- * selector sends them); Lumo itself only supports high/none.
- * 'default' means "use the configured default" and behaves like absent. */
-export const VALID_REASONING_EFFORTS = [
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "default",
-] as const;
+ * Lumo's wire protocol is binary — every model runs in fast or thinking
+ * mode — so only none (fast) and high (thinking) are real.
+ * 'default' means "use the configured default" and behaves like absent.
+ * Legacy grades (minimal/low/medium/xhigh) from other OpenAI clients are
+ * rejected; such clients should pick a `-thinking` alias instead. */
+export const VALID_REASONING_EFFORTS = ["none", "high", "default"] as const;
 
 /** True if the effort is absent/null or one of the valid string values. */
 export function isValidReasoningEffort(effort: unknown): boolean {
@@ -204,13 +198,13 @@ export function isDefaultTierAllowed(
  * Resolve the inbound reasoning_effort to a thinking-mode boolean.
  * Pinned models (auto thinking variants, extraModels with pinned: true)
  * force their mode, ignoring the client effort. Otherwise explicit effort
- * wins. Else extraModels[].reasoning. Else global default. Built-in lumo-max
- * still thinks when nothing else is set (Proton Max).
+ * wins. Else extraModels[].reasoning. Else the global default — uniform
+ * across tiers: base models default fast, `-thinking` aliases are the
+ * only guaranteed-thinking path without an explicit effort.
  */
 export function resolveReasoning(
   effort: string | null | undefined,
   defaultHigh: boolean,
-  tier?: LumoModelTier,
   modelReasoning?: "none" | "high",
   pinned?: boolean,
 ): boolean {
@@ -224,11 +218,12 @@ export function resolveReasoning(
     if (normalized === "default") {
       /* fall through to defaults below */
     } else {
-      // Lumo supports only high/none; every non-none effort maps to thinking ON.
-      return normalized !== "none";
+      // Binary wire: 'none' = fast, 'high' = thinking (validation rejects
+      // the legacy grades before this point).
+      return normalized === "high";
     }
   }
   if (modelReasoning === "high") return true;
   if (modelReasoning === "none") return false;
-  return defaultHigh || tier === "lumo-max";
+  return defaultHigh;
 }

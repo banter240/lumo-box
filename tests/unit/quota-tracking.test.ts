@@ -119,43 +119,15 @@ describe("QuotaTracker", () => {
     expect(t.isBucketLocked("a1", "max")).toBe(true);
   });
 
-  it("marks depletion and learns a recovery cycle into the ETA", () => {
+  it("marks depletion and stamps recovery", () => {
     const t = makeTracker();
     t.observe("a1", { max: 1 });
     t.markDepleted("a1", "max");
-    // ETA before any observed cycle: 24h assumption, learned=false
-    const before = t.eta("a1", "max");
-    expect(before.readyAt).not.toBeNull();
-    expect(before.learned).toBe(false);
-    const depletedAt = t.snapshot("a1").buckets.max.updatedAt;
-
-    // Instant recovery (<60s) is treated as noise: no cycle learned
+    // Depleted bucket is stamped; recovery clears the depletion stamp
+    // (quota trickles back per-message — there is no single "ready"
+    // moment worth predicting, so no ETA exists anymore).
     t.observe("a1", { max: 500 });
-    t.markDepleted("a1", "max");
-    const stillAssumed = t.eta("a1", "max");
-    expect(stillAssumed.learned).toBe(false);
-    // depletedAt is re-stamped on each markDepleted call; allow a couple
-    // of ms of Date.now() skew rather than asserting the exact 24h.
-    expect((stillAssumed.readyAt ?? 0) - depletedAt).toBeGreaterThanOrEqual(
-      24 * 60 * 60 * 1000,
-    );
-    expect((stillAssumed.readyAt ?? 0) - depletedAt).toBeLessThan(
-      24 * 60 * 60 * 1000 + 60_000,
-    );
-
-    // The images bucket assumes a WEEKLY window (its upstream entitlement
-    // is `lumo-weekly-images`), lite/max daily ones assume 24h.
-    t.observe("a1", { images: 0 });
-    const imgAssumed = t.eta("a1", "images");
-    expect(imgAssumed.learned).toBe(false);
-    expect(
-      (imgAssumed.readyAt ?? 0) -
-        (t.snapshot("a1").buckets.images.updatedAt ?? 0),
-    ).toBeGreaterThanOrEqual(7 * 24 * 60 * 60 * 1000 - 5_000);
-
-    // Bucket recovered — no ETA while not depleted
-    t.observe("a1", { max: 500 });
-    expect(t.eta("a1", "max").readyAt).toBeNull();
+    expect(t.isBucketLocked("a1", "max")).toBe(false);
   });
 
   it("survives restart (persistence)", () => {
@@ -319,15 +291,20 @@ describe("QuotaReprobeScanner", () => {
   });
 });
 
+import { inferPlan } from "../../src/auth/accounts/quota-tracker.js";
 import {
-  PLAN_SIZES_UNITS,
-  inferPlan,
-} from "../../src/auth/accounts/quota-tracker.js";
-import { PLAN_BUCKET_TOTALS } from "../../src/auth/accounts/plans.js";
+  PLAN_BUCKET_TOTALS,
+  extractCatalogTotals,
+} from "../../src/auth/accounts/plans.js";
+import { feedPlanCatalogTotals } from "../../src/auth/accounts/quota-tracker.js";
 
 describe("plan constants and inference", () => {
   it("carries the verified live plan matrix", () => {
-    // Verified against payments/v6/plans/entitlements.
+    // Verified against payments/v6/plans/entitlements — anonymous dump,
+    // 2026-12-17: basic(lumobasic2026)=100/100/100, plus(lumo2024)=
+    // 200/200/150, ultra(lumoultra2026)=1000/1000/200, visionary=
+    // 1000/1000/200. Chat buckets follow the multiplier chain from
+    // PLAN_BASE_TOTALS; images stay explicit catalog observations.
     expect(PLAN_BUCKET_TOTALS.basic).toEqual({
       lite: 100,
       max: 100,
@@ -345,9 +322,35 @@ describe("plan constants and inference", () => {
     });
     // Visionary shares Ultra's usage buckets (only API credits differ).
     expect(PLAN_BUCKET_TOTALS.visionary).toEqual(PLAN_BUCKET_TOTALS.ultra);
-    expect(PLAN_SIZES_UNITS.basic).toBe(100);
-    expect(PLAN_SIZES_UNITS.plus).toBe(200);
-    expect(PLAN_SIZES_UNITS.ultra).toBe(1000);
+    // The STATIC snapshot is fallback-only now; a live catalog feed
+    // overrides it without a code change (rescale-proof detection).
+    const rows = extractCatalogTotals({
+      Plans: [
+        {
+          Name: "lumoultra2026",
+          Entitlements: [
+            { Name: "lumo-lite-model-daily-messages", Quantity: 2000 },
+            { Name: "lumo-max-model-daily-messages", Quantity: 1000 },
+            { Name: "lumo-weekly-images", Quantity: 200 },
+          ],
+        },
+        { Name: "lumobiz2025", Entitlements: [] },
+      ],
+      Addons: [],
+    });
+    expect(rows.ultra).toEqual({ lite: 2000, max: 1000, images: 200 });
+    expect(rows.visionary).toBeUndefined(); // not present in this payload
+    // Feed the tracker and confirm detection follows the live rows
+    // (2000 lite would not fit the static ultra row).
+    feedPlanCatalogTotals(rows);
+    expect(
+      detectPlanFromEntitlements({
+        lite: 2000,
+        max: 1000,
+        images: 200,
+        hasOtherProducts: false,
+      }),
+    ).toBe("ultra");
   });
 
   it("infers the largest fitting plan from an observed maximum", () => {
@@ -367,11 +370,13 @@ describe("plan constants and inference", () => {
     const snap = t.snapshot("a1");
     expect(snap.buckets.max.denominator).toBeNull();
     expect(snap.buckets.max.plan).toBeNull();
-    // Observations establish the learned high-water mark...
+    // Observations establish the learned high-water mark, but percent
+    // stays honest-null until the official total arrives: the
+    // high-water mark is a lower bound, never a denominator.
     t.observe("a1", { max: 100 });
     const after = t.snapshot("a1");
-    expect(after.buckets.max.percent).toBe(100);
-    // ...until the official total takes over.
+    expect(after.buckets.max.percent).toBeNull();
+    // The official total takes over as the only percent basis.
     t.observeOfficialTotals("a1", { max: 1000 });
     expect(t.snapshot("a1").buckets.max.percent).toBe(10);
   });
@@ -398,11 +403,11 @@ describe("official totals and plan-aware denominators", () => {
   it("official totals floor every bucket equally", () => {
     const t = makeTracker();
     t.observe("a1", { max: 335, lite: 999, images: 137 });
-    // Without an official total the denominator is the learned max, so
-    // percent lies at 100 until the explorer feeds Proton's own
-    // quantities.
+    // Without an official total percent stays null (honest unknown):
+    // the learned high-water mark is a lower bound, so remaining/maxObserved
+    // would lie at 100 on a partially spent account (the fresh-login bug).
     const buggy = t.snapshot("a1");
-    expect(buggy.buckets.max.percent).toBe(100); // 335/335 observed
+    expect(buggy.buckets.max.percent).toBeNull(); // unknown, not 335/335
     // The official total heals it: 335/1000 = 34%
     t.observeOfficialTotals("a1", { max: 1000, lite: 1000, images: 200 });
     const fixed = t.snapshot("a1");
@@ -472,6 +477,17 @@ describe("plan auto-detection from official entitlements", () => {
         hasOtherProducts: false,
       }),
     ).toBe("basic");
+    // Detection keys on MAX (ultra.max=1000, unchanged by the chain);
+    // a rescaled HELD lite (core/v5/entitlements reports 2000 while
+    // max stays 1000) must not break tier recognition.
+    expect(
+      detectPlanFromEntitlements({
+        lite: 2000,
+        max: 1000,
+        images: 200,
+        hasOtherProducts: true,
+      }),
+    ).toBe("visionary");
   });
 
   it("returns null without the message quantities (free or unknown)", () => {
@@ -629,7 +645,6 @@ describe("QuotaTracker — null means no limit (business plans)", () => {
                 updatedAt: 1,
                 depletedAt: null,
                 recoveredAt: null,
-                observedCycleMs: [],
                 maxObserved: 50,
                 officialTotal: null,
                 lockedAt: null,

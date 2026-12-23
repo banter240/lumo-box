@@ -8,6 +8,7 @@
 import { appendFileSync } from "fs";
 import { resolveDataPath } from "../../app/paths.js";
 import { getWebappConfig } from "../../app/config.js";
+import { safeConfig } from "../error-handler.js";
 import type { Request } from "express";
 
 export async function captureChatBody(
@@ -15,13 +16,10 @@ export async function captureChatBody(
   pathname: string,
   req: Request,
 ): Promise<Buffer | undefined> {
-  let enabled = false;
-  try {
-    enabled = getWebappConfig().wireCapture === true;
-  } catch {
-    enabled = false;
+  // The recorder must never fail the proxy: config errors disable it.
+  if (!safeConfig(() => getWebappConfig().wireCapture === true, false)) {
+    return undefined;
   }
-  if (!enabled) return undefined;
   if (method !== "POST" || !pathname.endsWith("/chat/completions")) {
     return undefined;
   }

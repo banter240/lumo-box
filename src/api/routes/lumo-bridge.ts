@@ -25,6 +25,7 @@ import { logger } from "../../app/logger.js";
 import { insertAfterHead } from "../../webapp/head-inject.js";
 import { resolveDataPath, resolveProjectPath } from "../../app/paths.js";
 import { NAV_MOUNT_JS } from "../../webapp/nav-shell.js";
+import { setSSEHeaders } from "./shared.js";
 import { ConnectorRegistry } from "../../connectors/registry.js";
 import { SkillCache } from "../../skills/skill-cache.js";
 import type {
@@ -96,9 +97,11 @@ class Bridge {
           conversation_id: request.conversationId ?? null,
         }),
     );
-    // Saved MCP servers become live connectors. Registration is fire-and-
-    // forget: a server that fails to connect still registers with its cached
-    // tools and an error manifest (desktop behavior).
+    // Saved MCP servers become live connectors. Upstream first migrates
+    // legacy endpoints inside build_mcp_connectors (Atlassian v1 OAuth →
+    // v2) and persists the rewritten list; the boot server owns the file
+    // here, so migrateBootServers() rewrites it before this runs. Without
+    // the addon the file passes through as-is.
     for (const server of readMcpServersFile()) {
       void registry.registerMcp(server).catch((error: unknown) => {
         logger.warn(
@@ -116,6 +119,48 @@ class Bridge {
 
   removeClient(client: SseClient): void {
     this.clients.delete(client);
+  }
+
+  /**
+   * Upstream runs migrate_legacy_endpoints inside build_mcp_connectors,
+   * rewriting saved servers on deprecated endpoints (Atlassian v1 OAuth)
+   * before they become connectors. The embedding owns mcp_servers.json,
+   * so rewrite the file here; build() then registers the migrated list.
+   * Failures leave the file untouched — the next boot retries, matching
+   * upstream's "will retry migration" behavior.
+   */
+  async migrateBootServers(): Promise<void> {
+    const registry = this.sync();
+    try {
+      const outcome = await registry.migrateMcpServers(readMcpServersFile());
+      if (outcome.migrated.length > 0) {
+        writeMcpServersFile(outcome.servers as Record<string, unknown>[]);
+        // build() registered the pre-migration list synchronously;
+        // replace-or-append semantics let the migrated definitions
+        // take over their slots (upstream: "reconnect required").
+        for (const server of outcome.servers as Record<string, unknown>[]) {
+          const id = String(server.id ?? "");
+          if (outcome.migrated.includes(id)) {
+            void registry.registerMcp(server).catch((error: unknown) => {
+              logger.warn(
+                { serverId: id, error },
+                "bridge: migrated mcp connector registration failed",
+              );
+            });
+          }
+        }
+        for (const id of outcome.migrated) {
+          logger.info(
+            { serverId: id },
+            "bridge: mcp server moved to the current endpoint",
+          );
+        }
+      }
+    } catch (error) {
+      // Older addons without migrateMcpServers, or degraded boot: the
+      // saved list registers as-is; retry happens on the next boot.
+      logger.debug({ error }, "bridge: mcp endpoint migration unavailable");
+    }
   }
 
   broadcast(event: string, data: unknown): void {
@@ -295,6 +340,9 @@ interface BridgeOptions {
 export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
   const readConfig = options.config ?? getConnectorsConfig;
   const bridge = new Bridge(readConfig);
+  // Endpoint migration must land before the first registration wave:
+  // fire-and-forget, upstream-style (rewrites retry on the next boot).
+  void bridge.migrateBootServers();
   const router = Router();
   // Share the live registry (sync() rebuilds on config change): the API
   // skill executor must pass through the SAME approval gate as the webapp.
@@ -551,15 +599,15 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
     },
     save_app_settings: (args, ctx) => {
       // Filesystem roots, write mode and bash enablement are host-only
-      // decisions (HOST_ONLY_PATHS regime): a webapp session must not be able
-      // to arm filesystem/bash remotely (security audit F3 — /v1/config PUT
-      // gates exactly these paths; this bridge command was the side door).
-      // Local requests (the host editing settings) stay unrestricted.
+      // decisions (HOST_ONLY_PATHS regime): a webapp session must not be
+      // able to arm filesystem/bash remotely; /v1/config gates exactly the
+      // same paths. Local requests (the host editing settings) stay
+      // unrestricted.
       const s = (args.settings ?? {}) as Record<string, unknown>;
       // SSOT: a setting key is security-relevant exactly when it maps to a
       // host-only config path (host-only-config.ts) — the same regime that
       // gates /v1/config writes. New protected settings only need an entry
-      // there, not a second hardcoded list here (audit F3).
+      // there, not a second hardcoded list here.
       const wantsSecuritySettings = Object.keys(s).some((key) =>
         isHostOnlySettingKey(key),
       );
@@ -694,9 +742,8 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
     },
     export_pdf: () => ({ status: "cancelled" }),
     // ── Multi-account (nav-rail switcher, auth.multiAccount.enabled) ──
-    // Desktop stubs became real here: the nav-rail switcher lists the
-    // stored accounts and switches through the same activate path as
-    // the /auth page (store.activate -> applyVaultAuth -> broadcast).
+    // The nav-rail switcher lists the stored accounts and switches
+    // through the same activate path as the /auth page.
     // account-identity.ts ALSO calls set_active_account (userId) after
     // resolving the app's own login; ids differ from user ids, so an
     // unknown argument is ignored rather than treated as an error.
@@ -840,10 +887,8 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
   // resolving against /lumo-bridge/settings/; Express matches /settings
   // with optional trailing slash, hence the explicit check. The wildcard
   // route does not match an empty rest path, so serve the page here.
-  // Temporarily disabled: most of this page controls desktop-only
-  // affordances (autostart, shortcuts, OS notifications) that do nothing
-  // behind the proxy. Kept compilable for when Proton ships features here
-  // worth exposing; flip the flag to bring the routes back.
+  // Disabled while the page only exposes desktop-only affordances; flip
+  // the flag to bring the routes back.
   const settingsPageEnabled = false;
   if (settingsPageEnabled) {
     router.get("/settings", (req, res) => {
@@ -888,8 +933,7 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
   // The sidebar mount as an EXTERNAL script. It must not ride inside the
   // proxied page as an inline <script> (nor as script text set from the
   // injector): the app's retargeted CSP allows only 'self' (+ one upstream
-  // hash) for scripts, so inline mounts are silently blocked and the docked
-  // sidebar degrades to an empty host div — the "empty grey bar". Serving
+  // hash) for scripts, so inline mounts are silently blocked. Serving
   // the SAME NAV_MOUNT_JS string the lumo_box pages embed inline keeps
   // nav-shell.ts the SSOT; same origin/path family as inject.js means the
   // identical policy entry that admits the injector admits the mount.
@@ -902,12 +946,8 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
 
   // Tauri event stream: upstream event names and payload shapes only.
   router.get("/events", (req, res) => {
-    res.writeHead(200, {
-      "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    });
+    setSSEHeaders(res, true);
+    res.writeHead(200);
     res.flushHeaders();
     res.write(":\n\n");
     const client: SseClient = {

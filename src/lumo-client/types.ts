@@ -13,9 +13,21 @@ export type {
   Turn,
 } from "@lumo/lib/lumo-api-client/index.js";
 
-export { Role } from "@lumo/types-api.js";
+import type { Turn } from "@lumo/lib/lumo-api-client/index.js";
+import { Role } from "@lumo/types-api.js";
+
+export { Role };
 
 export const TOOL_RESULT_PREFIX = "[Tool Result:";
+
+/** Legacy-mode tool-result content: a user turn wrapping the prefixed
+ * tool output (native wire turns use Role.ToolResult instead). */
+export function isToolResultContent(turn: Turn): boolean {
+  return (
+    turn.role === Role.User &&
+    (turn.content ?? "").trimStart().startsWith(TOOL_RESULT_PREFIX)
+  );
+}
 import type { ToolName } from "@lumo/lib/lumo-api-client/index.js";
 import type { FunctionTool } from "../proton/chat-completions-body.js";
 // Local-only types
@@ -98,6 +110,12 @@ export interface DecryptedSessionBlob {
 export interface ParsedToolCall {
   name: string;
   arguments: Record<string, unknown>;
+  /**
+   * Upstream parity (PendingClientToolCall.id): the OpenAI call id the frame
+   * carried, when present. Announce + dispatch share it; the dedup in
+   * NativeToolCallProcessor collapses them.
+   */
+  id?: string;
 }
 
 /**
@@ -204,6 +222,10 @@ export interface LumoClientOptions {
    * (upstream requestCalibration.ts, keyed by conversationId). Drives
    * budget-driven compaction; without it the legacy window heuristic runs. */
   conversationId?: string;
+  /** Pacer lane for per-account pacing (bucket routing): each serving
+   * account is paced as its own human identity. Undefined = default
+   * lane (classic single-active behavior). */
+  pacerLane?: string;
 }
 
 /** Result from a chat request. */

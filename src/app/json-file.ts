@@ -16,9 +16,17 @@ export function readJsonFile<T>(path: string, fallback: T): T {
   }
 }
 
-export function writeJsonFileAtomic(path: string, data: unknown): void {
+/**
+ * Atomic JSON write: tmp file + rename. Optional file mode (e.g. 0o600)
+ * applied to the tmp file before the rename, so the final file keeps it.
+ */
+export function writeJsonFileAtomic(
+  path: string,
+  data: unknown,
+  mode?: number,
+): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2));
+  writeFileSync(tmp, JSON.stringify(data, null, 2), mode ? { mode } : {});
   renameSync(tmp, path);
 }

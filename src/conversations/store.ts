@@ -21,12 +21,12 @@ import { getMetrics } from "../app/metrics.js";
 import type { AssistantMessageData, Turn } from "../lumo-client/types.js";
 
 import {
+  appendAssistantResponseImpl,
   appendAssistantToolCallsImpl,
+  appendMessagesImpl,
+  appendUserMessageImpl,
   createFromTurnsImpl,
   effectiveSaveTitle,
-  findAppendableMessages,
-  lastMessageId,
-  persistableRole,
   semanticIdFor,
   serializeToolCall,
   turnsFromMessages,
@@ -262,94 +262,46 @@ export class ConversationStore {
   appendMessages(id: ConversationId, incoming: MessageForStore[]): Message[] {
     const convState = this.getOrCreate(id);
 
-    // Find new messages (validate continuation, dedupe)
-    const newMessages = findAppendableMessages(
-      id,
-      incoming,
-      convState.messages,
-    );
-    if (newMessages.length === 0) {
-      return [];
-    }
-
-    // Convert to Message format and dispatch to Redux
-    const now = new Date();
-    let parentId = lastMessageId(convState.messages);
-
-    const addedMessages: Message[] = [];
-
-    for (const msg of newMessages) {
-      const messageId = randomUUID();
-      const persistRole = persistableRole(msg.role);
-      const semanticId = semanticIdFor(persistRole, msg.content, msg.id);
-
-      // Store semanticId in map for later retrieval
-      this.semanticIdMap.set(messageId, semanticId);
-
-      // Dispatch to Redux
-      this.store.dispatch(
-        addMessage({
-          id: messageId,
-          conversationId: id,
-          createdAt: now.toISOString(),
-          role: persistRole,
-          parentId,
-          status: "succeeded",
-        }),
-      );
-
-      // If there's content, finish the message with it
-      if (msg.content) {
-        this.store.dispatch(
-          finishMessage({
-            messageId,
-            conversationId: id,
-            spaceId: this.spaceId,
-            content: msg.content,
-            status: "succeeded",
-            role: persistRole,
-          }),
-        );
-      }
-
-      // Request push to server
-      this.store.dispatch(pushMessageRequest({ id: messageId }));
-
-      const message: Message = {
-        id: messageId,
-        conversationId: id,
-        createdAt: now.toISOString(),
-        role: persistRole,
-        parentId,
-        status: "succeeded",
-        content: msg.content,
-        semanticId,
-      };
-
-      addedMessages.push(message);
-      parentId = messageId;
-    }
-
-    this.notifyDirty();
-
-    // Track metrics
-    const metrics = getMetrics();
-    if (metrics) {
-      for (const msg of addedMessages) {
-        metrics.messagesTotal.inc({ role: msg.role });
-      }
-    }
-
-    logger.debug(
+    return appendMessagesImpl(
       {
+        store: this,
         conversationId: id,
-        addedCount: addedMessages.length,
-        totalCount: convState.messages.length + addedMessages.length,
-      },
-      "Appended messages",
-    );
+        messages: convState.messages,
+        persist: (message) => {
+          this.semanticIdMap.set(message.id, message.semanticId!);
 
-    return addedMessages;
+          this.store.dispatch(
+            addMessage({
+              id: message.id,
+              conversationId: id,
+              createdAt: message.createdAt,
+              role: message.role,
+              parentId: message.parentId,
+              status: "succeeded",
+            }),
+          );
+
+          if (message.content) {
+            this.store.dispatch(
+              finishMessage({
+                messageId: message.id,
+                conversationId: id,
+                spaceId: this.spaceId,
+                content: message.content,
+                status: "succeeded",
+                role: message.role,
+              }),
+            );
+          }
+
+          this.store.dispatch(pushMessageRequest({ id: message.id }));
+
+          this.notifyDirty();
+          return message.id;
+        },
+      },
+      incoming,
+    );
   }
 
   /**
@@ -361,83 +313,51 @@ export class ConversationStore {
     status: "succeeded" | "failed" = "succeeded",
     semanticId?: string,
   ): Message {
-    const convState = this.getOrCreate(id);
-    const now = new Date();
     const messageId = randomUUID();
-    const effectiveSemanticId = semanticIdFor(
-      Role.Assistant,
-      messageData.content,
+    const now = new Date();
+    const message = appendAssistantResponseImpl(
+      {
+        store: this,
+        conversationId: id,
+        messages: this.storedMessages(id),
+        persist: (msg) => {
+          this.semanticIdMap.set(messageId, msg.semanticId!);
+          this.store.dispatch(
+            addMessage({
+              id: messageId,
+              conversationId: id,
+              createdAt: msg.createdAt,
+              role: Role.Assistant,
+              parentId: msg.parentId,
+              status,
+            }),
+          );
+          this.store.dispatch(
+            finishMessage({
+              messageId,
+              conversationId: id,
+              spaceId: this.spaceId,
+              content: messageData.content,
+              status,
+              role: Role.Assistant,
+            }),
+          );
+          this.store.dispatch(pushMessageRequest({ id: messageId }));
+          this.notifyDirty();
+          this.store.dispatch(
+            updateConversationStatus({
+              id,
+              status: ConversationStatus.COMPLETED,
+            }),
+          );
+          return messageId;
+        },
+      },
+      messageData,
+      status,
       semanticId,
     );
-
-    // Store semanticId in map for later retrieval
-    this.semanticIdMap.set(messageId, effectiveSemanticId);
-
-    const lastMessage = convState.messages[convState.messages.length - 1];
-    const parentId = lastMessage?.id;
-
-    // Dispatch to Redux
-    this.store.dispatch(
-      addMessage({
-        id: messageId,
-        conversationId: id,
-        createdAt: now.toISOString(),
-        role: Role.Assistant,
-        parentId,
-        status,
-      }),
-    );
-
-    this.store.dispatch(
-      finishMessage({
-        messageId,
-        conversationId: id,
-        spaceId: this.spaceId,
-        content: messageData.content,
-        status,
-        role: Role.Assistant,
-      }),
-    );
-
-    // Request push to server
-    this.store.dispatch(pushMessageRequest({ id: messageId }));
-
-    this.notifyDirty();
-
-    // Update conversation status
-    this.store.dispatch(
-      updateConversationStatus({
-        id,
-        status: ConversationStatus.COMPLETED,
-      }),
-    );
-
-    const message: Message = {
-      id: messageId,
-      conversationId: id,
-      createdAt: now.toISOString(),
-      role: Role.Assistant,
-      parentId,
-      status,
-      content: messageData.content,
-      toolCall: messageData.toolCall,
-      toolResult: messageData.toolResult,
-      semanticId: effectiveSemanticId,
-    };
-
-    getMetrics()?.messagesTotal.inc({ role: Role.Assistant });
-
-    logger.debug(
-      {
-        conversationId: id,
-        messageId,
-        contentLength: messageData.content.length,
-        hasToolCall: !!messageData.toolCall,
-        hasToolResult: !!messageData.toolResult,
-      },
-      "Appended assistant response",
-    );
-
+    this.semanticIdMap.set(messageId, message.semanticId!);
     return message;
   }
 
@@ -455,66 +375,51 @@ export class ConversationStore {
    * Append a single user message (CLI mode)
    */
   appendUserMessage(id: ConversationId, content: string): Message {
-    const convState = this.getOrCreate(id);
-    const now = new Date();
     const messageId = randomUUID();
-    const semanticId = semanticIdFor(Role.User, content);
-
-    // Store semanticId in map for later retrieval
-    this.semanticIdMap.set(messageId, semanticId);
-
-    const lastMessage = convState.messages[convState.messages.length - 1];
-    const parentId = lastMessage?.id;
-
-    // Dispatch to Redux
-    this.store.dispatch(
-      addMessage({
-        id: messageId,
-        conversationId: id,
-        createdAt: now.toISOString(),
-        role: Role.User,
-        parentId,
-        status: "succeeded",
-      }),
-    );
-
-    this.store.dispatch(
-      finishMessage({
-        messageId,
-        conversationId: id,
-        spaceId: this.spaceId,
-        content,
-        status: "succeeded",
-        role: Role.User,
-      }),
-    );
-
-    // Request push to server
-    this.store.dispatch(pushMessageRequest({ id: messageId }));
-
-    this.notifyDirty();
-
-    const message: Message = {
-      id: messageId,
-      conversationId: id,
-      createdAt: now.toISOString(),
-      role: Role.User,
-      parentId,
-      status: "succeeded",
-      content,
-      semanticId,
-    };
-
-    logger.debug(
+    const now = new Date();
+    const message = appendUserMessageImpl(
       {
+        store: this,
         conversationId: id,
-        messageId,
-        contentLength: content.length,
+        messages: this.storedMessages(id),
+        persist: (msg) => {
+          this.semanticIdMap.set(messageId, msg.semanticId!);
+          this.store.dispatch(
+            addMessage({
+              id: messageId,
+              conversationId: id,
+              createdAt: msg.createdAt,
+              role: Role.User,
+              parentId: msg.parentId,
+              status: "succeeded",
+            }),
+          );
+          this.store.dispatch(
+            finishMessage({
+              messageId,
+              conversationId: id,
+              spaceId: this.spaceId,
+              content,
+              status: "succeeded",
+              role: Role.User,
+            }),
+          );
+          this.store.dispatch(pushMessageRequest({ id: messageId }));
+          this.notifyDirty();
+          return messageId;
+        },
       },
-      "Appended user message",
+      content,
     );
-
+    this.semanticIdMap.set(messageId, message.semanticId!);
     return message;
+  }
+
+  /** Live view of the currently stored messages for chaining parents. */
+  private storedMessages(id: ConversationId): Message[] {
+    return Object.values(
+      selectMessagesByConversationId(id)(this.store.getState()),
+    ).map((m) => fromUpstreamMessage(m, id, this.semanticIdMap));
   }
 
   /**

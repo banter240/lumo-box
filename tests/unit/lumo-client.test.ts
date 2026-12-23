@@ -209,8 +209,8 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
   });
 
   describe("output-cap guard (16384 completion-token per-turn server cap)", () => {
-    // Wire shape observed in production (slot-3023, 2026-12-12): the
-    // server ends a generation at exactly 16384 completion_tokens with
+    // Wire shape: the server ends a generation at exactly 16384
+    // completion_tokens with
     // reasoning_tokens >= 16331 and 0-162 chars of visible reply.
     // The cap counts ALL output of the turn — reasoning, visible text
     // and tool-call arguments.
