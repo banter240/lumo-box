@@ -523,7 +523,11 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
           : JSON.stringify(valueFor(field)) === JSON.stringify(field.defaultValue);
         const over = field.kind !== 'secret' && !current ? '<span class="over">changed</span>' : '';
         const bool = field.kind === 'boolean' ? ' bool' : '';
-        const dep = field.dependsOn ? ' dependent' : '';
+        // Indent only when the parent row is rendered in this same block:
+        // a parent in another category (e.g. pacing.enabled under Spacing)
+        // is not visually above the child, so indenting would imply a
+        // parent-child pair that is not on screen.
+        const dep = field.dependsOn && list.some(f => f.path === field.dependsOn) ? ' dependent' : '';
         html += '<div class="row' + bool + dep + (visible ? '' : ' hidden-field') + '" data-row="' + field.path + '"' + (visible ? '' : ' style="display:none;"') + '>';
         html += '<div class="title">' + escText(field.label) + ' ' + over + '</div>';
         html += '<p class="desc">' + escText(field.hint || '') + '</p>';

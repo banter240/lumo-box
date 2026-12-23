@@ -183,18 +183,15 @@ const FS_SEARCH_SCHEMA = {
 
 /** Whether fs_search synthesis is on for this request: native mode AND both
  * OpenCode targets (glob+grep) actually advertised — a promise of
- * `mode:"content"` routing needs grep to be there. No config knob: the
- * desktop's unified search is part of the same wire translation as the four
- * renames, and `filesystem__fs_search` is offered exactly when its targets
- * are (auto, always). A client that already advertises a tool with that
- * name keeps it — no duplicate is synthesized. */
+ * `mode:"content"` routing needs grep to be there. Part of the same desktop
+ * wire translation as the four renames: offered exactly when its targets
+ * are present and `desktop.aliases` is on. A client that already advertises
+ * a tool with that name keeps it — no duplicate is synthesized. */
 export function fsSearchEnabled(
   tools: readonly ClientToolLike[] | undefined,
 ): boolean {
-  if (!isNativeToolMode()) return false;
-  const names = new Set(
-    (tools ?? []).map((t) => t?.function?.name ?? t?.name),
-  );
+  if (!isNativeToolMode() || !desktopAliasesEnabled()) return false;
+  const names = new Set((tools ?? []).map((t) => t?.function?.name ?? t?.name));
   if (names.has(DESKTOP_FS_SEARCH)) return false;
   return names.has("glob") && names.has("grep");
 }
@@ -240,7 +237,10 @@ export function buildDesktopAliasReverseMap(
     tools.map((t) => t?.function?.name ?? t?.name).filter(Boolean),
   );
   const fsSearchRoutable =
-    names.has(DESKTOP_FS_SEARCH) && names.has("glob") && names.has("grep");
+    aliasesOn &&
+    names.has(DESKTOP_FS_SEARCH) &&
+    names.has("glob") &&
+    names.has("grep");
   for (const tool of tools) {
     const wireName = tool?.function?.name;
     if (!wireName) continue;
@@ -251,7 +251,8 @@ export function buildDesktopAliasReverseMap(
       // never be rewritten to read/shell.
       const origin = desktopAliasedFrom(tool);
       const internal = DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE.get(wireName);
-      if (origin && internal && origin === internal) map.set(wireName, internal);
+      if (origin && internal && origin === internal)
+        map.set(wireName, internal);
     }
     // fs_search is routable to glob/grep only when both targets are part of
     // the request; a client-owned tool of that name without the targets
@@ -308,9 +309,7 @@ export function translateDesktopArgs(wireName: string, args: unknown): unknown {
  * a client tool that genuinely bears a desktop wire name (Lumo Code's own
  * `filesystem__fs_read`, `bash__run`) is indistinguishable from a renamed
  * one and would be wrongly mapped back. */
-export const DESKTOP_ALIASED_FROM: unique symbol = Symbol(
-  "desktopAliasedFrom",
-);
+export const DESKTOP_ALIASED_FROM: unique symbol = Symbol("desktopAliasedFrom");
 
 /** Internal name a tool was desktop-renamed FROM, or undefined when the tool
  * arrived with its wire name already (not produced by the alias). */
@@ -321,12 +320,12 @@ export function desktopAliasedFrom(tool: unknown): string | undefined {
 }
 
 /** Config gate for the four exact renames: `customTools.desktop.aliases`
- * (`on` default, `off` disables). Read defensively because tests may call
+ * (`off` default, `on` enables). Read defensively because tests may call
  * this without server config initialized. */
 export function desktopAliasesEnabled(): boolean {
   try {
     const setting = getCustomToolsConfig().desktop?.aliases;
-    return setting !== "off";
+    return setting === "on";
   } catch {
     return false;
   }
@@ -357,7 +356,11 @@ export function maybeApplyDesktopAlias(
     changed = true;
     return {
       ...tool,
-      function: { ...tool.function, name: desktop, [DESKTOP_ALIASED_FROM]: wireName },
+      function: {
+        ...tool.function,
+        name: desktop,
+        [DESKTOP_ALIASED_FROM]: wireName,
+      },
     };
   });
   // Synthesize the desktop's unified search tool when its two OpenCode

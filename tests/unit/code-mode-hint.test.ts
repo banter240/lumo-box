@@ -131,11 +131,9 @@ describe("prepareToolsAndInstructions schema-channel enrichment", () => {
     expect(exec?.function.description).toContain(
       CODE_MODE_EXECUTOR_DESCRIPTION_ADDON,
     );
-    // Desktop alias renames read→filesystem__fs_read on the wire (native
-    // mode via config.defaults.yaml); look it up under its wire name.
-    const read = prepared.tools!.find(
-      (t) => t.function.name === "filesystem__fs_read",
-    );
+    // Desktop aliases are off by default (config.defaults.yaml), so the
+    // wire keeps the client's own tool name.
+    const read = prepared.tools!.find((t) => t.function.name === "read");
     expect(read?.function.description).toBe("read tool");
     // clientTools mirror carries the enriched description too
     const execMirror = prepared.clientTools!.find(

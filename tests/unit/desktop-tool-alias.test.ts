@@ -46,6 +46,7 @@ const nativeCfg = (over: Record<string, unknown> = {}) => ({
   enabled: true,
   prefix: "user:",
   mode: "native",
+  desktop: { aliases: "on" },
   ...over,
 });
 const legacyCfg = () => ({ enabled: true, prefix: "user:", mode: "legacy" });
@@ -436,24 +437,15 @@ describe("desktop alias: announce skip resolves wire names (ghost-call fix)", ()
 
 
 describe("desktop alias: config gates", () => {
-  it("aliases: off — the four renames stay out, fs_search is still synthesized (auto)", () => {
+  it("aliases: off — neither the four renames nor fs_search apply", () => {
     cfgMocks.getCustomToolsConfig.mockReturnValue(
       nativeCfg({ desktop: { aliases: "off" } }),
     );
     const tools = [tool("shell"), tool("read"), tool("grep"), tool("glob")];
     const normalized = normalizeClientTools(tools);
     const names = (normalized ?? []).map((t) => t.function.name);
-    expect(names).toEqual([
-      "shell",
-      "read",
-      "grep",
-      "glob",
-      "filesystem__fs_search",
-    ]);
-    // Only the fs_search self-entry: no reverse map for the four renames.
-    expect([...buildDesktopAliasReverseMap(normalized)]).toEqual([
-      ["filesystem__fs_search", "filesystem__fs_search"],
-    ]);
+    expect(names).toEqual(["shell", "read", "grep", "glob"]);
+    expect([...buildDesktopAliasReverseMap(normalized)]).toEqual([]);
   });
 
   it("fs_search is synthesized whenever glob and grep are both advertised", () => {

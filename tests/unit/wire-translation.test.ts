@@ -32,6 +32,7 @@ const nativeCfg = (over: Record<string, unknown> = {}) => ({
   enabled: true,
   prefix: "user:",
   mode: "native",
+  desktop: { aliases: "on" },
   ...over,
 });
 

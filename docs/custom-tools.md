@@ -94,8 +94,8 @@ server:
 
 Native mode only. The Lumo Desktop advertises its connector tools namespaced as `<connector>__<tool>` (`bash__run`, `filesystem__fs_read`, `filesystem__fs_write`, `filesystem__fs_edit`, `filesystem__fs_search`). Models trained on that surface recognize those names, so the box translates its wire tools to match:
 
-- `aliases: on` (default): client tools `shell`/`read`/`write`/`edit` are advertised as `bash__run`/`filesystem__fs_read`/`filesystem__fs_write`/`filesystem__fs_edit`; inbound calls under those names map back, including snake_case argument repair (`old_string` → `oldString`, …). `off` advertises the client's own names.
-- `filesystem__fs_search` is synthesized automatically whenever the request carries both `glob` and `grep` (routing `mode: "name"` → `glob`, `"content"` → `grep`); there is no separate switch. A client that already sends a tool of that name keeps it untouched unless both targets are present.
+- `aliases: on`: client tools `shell`/`read`/`write`/`edit` are advertised as `bash__run`/`filesystem__fs_read`/`filesystem__fs_write`/`filesystem__fs_edit`; inbound calls under those names map back, including snake_case argument repair (`old_string` → `oldString`, …). `off` (default) advertises the client's own names.
+- `filesystem__fs_search` is synthesized whenever the request carries both `glob` and `grep` while `aliases` is on (routing `mode: "name"` → `glob`, `"content"` → `grep`); there is no separate switch. A client that already sends a tool of that name keeps it untouched unless both targets are present.
 
 Inbound translation is unaffected by `aliases: off`: a desktop reflex name still resolves to the client tool when that tool is part of the request.
 
