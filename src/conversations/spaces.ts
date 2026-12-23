@@ -31,7 +31,7 @@ export function findOrCreateSpace(store: LumoStore, projectName: string): SpaceI
   );
 
   for (const space of spaces) {
-    if (space.isProject && space.projectName === projectName) {
+    if (space.spaceType === SpaceType.Project && space.projectName === projectName) {
       logger.info(
         {
           spaceId: space.id,
@@ -55,7 +55,6 @@ export function findOrCreateSpace(store: LumoStore, projectName: string): SpaceI
     createdAt: now,
     updatedAt: now,
     spaceKey,
-    isProject: true,
     projectName,
   };
 

@@ -1,4 +1,4 @@
-import type {Base64, EncryptedData} from '../../types';
+import type { Base64, EncryptedData } from '../../types';
 
 export type SkillId = string;
 type SkillAssetId = string;

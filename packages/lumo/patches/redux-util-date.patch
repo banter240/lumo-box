@@ -1,8 +1,7 @@
-Description: Node.js-adapted util/date.ts (drop UI-only i18n helpers)
+Description: Drop formatShortDate (needs @proton/shared i18n/date helpers not vendored)
 Origin: vendor
+Author: lumo-box
 ---
- util/date.ts | 0 +
- 1 file changed
 
 diff --git a/util/date.ts b/util/date.ts
 --- a/util/date.ts

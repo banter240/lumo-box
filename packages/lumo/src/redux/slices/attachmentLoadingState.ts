@@ -1,25 +1,47 @@
-/**
- * Attachment loading state stub for Node.js
- *
- * The browser version tracks loading states for UI.
- * For lumo-tamer, we stub this with a minimal implementation.
- */
+import { createAction, createReducer, isAnyOf } from '@reduxjs/toolkit';
 
-import { createAction, createReducer } from '@reduxjs/toolkit';
+import type { AttachmentId } from '../../types';
+import { addAttachment, deleteAllAttachments, upsertAttachment } from './core/attachments';
 
-export type AttachmentLoadingStateMap = Record<string, unknown>;
+type AttachmentLoadingStateEntry = {
+    loading: boolean;
+    error?: string;
+    deleted?: true;
+};
+
+export type AttachmentLoadingStateMap = {
+    [id: AttachmentId]: AttachmentLoadingStateEntry;
+};
+
+// Actions
+export const setAttachmentLoading = createAction<AttachmentId>('lumo/attachmentLoadingState/setLoading');
+export const setAttachmentError = createAction<{ id: AttachmentId; error: string }>(
+    'lumo/attachmentLoadingState/setError'
+);
+export const setAttachmentDeleted = createAction<AttachmentId>('lumo/attachmentLoadingState/setDeleted');
+export const clearAttachmentLoading = createAction<AttachmentId>('lumo/attachmentLoadingState/clearLoading');
 
 const initialState: AttachmentLoadingStateMap = {};
 
-// Stub actions (no-op for Node.js)
-// Accept both `id` and `attachmentId` for compatibility with saga calls
-export const setAttachmentLoading = createAction<string>('attachmentLoadingState/setLoading');
-export const setAttachmentError = createAction<{ id: string; error: string }>('attachmentLoadingState/setError');
-export const clearAttachmentLoading = createAction<string>('attachmentLoadingState/clearLoading');
-
-export const attachmentLoadingStateReducer = createReducer(initialState, (builder) => {
+export const attachmentLoadingStateReducer = createReducer<AttachmentLoadingStateMap>(initialState, (builder) => {
     builder
-        .addCase(setAttachmentLoading, (state) => state)
-        .addCase(setAttachmentError, (state) => state)
-        .addCase(clearAttachmentLoading, (state) => state);
+        .addCase(setAttachmentLoading, (state, action) => {
+            const id = action.payload;
+            if (!state[id]?.deleted) state[id] = { loading: true };
+        })
+        .addCase(setAttachmentError, (state, action) => {
+            const { id, error } = action.payload;
+            if (!state[id]?.deleted) state[id] = { loading: false, error };
+        })
+        .addCase(setAttachmentDeleted, (state, { payload: id }) => {
+            state[id] = { loading: false, deleted: true };
+        })
+        .addCase(deleteAllAttachments, () => initialState)
+        .addCase(clearAttachmentLoading, (state, action) => {
+            const id = action.payload;
+            if (!state[id]?.deleted) delete state[id];
+        })
+        .addMatcher(isAnyOf(addAttachment, upsertAttachment), (state, { payload: { id } }) => {
+            if (state[id]?.deleted) delete state[id];
+        });
 });

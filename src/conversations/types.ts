@@ -4,13 +4,13 @@
  */
 
 // Import types from upstream @lumo
-import type { ConversationId, MessageId, SpaceId, ProjectSpace, ConversationPriv, MessagePub, ConversationPub, Role } from '@lumo/types.js';
+import type { ConversationId, MessageId, SpaceId, ProjectSpacePriv, ConversationPriv, MessagePub, ConversationPub, Role } from '@lumo/types.js';
 import { ConversationStatus } from '@lumo/types.js';
 import type { RemoteId } from '@lumo/remote/types.ts';
 import type { WireImage } from '@lumo/types-api.js';
 
 // Re-export types for consumers
-export type { ConversationId, MessageId, SpaceId, RemoteId, ProjectSpace, ConversationPriv, MessagePub, ConversationPub };
+export type { ConversationId, MessageId, SpaceId, RemoteId, ProjectSpacePriv, ConversationPriv, MessagePub, ConversationPub };
 
 /** Default title stamped on a freshly created conversation, matching the
  * upstream webapp's initial conversation title. Request-prep compares

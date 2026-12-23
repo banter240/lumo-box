@@ -1,12 +1,14 @@
 import isEqual from 'lodash/isEqual';
-import type {SagaIterator} from 'redux-saga';
-import {call, delay, fork, getContext, put, select, take} from 'redux-saga/effects';
+import type { SagaIterator } from 'redux-saga';
+import { call, delay, fork, getContext, put, select } from 'redux-saga/effects';
 
-import type {AesGcmCryptoKey} from '../../crypto/types';
-import type {DbApi} from '../../indexedDb/db';
-import type {LumoApi, RemoteStatus} from '../../remote/api';
-import {convertConversationToApi, convertNewConversationToApi} from '../../remote/conversion';
-import type {Priority} from '../../remote/scheduler';
+import { MAX_CONVERSATIONS_PER_SPACE } from '../../constants/limits';
+import type { AesGcmCryptoKey } from '../../crypto/types';
+import type { DbApi } from '../../indexedDb/db';
+import { getConversationsEligibleForDeletion } from '../../layouts/sidepanel/helpers';
+import type { LumoApi, RemoteStatus } from '../../remote/api';
+import { convertConversationToApi, convertNewConversationToApi } from '../../remote/conversion';
+import type { Priority } from '../../remote/scheduler';
 import type {
     GetConversationRemote,
     IdMapEntry,
@@ -15,44 +17,60 @@ import type {
     RemoteId,
     ResourceType,
 } from '../../remote/types';
-import {deserializeConversation, serializeConversation} from '../../serialization';
-import {
-    cleanConversation,
-    cleanSerializedConversation,
-    type Conversation,
-    type ConversationId,
-    type DeletedConversation,
-    getSpaceDek,
-    type SerializedConversation,
-    type Space,
+import { deserializeConversation, serializeConversation } from '../../serialization';
+import type {
+    Conversation,
+    ConversationId,
+    DeletedConversation,
+    SerializedConversation,
+    Space,
+    SpaceId,
 } from '../../types';
-import {selectConversationById, selectRemoteIdFromLocal, selectSpaceByConversationId} from '../selectors';
+import { SpaceType, cleanConversation, cleanSerializedConversation, getSpaceDek } from '../../types';
+import { mergeConversationFromRemote } from '../../util/conversationTitle';
 import {
+    selectConversationById,
+    selectConversationsBySpaceId,
+    selectRemoteIdFromLocal,
+    selectSpaceByConversationId,
+    selectSpaceById,
+} from '../selectors';
+import { conversationPullSettled, conversationPullStarted } from '../slices/conversationPullState';
+import {
+    type ExpireConversationsRequest,
+    type PullConversationRequest,
+    type PushConversationFailure,
+    type PushConversationRequest,
+    type PushConversationSuccess,
     addConversation,
     deleteConversation,
+    locallyDeleteConversationFromLocalRequest,
     locallyDeleteConversationFromRemoteRequest,
     locallyRefreshConversationFromRemoteRequest,
     pullConversationFailure,
-    type PullConversationRequest,
     pullConversationSuccess,
-    type PushConversationFailure,
     pushConversationFailure,
     pushConversationNeedsRetry,
     pushConversationNoop,
-    type PushConversationRequest,
     pushConversationRequest,
-    type PushConversationSuccess,
     pushConversationSuccess,
 } from '../slices/core/conversations';
-import { conversationPullSettled, conversationPullStarted } from '../slices/conversationPullState';
-import {addIdMapEntry} from '../slices/core/idmap';
-import {locallyRefreshMessageFromRemoteRequest} from '../slices/core/messages';
-import type {LumoState} from '../store';
-import {waitForMapping} from './idmap';
-import {callWithRetry, ClientError, isClientError, RETRY_PUSH_EVERY_MS} from './index';
-import {considerRequestingFullMessage} from './messages';
-import { isLimitReachedError, reportLocalSaveFailure } from './sagaErrors';
-import {waitForSpace} from './spaces';
+import { addIdMapEntry } from '../slices/core/idmap';
+import { locallyRefreshMessageFromRemoteRequest } from '../slices/core/messages';
+import { locallyDeleteSpaceFromLocalRequest } from '../slices/core/spaces';
+import { addResourceLimitError } from '../slices/meta/errors';
+import type { LumoState } from '../store';
+import { considerRequestingFullMessage } from './conversationMessageCoordination';
+import { waitForMapping } from './idmap';
+import {
+    ClientError,
+    RETRY_PUSH_EVERY_MS,
+    callWithRetry,
+    isClientError,
+    isLimitReachedError,
+    reportLocalSaveFailure,
+} from './sagaErrors';
+import { waitForSpace } from './spaces';
 
 /*** helpers ***/
 
@@ -99,23 +117,7 @@ function* clearDirtyIfUnchanged(serializedConversation: SerializedConversation):
     }
 }
 
-export function* waitForConversation(localId: LocalId): SagaIterator<Conversation> {
-    const type = 'conversation';
-    console.log(`Saga triggered: waitForConversation: ${type} ${localId}`);
-    const mapped: Conversation | undefined = yield select(selectConversationById(localId));
-    if (mapped) {
-        console.log(`waitForConversation: requested ${type} ${localId} -> found immediately, returning value`);
-        return mapped;
-    }
-    console.log(`waitForConversation: requested ${type} ${localId} -> not ready, waiting`);
-    const { payload: resource }: ReturnType<typeof addConversation> = yield take(
-        (a: any) => a.type === addConversation.type && a.payload.id === localId
-    );
-    console.log(`waitForConversation: requested ${type} ${localId} -> now available, returning value ${resource}`);
-    return resource;
-}
-
-export function* serializeConversationSaga(
+function* serializeConversationSaga(
     conversation: Conversation,
     spaceDek?: AesGcmCryptoKey
 ): SagaIterator<SerializedConversation> {
@@ -160,22 +162,20 @@ export function* deserializeConversationSaga(
         spaceDek_ = yield call(getSpaceDek, space);
     }
 
-    console.log(`deserializeConversationSaga ${localId}: calling deserializeConversation for remote`);
-    const deserializedRemoteConversation: Conversation | null = yield call(
+    console.log(`deserializeConversationSaga ${localId}: deserializing conversation`);
+    const deserializedConversation: Conversation | null = yield call(
         deserializeConversation,
         serializedConversation,
         spaceDek_
     );
     console.log(
-        `deserializeConversationSaga ${localId}: got deserialized remote conversation result`,
-        deserializedRemoteConversation
+        `deserializeConversationSaga ${localId}: got deserialized conversation result`,
+        deserializedConversation
     );
-    if (!deserializedRemoteConversation) {
-        throw new Error(
-            `deserializeConversationSaga ${localId}: cannot deserialize conversation ${localId} from remote`
-        );
+    if (!deserializedConversation) {
+        throw new Error(`deserializeConversationSaga ${localId}: cannot deserialize conversation ${localId}`);
     }
-    return cleanConversation(deserializedRemoteConversation);
+    return cleanConversation(deserializedConversation);
 }
 
 export function* softDeleteConversationFromRemote({
@@ -260,6 +260,7 @@ function* httpPutConversation(
         const deletedConversation: DeletedConversation = { ...serializedConversation, deleted: true };
         yield put(locallyDeleteConversationFromRemoteRequest(deletedConversation.id));
     }
+    return status;
 }
 
 function* httpDeleteConversation(localId: LocalId, remoteId: RemoteId, priority: Priority): SagaIterator<RemoteStatus> {
@@ -279,10 +280,9 @@ export function* pushConversation({ payload }: { payload: PushConversationReques
     const { id: localId } = payload;
     const priority = payload.priority || 'urgent';
 
-    // Check if phantom chat mode is enabled - if so, skip remote persistence
-    const isGhostChatMode: boolean = yield select((state: LumoState) => state.ghostChat?.isGhostChatMode || false);
-    if (isGhostChatMode) {
-        console.log('pushConversation: Phantom chat mode is enabled, skipping remote persistence');
+    const pendingConversation: Conversation | undefined = yield select(selectConversationById(localId));
+    if (pendingConversation?.ghost) {
+        console.log('pushConversation: Ghost conversation, skipping persistence');
         yield put(pushConversationSuccess(payload));
         return;
     }
@@ -330,21 +330,42 @@ export function* pushConversation({ payload }: { payload: PushConversationReques
 
         // Choose between POST or PUT
         let entry: IdMapEntry | undefined;
+        let status: RemoteStatus = 'ok';
         if (!remoteId) {
             // POST
             entry = yield call(callWithRetry, httpPostConversation, [serializedConversation, priority]);
         } else {
             // PUT
-            yield call(callWithRetry, httpPutConversation, [serializedConversation, remoteId, priority]);
+            status = yield call(callWithRetry, httpPutConversation, [serializedConversation, remoteId, priority]);
         }
 
         // Finish
         const updated: boolean = !savedLocally || (yield call(clearDirtyIfUnchanged, serializedConversation));
-        yield put(updated ? pushConversationSuccess({ ...payload, entry }) : pushConversationNeedsRetry(payload));
+        const savedArtifactIds =
+            status === 'ok' && conversation.artifactAssets
+                ? Object.values(conversation.artifactAssets).map(({ attachmentId }) => attachmentId)
+                : undefined;
+        yield put(
+            updated
+                ? pushConversationSuccess({ ...payload, entry, savedArtifactIds })
+                : pushConversationNeedsRetry(payload)
+        );
     } catch (e) {
         // Retry unless it's a 4xx client error (in which case we expect retrying to fail again)
         console.error(e);
-        if (isClientError(e)) {
+        if (isLimitReachedError(e)) {
+            const conversation: Conversation | undefined = yield select(selectConversationById(localId));
+            yield put(
+                addResourceLimitError({
+                    resource: 'conversations',
+                    limit: MAX_CONVERSATIONS_PER_SPACE,
+                    conversationId: localId,
+                    spaceId: conversation?.spaceId,
+                    serverMessage: e.serverMessage,
+                })
+            );
+            yield put(pushConversationFailure({ ...payload, error: `${e}` }));
+        } else if (isClientError(e)) {
             yield put(pushConversationFailure({ ...payload, error: `${e}` }));
         } else {
             yield put(pushConversationNeedsRetry(payload));
@@ -383,10 +404,22 @@ export function* refreshConversationFromRemote({
         return;
     }
     const cleanRemote = cleanConversation(deserializedRemoteConversation);
+
     const localConversation: Conversation | undefined = yield select(selectConversationById(localId));
+    const { conversation: mergedConversation, preserveLocalTitle } = mergeConversationFromRemote(
+        localConversation,
+        cleanRemote
+    );
+
+    // Always persist the local->remote id mapping before the equality short-circuits below, even when the
+    // conversation object itself is unchanged (equal in Redux/IDB) or dirty: those checks drop the remoteId.
+    // Otherwise the mapping can be missing from IDB after a reload, which makes pullConversation fail with
+    // "Remote ID not found".
+    yield put(addIdMapEntry({ type, localId, remoteId, saveToIdb: true }));
+
     if (localConversation) {
         const cleanLocal = cleanConversation(localConversation);
-        if (isEqual(cleanRemote, cleanLocal)) {
+        if (isEqual(mergedConversation, cleanLocal)) {
             console.log('refreshConversationFromRemote: received conv is the same as the one in Redux, noop');
             return;
         }
@@ -401,6 +434,17 @@ export function* refreshConversationFromRemote({
             );
             return;
         }
+    }
+
+    if (preserveLocalTitle) {
+        console.log(
+            `refreshConversationFromRemote: preserving local title for conversation ${localId} over stale remote metadata`
+        );
+        yield put(addConversation(mergedConversation));
+        return;
+    }
+
+    if (idbConversation) {
         const cleanSerializedRemote = cleanSerializedConversation(remoteConversation);
         const cleanSerializedLocal = cleanSerializedConversation(idbConversation);
         if (isEqual(cleanSerializedRemote, cleanSerializedLocal)) {
@@ -410,8 +454,7 @@ export function* refreshConversationFromRemote({
     }
 
     // Update locally
-    yield put(addConversation(cleanRemote)); // Redux
-    yield put(addIdMapEntry({ type, localId, remoteId, saveToIdb: true })); // Redux
+    yield put(addConversation(mergedConversation)); // Redux
     yield call([dbApi, dbApi.updateConversation], remoteConversation, { dirty: false }); // IDB
 }
 
@@ -426,11 +469,11 @@ export function* pullConversation({
     try {
         const lumoApi: LumoApi = yield getContext('lumoApi');
         const remoteId: RemoteId | undefined = yield select((s: LumoState) => s.idmap.local2remote[type][localId]);
+        const conversation: Conversation | undefined = yield select(selectConversationById(localId));
         if (!remoteId) {
             console.error(`GET ${type} ${localId}: Remote ID not found`);
             return;
         }
-        const conversation: Conversation | undefined = yield select(selectConversationById(localId));
         if (!conversation) {
             console.log(`GET ${type} ${localId}: Cannot GET a conversation that isn't yet pushed to the server`);
             return;
@@ -458,5 +501,54 @@ export function* processPullConversationResult({ payload }: { payload: GetConver
             yield put(locallyRefreshMessageFromRemoteRequest(remoteMessage));
             yield fork(considerRequestingFullMessage, { payload: remoteMessage });
         }
+    }
+}
+
+export function* expireConversations({
+    payload: { hasLumoPlus },
+}: {
+    payload: ExpireConversationsRequest;
+}): SagaIterator<any> {
+    if (hasLumoPlus) {
+        return;
+    }
+
+    const isGhostChatMode: boolean = yield select((state: LumoState) => state.ghostChat?.isGhostChatMode || false);
+    if (isGhostChatMode) {
+        return;
+    }
+
+    const conversations: Conversation[] = yield select((state: LumoState) => Object.values(state.conversations));
+    const eligible = getConversationsEligibleForDeletion(conversations.filter((conversation) => !conversation.ghost));
+
+    if (eligible.length === 0) {
+        return;
+    }
+
+    console.log(`Saga triggered: expireConversations (${eligible.length} conversations)`);
+
+    const deletedSpaceIds = new Set<SpaceId>();
+
+    for (const conversation of eligible) {
+        const space: Space | undefined = yield select(selectSpaceById(conversation.spaceId));
+        const conversationsInSpace: Record<ConversationId, Conversation> = yield select(
+            selectConversationsBySpaceId(conversation.spaceId)
+        );
+        const deleteConversationOnly =
+            space?.spaceType === SpaceType.Project ||
+            space?.spaceType === SpaceType.Schedule ||
+            Object.keys(conversationsInSpace).length > 1;
+
+        if (deleteConversationOnly) {
+            yield put(locallyDeleteConversationFromLocalRequest(conversation.id));
+            continue;
+        }
+
+        if (deletedSpaceIds.has(conversation.spaceId)) {
+            continue;
+        }
+
+        deletedSpaceIds.add(conversation.spaceId);
+        yield put(locallyDeleteSpaceFromLocalRequest(conversation.spaceId));
     }
 }

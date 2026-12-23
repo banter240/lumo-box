@@ -1,11 +1,11 @@
 // noinspection ExceptionCaughtLocallyJS
-import {decode as msgpackDecode, encode as msgpackEncode} from '@msgpack/msgpack';
+import { decode as msgpackDecode, encode as msgpackEncode } from '@msgpack/msgpack';
+import { generateAndImportKey } from '@proton/crypto/lib/subtle/aesGcm';
 import stableStringify from 'json-stable-stringify';
 import isNil from 'lodash/isNil';
 import isObject from 'lodash/isObject';
 
-import {generateAndImportKey} from '@proton/crypto/lib/subtle/aesGcm';
-
+import { MAX_SERIALIZED_ASSET_BYTES } from './constants';
 import {
     base64ToSpaceKey,
     cryptoKeyToBase64,
@@ -13,20 +13,39 @@ import {
     decryptUint8Array,
     encryptString,
     encryptUint8Array,
-    unwrapAesKey,
+    unwrapAesKeyWithMasterKeys,
     wrapAesKey,
 } from './crypto';
-import type {AesGcmCryptoKey, AesKwCryptoKey} from './crypto/types';
-import type {LumoUserSettings} from './redux/slices/lumoUserSettings';
-import type {SerializedUserSettings, UserSettingsToApi} from './remote/types';
-import type {Encrypted} from './types';
+import type { AesGcmCryptoKey, AesKwCryptoKey } from './crypto/types';
+import type { LumoUserSettings } from './redux/slices/lumoUserSettings';
+import type { SerializedUserSettings, UserSettingsToApi } from './remote/types';
+import type {
+    AdString,
+    Attachment,
+    AttachmentPub,
+    Conversation,
+    ConversationPub,
+    Encrypted,
+    EncryptedData,
+    Message,
+    MessagePriv,
+    MessagePub,
+    ProjectSpacePriv,
+    ScheduleSpacePriv,
+    SerializedAttachment,
+    SerializedConversation,
+    SerializedMessage,
+    SerializedSpace,
+    ShallowAttachment,
+    Space,
+    SpaceKeyClear,
+    SpaceKeyEnc,
+    SpacePriv,
+    SpacePub,
+} from './types';
 import {
-    type AdString,
-    type Attachment,
-    type AttachmentPub,
-    type Conversation,
-    type ConversationPub,
-    type EncryptedData,
+    SpaceType,
+    cleanSpace,
     getAttachmentPub,
     getConversationPub,
     getMessagePriv,
@@ -38,25 +57,13 @@ import {
     isEmptyMessagePriv,
     isMessagePriv,
     isShallowAttachment,
-    isSpacePriv,
-    type Message,
-    type MessagePriv,
-    type MessagePub,
-    type SerializedAttachment,
-    type SerializedConversation,
-    type SerializedMessage,
-    type SerializedSpace,
-    type ShallowAttachment,
-    type Space,
-    type SpaceKeyClear,
-    type SpaceKeyEnc,
-    type SpacePub,
+    isSpaceType,
     splitAttachment,
     splitConversation,
     splitSpace,
 } from './types';
-import {objectMapV} from './util/objects';
-import {safeLogger} from './util/safeLogger';
+import { objectMapV } from './util/objects';
+import { safeLogger } from './util/safeLogger';
 
 const APP_NAME = 'lumo';
 
@@ -64,7 +71,7 @@ const APP_NAME = 'lumo';
 // This has consequences in terms of backward compatibility: if you
 // change this logic, this might make older spaces unreadable,
 // because the AD won't match anymore during decryption.
-function getSpaceAd(space: SpacePub): AdString {
+function getSpaceAd(space: Pick<SpacePub, 'id'>): AdString {
     const { id } = space;
 
     const _adString = stableStringify({
@@ -137,6 +144,16 @@ function getUserSettingsAd(): AdString {
     return _adString;
 }
 
+export type MasterKeyContext = {
+    primary: AesKwCryptoKey;
+    legacy: AesKwCryptoKey[];
+};
+
+export type DeserializeSpaceResult = {
+    space: Space | null | undefined;
+    needsMasterKeyMigration: boolean;
+};
+
 export async function serializeSpace(space: Space, masterKey: AesKwCryptoKey): Promise<SerializedSpace> {
     const { spacePriv, spacePub, spaceKeyClear } = splitSpace(space);
 
@@ -146,7 +163,13 @@ export async function serializeSpace(space: Space, masterKey: AesKwCryptoKey): P
     const spaceKeyWrappedBase64 = spaceKeyWrappedBytes.toBase64();
     const spaceKeyEnc: SpaceKeyEnc = { wrappedSpaceKey: spaceKeyWrappedBase64 };
 
-    const spacePrivJson = JSON.stringify(spacePriv);
+    const spacePrivJson = JSON.stringify({
+        ...spacePriv,
+        ...(space.spaceType === SpaceType.Project && {
+            /** @deprecated Remove once the API persists and returns the public SpaceType field. */
+            isProject: true,
+        }),
+    });
     const spaceDek = await getSpaceDek(spaceKeyClear);
     const ad = getSpaceAd(space);
     const spacePrivJsonEncrypted = await encryptString(spacePrivJson, spaceDek, ad);
@@ -159,15 +182,31 @@ export async function serializeSpace(space: Space, masterKey: AesKwCryptoKey): P
 }
 
 export async function deserializeSpace(
-    serializedSpace: SerializedSpace,
+    serializedSpace: Omit<SerializedSpace, 'spaceType'> & { spaceType?: SpaceType },
     masterKey: AesKwCryptoKey
 ): Promise<Space | null | undefined> {
+    const { space } = await deserializeSpaceWithMasterKeys(serializedSpace, { primary: masterKey, legacy: [] });
+    return space;
+}
+
+/**
+ * Infer {@link SpaceType} from decrypted private JSON when the record has no specific public `spaceType`.
+ * First match wins: `schedule` → Schedule, `isProject === true` → Project, else Simple.
+ */
+const getInferredType = (spacePriv: SpacePriv): SpaceType => {
+    const space = spacePriv as ProjectSpacePriv & Partial<ScheduleSpacePriv> & { isProject?: boolean };
+    return space.schedule ? SpaceType.Schedule : space.isProject === true ? SpaceType.Project : SpaceType.Default;
+};
+
+export async function deserializeSpaceWithMasterKeys(
+    serializedSpace: Omit<SerializedSpace, 'spaceType'> & { spaceType?: SpaceType },
+    masterKeys: MasterKeyContext
+): Promise<DeserializeSpaceResult> {
     try {
-        const spacePub = getSpacePub(serializedSpace);
         const { encrypted, deleted } = serializedSpace;
 
         if (deleted === true) {
-            return null;
+            return { space: null, needsMasterKeyMigration: false };
         }
 
         const spaceKeyWrappedBase64 = serializedSpace.wrappedSpaceKey;
@@ -176,30 +215,49 @@ export async function deserializeSpace(
         }
 
         const spaceKeyWrappedBytes = Uint8Array.fromBase64(spaceKeyWrappedBase64);
-        const spaceKey = await unwrapAesKey(spaceKeyWrappedBytes, masterKey, true);
+        const { key: spaceKey, usedPrimaryMasterKey } = await unwrapAesKeyWithMasterKeys(
+            spaceKeyWrappedBytes,
+            masterKeys.primary,
+            masterKeys.legacy,
+            true
+        );
         const spaceKeyClear: SpaceKeyClear = { spaceKey: await cryptoKeyToBase64(spaceKey.encryptKey) };
 
         const ad = getSpaceAd(serializedSpace);
         const spaceDek = await getSpaceDek(spaceKeyClear);
         if (!spaceDek) {
-            return;
+            return { space: undefined, needsMasterKeyMigration: false };
         }
-        let spacePriv = {};
-        if (encrypted) {
-            const spacePrivJson = await decryptString(encrypted, spaceDek, ad);
-            spacePriv = JSON.parse(spacePrivJson);
-            if (!isSpacePriv(spacePriv)) {
-                throw new Error('Deserialized object is not a SpacePriv');
-            }
+        const parsedSpacePriv = encrypted ? JSON.parse(await decryptString(encrypted, spaceDek, ad)) : {};
+        if (typeof parsedSpacePriv !== 'object' || parsedSpacePriv === null || Array.isArray(parsedSpacePriv)) {
+            throw new Error('Invalid space data');
         }
+
+        // Legacy space records (IndexedDB or API) may omit public `spaceType`, or carry Default because the API backfills
+        // it for records created before the field existed. In both cases use the decrypted private JSON to infer the
+        // type, so legacy projects and schedules (`isProject` / `schedule` markers) keep their type.
+        // Also strip `isProject` from the in-memory space. Serialize may write it back for backends that still expect it;
+        // deserialize does not rewrite storage.
+        const { isProject, ...spacePriv } = parsedSpacePriv as ProjectSpacePriv &
+            Partial<ScheduleSpacePriv> & { isProject?: boolean };
+        const publicSpaceType = serializedSpace.spaceType;
+        const spaceType =
+            publicSpaceType === undefined || publicSpaceType === null || publicSpaceType === SpaceType.Default
+                ? getInferredType(parsedSpacePriv)
+                : publicSpaceType;
+        if (!isSpaceType(spaceType)) throw new Error('Unsupported space type');
+        const spacePub = getSpacePub({ ...serializedSpace, spaceType });
         return {
-            ...spacePub,
-            ...spaceKeyClear,
-            ...spacePriv,
+            space: cleanSpace({
+                ...spacePub,
+                ...spaceKeyClear,
+                ...spacePriv,
+            } as Space),
+            needsMasterKeyMigration: !usedPrimaryMasterKey,
         };
     } catch (e) {
         safeLogger.warn(`Cannot deserialize space ${serializedSpace.id}: `, e);
-        return null;
+        return { space: null, needsMasterKeyMigration: false };
     }
 }
 
@@ -287,9 +345,9 @@ export async function deserializeMessage(
                             `deserializeMessage: Invalid attachment in message ${serializedMessage.id}, attempting recovery`,
                             { attachmentId: att?.id, hasData: !!att?.data, hasMarkdown: !!att?.markdown }
                         );
-                        // Try to recover by removing data and markdown if they exist
+                        // Try to recover by removing data, markdown and imagePreview if they exist
                         if (att && typeof att === 'object' && att.id && att.uploadedAt) {
-                            const { data, markdown, ...shallowAtt } = att;
+                            const { data, markdown, imagePreview, pageImages, ...shallowAtt } = att;
                             if (isShallowAttachment(shallowAtt)) {
                                 validAttachments.push(shallowAtt);
                             }
@@ -321,6 +379,7 @@ export async function serializeAttachment(
 ): Promise<SerializedAttachment | null> {
     try {
         const ad = getAttachmentAd(attachment);
+        // `splitAttachment` leaves out the in-memory `pageImages`: they are never persisted.
         const { attachmentPriv, attachmentPub } = splitAttachment(attachment);
         const { processing, ...attachmentPubRest } = attachmentPub;
 
@@ -339,6 +398,12 @@ export async function serializeAttachment(
         };
 
         const packed = msgpackEncode(privPlus) as Uint8Array<ArrayBuffer>;
+        // Fail here, with a clear reason, rather than on an upload the backend is certain to reject.
+        if (packed.byteLength > MAX_SERIALIZED_ASSET_BYTES) {
+            throw new Error(
+                `payload of ${packed.byteLength} bytes exceeds the ${MAX_SERIALIZED_ASSET_BYTES} byte limit`
+            );
+        }
         const encrypted: EncryptedData = await encryptUint8Array(packed, spaceDek, ad);
         return {
             ...attachmentPubRest,
@@ -440,29 +505,49 @@ export async function serializeUserSettings(
     };
 }
 
+export type DeserializeUserSettingsResult = {
+    userSettings: LumoUserSettings | null;
+    needsMasterKeyMigration: boolean;
+};
+
 export async function deserializeUserSettings(
     serializedUserSettings: SerializedUserSettings,
     masterKey: AesKwCryptoKey
 ): Promise<LumoUserSettings | null> {
+    const { userSettings } = await deserializeUserSettingsWithMasterKeys(serializedUserSettings, {
+        primary: masterKey,
+        legacy: [],
+    });
+    return userSettings;
+}
+
+export async function deserializeUserSettingsWithMasterKeys(
+    serializedUserSettings: SerializedUserSettings,
+    masterKeys: MasterKeyContext
+): Promise<DeserializeUserSettingsResult> {
     try {
-        // Decode the combined data
         const combinedBytes = Uint8Array.fromBase64(serializedUserSettings.encrypted);
         const combined = msgpackDecode(combinedBytes) as {
             wrappedKey: string;
             encrypted: EncryptedData;
         };
 
-        // Unwrap the DEK
         const wrappedKeyBytes = Uint8Array.fromBase64(combined.wrappedKey);
-        const userSettingsDek = await unwrapAesKey(wrappedKeyBytes, masterKey);
+        const { key: userSettingsDek, usedPrimaryMasterKey } = await unwrapAesKeyWithMasterKeys(
+            wrappedKeyBytes,
+            masterKeys.primary,
+            masterKeys.legacy
+        );
 
-        // Decrypt the user settings data
         const ad = getUserSettingsAd();
         const userSettingsJson = await decryptString(combined.encrypted, userSettingsDek, ad);
 
-        return JSON.parse(userSettingsJson) as LumoUserSettings;
+        return {
+            userSettings: JSON.parse(userSettingsJson) as LumoUserSettings,
+            needsMasterKeyMigration: !usedPrimaryMasterKey,
+        };
     } catch (error) {
         safeLogger.warn('Failed to deserialize user settings:', error);
-        return null;
+        return { userSettings: null, needsMasterKeyMigration: false };
     }
 }

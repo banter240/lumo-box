@@ -14,7 +14,7 @@ import type { LumoApi } from "@lumo/remote/api.js";
 import { SpaceTypeInt } from "@lumo/remote/types.js";
 import type { RemoteSpace } from "@lumo/remote/types.js";
 import type { KeyManager } from "../../key-manager.js";
-import type { SpaceId, RemoteId, ProjectSpace } from "../../types.js";
+import type { SpaceId, RemoteId, ProjectSpacePriv } from "../../types.js";
 import { EncryptionCodec } from "../../../proton/sync-encryption-codec.js";
 import { base64ToBytes } from "../../../shims/uint8array-base64-polyfill.js";
 
@@ -206,7 +206,10 @@ export class SpaceManager {
     const dataEncryptionKey = await this.deriveDataEncryptionKey(spaceKey);
     const codec = new EncryptionCodec(dataEncryptionKey);
 
-    const projectSpace: ProjectSpace = {
+    // Upstream's serializeSpace still writes the deprecated `isProject` marker
+    // for Project spaces: the API does not reliably return the public
+    // SpaceType, and deserializers infer the type from this flag.
+    const projectSpace: ProjectSpacePriv & { isProject?: boolean } = {
       isProject: true,
       projectName: this.spaceName,
     };

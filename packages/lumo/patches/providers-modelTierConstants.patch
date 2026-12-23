@@ -1,0 +1,14 @@
+Description: Drop the .ts import suffix (moduleResolution node)
+Origin: vendor
+Author: lumo-box
+---
+
+diff --git a/providers/modelTierConstants.ts b/providers/modelTierConstants.ts
+--- a/providers/modelTierConstants.ts
++++ b/providers/modelTierConstants.ts
+@@ -1,4 +1,4 @@
+-import { canUseNewModel, canUsePreviewModel } from '../util/userAgent.ts';
++import { canUseNewModel, canUsePreviewModel } from '../util/userAgent';
+ 
+ export type ModelTier = 'lumo-lite' | 'lumo-max' | 'apertus-15' | 'lumo-preview';
+ export type ResponseMode = 'fast' | 'thinking';

@@ -86,7 +86,6 @@ export async function initializeMockStore(
     createdAt: now,
     updatedAt: now,
     spaceKey: generateSpaceKeyBase64(),
-    isProject: false,
   };
   store.dispatch(addSpace(mockSpace));
 

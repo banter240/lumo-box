@@ -5,6 +5,7 @@
  * For lumo-tamer, we don't need this functionality (yet).
  */
 
+import type { ProjectKnowledgeSnapshot } from '../reconcileProjectSearchIndex';
 import type { Attachment } from '../../types';
 
 export class SearchService {
@@ -40,6 +41,19 @@ export class SearchService {
     }
 
     async clearDriveDocuments(): Promise<void> {
+        // Stub - no-op for Node.js
+    }
+
+    async reconcileStaleProjectDocuments(_projects: readonly ProjectKnowledgeSnapshot[]): Promise<number> {
+        // Stub - no search index in the box
+        return 0;
+    }
+
+    async removeDriveDocumentsBySpace(_spaceId: string): Promise<void> {
+        // Stub - no-op for Node.js
+    }
+
+    async removeDocumentsBySpace(_spaceId: string): Promise<void> {
         // Stub - no-op for Node.js
     }
 }

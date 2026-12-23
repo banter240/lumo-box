@@ -9,11 +9,12 @@
  * Most types are re-exported to avoid breaking existing imports within the library.
  */
 import type { AesGcmCryptoKey } from '../../../crypto/types';
-import type { Base64, RequestId, Status } from '../../../types';
+import type { Base64, RequestId, Status } from '../types';
 import {
     type ChatCompletionsFeatureFlags,
     type ChatCompletionsFunctionTool,
     type ChatCompletionsRequest,
+    type ChatCompletionsTranslateLabel,
     type ChatEndpointGenerationRequest,
     type Decrypted,
     type DecryptedImageDataMessage,
@@ -173,6 +174,17 @@ export interface LumoApiClientConfig {
     imageTools: ToolName[];
     /** When true and no `clientToolExecutor` is supplied, registers the Lumo Desktop bridge executor. */
     enableDesktopTools: boolean;
+    /**
+     * With U2L encryption on, end the stream with an error when a text chunk arrives unencrypted or fails to
+     * decrypt, instead of showing the first and dropping the second. Off by default: turn it on only where the
+     * backend is known to encrypt every text chunk of the requests made (Translate, which uses no tools).
+     */
+    requireEncryptedResponses?: boolean;
+    /**
+     * Ends the stream with an error when one line of the server-sent events grows longer than this many characters
+     * without ending. No limit by default: Lumo's lines can carry generated images.
+     */
+    maxResponseLineLength?: number;
     /** Reuse the product's attachment conversions for tool-read files. */
     processToolFile?: ToolFileProcessor;
     interceptors: {
@@ -242,6 +254,8 @@ export interface AssistantCallOptions {
     featureFlags?: ChatCompletionsFeatureFlags;
     /** Sent as `lumo.client_type` on every generation of the call. Defaults to `LumoDesktop` inside the desktop shell, otherwise `Frontend`. */
     clientType?: LumoClientType;
+    /** Sent as `lumo.translate` on the main message only. */
+    translate?: ChatCompletionsTranslateLabel;
 }
 
 export interface AssistantCallResult {
@@ -250,6 +264,13 @@ export interface AssistantCallResult {
     turns: Turn[];
     /** Only what this call added: the closing answer included, blank assistant padding left out. */
     producedTurns: Turn[];
+    /**
+     * Whether the last round's stream ended with the server's own terminal marker. False when it was cut short: the
+     * connection closed early, the generation was stopped, or the server never sent it. The `done` chunk given to
+     * `chunkCallback` is always sent, so it doesn't tell. Optional for results made outside this client, such as mocks:
+     * only `true` means complete.
+     */
+    isComplete?: boolean;
 }
 
 /**

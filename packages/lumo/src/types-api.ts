@@ -188,6 +188,13 @@ export enum LumoClientType {
     LumoMail = 'lumo_mail',
 }
 
+/** What a Translate web app request translates: the API counts it against the plan's Translate limits. */
+export type ChatCompletionsTranslateLabel = {
+    kind: 'text' | 'image' | 'document';
+    id: string;
+    characters: number;
+};
+
 export type ChatCompletionsLumoExtension = {
     job_id?: string;
     resumable?: boolean;
@@ -198,6 +205,7 @@ export type ChatCompletionsLumoExtension = {
     image_aspect_ratio?: ImageAspectRatio;
     feature_flags?: ChatCompletionsFeatureFlags;
     answer_now?: boolean;
+    translate?: ChatCompletionsTranslateLabel;
 };
 
 export type ChatCompletionsStreamOptions = {
@@ -283,7 +291,8 @@ export type ChatEndpointGenerationRequest = {
     Prompt: LumoApiGenerationRequest;
 };
 
-export type ImageAspectRatio = '1:1' | '2:3' | '3:2' | '9:16' | '16:9';
+export const IMAGE_ASPECT_RATIOS = ['1:1', '2:3', '3:2', '9:16', '16:9'] as const;
+export type ImageAspectRatio = (typeof IMAGE_ASPECT_RATIOS)[number];
 
 export type Options = {
     /** Built-in tool names, OpenAI function tools (e.g. desktop connectors), or `true` for none. */

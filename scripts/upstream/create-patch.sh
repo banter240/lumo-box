@@ -13,7 +13,9 @@ set -e
 
 SCRIPT_DIR="$(dirname "$0")"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-UPSTREAM_BASE="https://raw.githubusercontent.com/ProtonMail/WebClients/main/applications/lumo/src/app"
+PIN=$(cat "${SCRIPT_DIR}/last-sync-commit" 2>/dev/null | tr -d '[:space:]')
+UPSTREAM_BASE="https://raw.githubusercontent.com/ProtonMail/WebClients/${PIN:-main}/applications/lumo/src/app"
+PKG_UPSTREAM_BASE="https://raw.githubusercontent.com/ProtonMail/WebClients/${PIN:-main}/packages/lumo-api-client"
 LOCAL_BASE="${REPO_ROOT}/packages/lumo/src"
 PATCHES_DIR="${REPO_ROOT}/packages/lumo/patches"
 
@@ -28,8 +30,20 @@ fi
 
 FILE_PATH="$1"
 DESCRIPTION="$2"
-# Convert path to patch name: indexedDb/db.ts -> indexedDb-db.patch
-PATCH_NAME=$(echo "$FILE_PATH" | sed 's|/|-|g; s|\.ts$||').patch
+
+# Prefer the patch already recorded for this file in patches/series: its name
+# is the stable handle (series lists patch names, not source paths).
+PATCH_NAME=""
+for series_patch in $(sed 's/#.*$//' "${PATCHES_DIR}/series" 2>/dev/null); do
+    if grep -qE "^(--- a/|diff --git a/)${FILE_PATH}( |$)" "${PATCHES_DIR}/${series_patch}" 2>/dev/null; then
+        PATCH_NAME="$series_patch"
+        break
+    fi
+done
+if [ -z "$PATCH_NAME" ]; then
+    # Convert path to patch name: indexedDb/db.ts -> indexedDb-db.patch
+    PATCH_NAME=$(echo "$FILE_PATH" | sed 's|/|-|g; s|\.ts$||').patch
+fi
 PATCH_FILE="${PATCHES_DIR}/${PATCH_NAME}"
 
 LOCAL_FILE="${LOCAL_BASE}/${FILE_PATH}"
@@ -42,8 +56,15 @@ fi
 TEMP_FILE=$(mktemp)
 trap 'rm -f "$TEMP_FILE"' EXIT
 
+# Files that live in the extracted packages/lumo-api-client package upstream
+# are synced from there, not from applications/lumo/src/app/.
+case "$FILE_PATH" in
+    types-api.ts|keys.ts) BASE_URL="$PKG_UPSTREAM_BASE" ;;
+    *) BASE_URL="$UPSTREAM_BASE" ;;
+esac
+
 echo "Downloading upstream ${FILE_PATH}..."
-curl -sL "${UPSTREAM_BASE}/${FILE_PATH}" > "$TEMP_FILE"
+curl -sfL "${BASE_URL}/${FILE_PATH}" > "$TEMP_FILE"
 
 if [ ! -s "$TEMP_FILE" ]; then
     echo "Error: Failed to download upstream file"
@@ -71,6 +92,7 @@ EOF
 fi
 
 # Append the diff
+printf 'diff --git a/%s b/%s\n' "$FILE_PATH" "$FILE_PATH" >> "$PATCH_FILE"
 diff -u "$TEMP_FILE" "$LOCAL_FILE" \
     | sed "1s|.*|--- a/${FILE_PATH}|; 2s|.*|+++ b/${FILE_PATH}|" \
     >> "$PATCH_FILE" || true

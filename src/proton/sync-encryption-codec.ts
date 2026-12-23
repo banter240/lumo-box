@@ -17,7 +17,7 @@ import { logger } from "../app/logger.js";
 import { encryptData, decryptData } from "@proton/crypto/lib/subtle/aesGcm";
 import type {
   Message,
-  ProjectSpace,
+  ProjectSpacePriv,
   ConversationPriv,
   MessagePrivate,
 } from "../conversations/types.js";
@@ -111,15 +111,15 @@ export class EncryptionCodec {
     }
   }
 
-  async encryptSpace(data: ProjectSpace, spaceId: string): Promise<string> {
+  async encryptSpace(data: ProjectSpacePriv, spaceId: string): Promise<string> {
     return this.encrypt(data, spaceAd(spaceId));
   }
 
   async decryptSpace(
     encryptedBase64: string,
     spaceId: string,
-  ): Promise<ProjectSpace | null> {
-    return this.decrypt<ProjectSpace>(
+  ): Promise<ProjectSpacePriv | null> {
+    return this.decrypt<ProjectSpacePriv>(
       encryptedBase64,
       spaceAd(spaceId),
       "space",

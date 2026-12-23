@@ -42,12 +42,39 @@ export default defineConfig({
         packages,
         "proton/src/shared/lib/fetch/headers.ts",
       ),
+      "@proton/lumo-usage/nativeMobileApp": resolve(
+        packages,
+        "proton/src/lumo-usage/nativeMobileApp.ts",
+      ),
+      "@proton/shared/lib/constants": resolve(
+        packages,
+        "proton/src/shared/lib/constants.ts",
+      ),
+      "@proton/shared/lib/helpers/sentry": resolve(
+        packages,
+        "proton/src/shared/lib/helpers/sentry.ts",
+      ),
+      "@proton/shared/lib/eventManager/eventManager": resolve(
+        packages,
+        "proton/src/shared/lib/eventManager/eventManager.ts",
+      ),
+      "@proton/shared/lib/interfaces/Lumo": resolve(
+        packages,
+        "proton/src/shared/lib/interfaces/Lumo.ts",
+      ),
+      "@proton/redux-shared-store-types/interface": resolve(
+        packages,
+        "proton/src/redux-shared-store-types/interface.ts",
+      ),
       "@proton/utils/mergeUint8Arrays": resolve(
         packages,
         "proton/src/utils/mergeUint8Arrays.ts",
       ),
       // Library shims (in shims/ directory)
       react: resolve(src, "shims/react.ts"),
+      ttag: resolve(src, "shims/ttag.ts"),
+      "date-fns": resolve(src, "shims/date-fns.ts"),
+      "react-redux": resolve(src, "shims/react-redux.ts"),
       "lodash/isNil": resolve(src, "shims/lodash-isNil.ts"),
       // keytar: in-memory stub — tests must never touch the real OS
       // keychain (host-state leaks caused cross-run test failures)

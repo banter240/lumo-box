@@ -2,6 +2,8 @@
 import type { Saga, SagaIterator } from 'redux-saga';
 import { all, call, cancel, getContext, put, select, spawn, take, takeEvery, takeLeading } from 'redux-saga/effects';
 
+import { traceError } from '@proton/shared/lib/helpers/sentry';
+
 import type { AesGcmCryptoKey } from '../../crypto/types';
 import type { DbApi, UnsyncedMaps } from '../../indexedDb/db';
 import { SearchService } from '../../services/search/searchService';
@@ -15,8 +17,10 @@ import type {
     Space,
     SpaceId,
 } from '../../types';
-import { getSpaceDek } from '../../types';
+import { SpaceType, getSpaceDek } from '../../types';
 import { mapEmpty, mapIds, mapLength } from '../../util/collections';
+import { syncArtifactAssetRequest } from '../slices/artifactAssetSync';
+import { setAttachmentDeleted } from '../slices/attachmentLoadingState';
 import { reloadReduxRequest, stopRootSaga, unloadReduxRequest } from '../slices/core';
 import {
     addAttachment,
@@ -24,11 +28,9 @@ import {
     indexAttachmentRequest,
     locallyDeleteAttachmentFromLocalRequest,
     locallyDeleteAttachmentFromRemoteRequest,
-    locallyRefreshFilledAttachmentFromRemoteRequest,
     locallyRefreshShallowAttachmentFromRemoteRequest,
     pullAttachmentFailure,
     pullAttachmentRequest,
-    pullAttachmentSuccess,
     pushAttachmentFailure,
     pushAttachmentNeedsRetry,
     pushAttachmentNoop,
@@ -39,8 +41,11 @@ import {
 import {
     addConversation,
     deleteAllConversations,
+    deleteConversation,
+    expireConversationsRequest,
     locallyDeleteConversationFromLocalRequest,
     locallyDeleteConversationFromRemoteRequest,
+    moveConversationToSpaceRequest,
     locallyRefreshConversationFromRemoteRequest,
     pullConversationFailure,
     pullConversationRequest,
@@ -79,7 +84,6 @@ import {
     pullSpaceRequest,
     pullSpaceSuccess,
     pullSpacesFailure,
-    pullSpacesPageResponse,
     pullSpacesRequest,
     pullSpacesSuccess,
     pushSpaceFailure,
@@ -88,8 +92,10 @@ import {
     pushSpaceRequest,
     pushSpaceSuccess,
 } from '../slices/core/spaces';
+import { addResourceLimitError, clearMessageLimitReached } from '../slices/meta/errors';
 import { setReduxLoadedFromIdb } from '../slices/meta/initialization';
 import type { LumoState } from '../store';
+import { clearGeneratedUploads, reconcileGeneratedUploads, syncArtifactAssetSerialized } from './artifactAssets';
 import {
     deserializeAttachmentSaga,
     indexAttachment,
@@ -97,10 +103,8 @@ import {
     logPushAttachmentFailure,
     logPushAttachmentNoop,
     logPushAttachmentSuccess,
-    processPullAttachmentResult,
     pullAttachment,
     pushAttachment,
-    refreshFilledAttachmentFromRemote,
     refreshShallowAttachmentFromRemote,
     retryPushAttachment,
     softDeleteAttachmentFromLocal,
@@ -109,6 +113,7 @@ import {
 } from './attachments';
 import {
     deserializeConversationSaga,
+    expireConversations,
     logPullConversationFailure,
     logPushConversationFailure,
     logPushConversationSuccess,
@@ -120,7 +125,14 @@ import {
     softDeleteConversationFromLocal,
     softDeleteConversationFromRemote,
 } from './conversations';
+import { guestMigrationSaga } from './guestMigration';
 import { considerSavingIdMapToIdb } from './idmap';
+import {
+    loadMessageLimitReached,
+    persistAllMessageLimitsCleared,
+    persistMessageLimitCleared,
+    persistMessageLimitReached,
+} from './messageLimit';
 import type { WaitingMessageUploads } from './messages';
 import {
     deserializeMessageSaga,
@@ -136,7 +148,10 @@ import {
     resumeUploadsWaitingForParent,
     retryPushMessage,
 } from './messages';
+import { moveConversationToSpace } from './moveConversation';
+import { pullSpaces } from './pullSpaces';
 import {
+    cleanupProjectSearchIndexOnSpaceUpdate,
     deserializeSpaceSaga,
     handleDeleteAllSpaces,
     logDeleteAllSpacesFailure,
@@ -147,40 +162,24 @@ import {
     logPushSpaceFailure,
     logPushSpaceNoop,
     logPushSpaceSuccess,
+    migrateSpaceMasterKeyIfNeeded,
     processPullSpaceResult,
-    processPullSpacesPage,
     pullSpace,
-    pullSpaces,
     pushSpace,
+    reconcileProjectSearchIndex,
     refreshSpaceFromRemote,
     retryPushSpace,
     softDeleteSpaceFromLocal,
     softDeleteSpaceFromRemote,
 } from './spaces';
 
-// Error/retry primitives live in ./sagaErrors (vendored from upstream so that
-// remote/api.ts can use them without importing this sagas barrel).
-// Re-exported here for the local sagas that import from './index'.
-export {
-    RETRY_PUSH_EVERY_MS,
-    setRetryPushEveryMs,
-    ClientError,
-    ConflictClientError,
-    LimitReachedError,
-    isClientError,
-    isConflictClientError,
-    isLimitReachedError,
-    callWithRetry,
-    reportLocalSaveFailure,
-} from './sagaErrors';
-
-export type SagaReturnType<F extends (...args: any[]) => any> = ReturnType<F> extends SagaIterator<infer R> ? R : never;
+export { setRetryPushEveryMs } from './sagaErrors';
 
 /**
  * Wraps a saga so that calls with the same action.payload.id
  * are queued and run one-by-one.
  */
-export function noRaceSameId<A extends { payload: { id: string } }>(
+function noRaceSameId<A extends { payload: { id: string } }>(
     worker: (action: A) => SagaIterator,
     skipWhileBusy?: (action: A) => boolean
 ): Saga<[action: A]> {
@@ -218,7 +217,7 @@ export function noRaceSameId<A extends { payload: { id: string } }>(
  * Wraps a saga so that calls with the same action.payload.id
  * are ignored if one is already running.
  */
-export function dedupSameId<A extends { payload: { id: string } }>(worker: (action: A) => SagaIterator): Saga<[action: A]> {
+function dedupSameId<A extends { payload: { id: string } }>(worker: (action: A) => SagaIterator): Saga<[action: A]> {
     const processing: Record<string, boolean> = {};
 
     return function* (action: A): SagaIterator {
@@ -236,7 +235,7 @@ export function dedupSameId<A extends { payload: { id: string } }>(worker: (acti
     };
 }
 
-export function* loadReduxFromIdb(): SagaIterator {
+function* loadReduxFromIdb(): SagaIterator {
     console.log('Saga triggered: loadReduxFromIdb');
     const dbApi: DbApi = yield getContext('dbApi');
 
@@ -278,10 +277,11 @@ export function* loadReduxFromIdb(): SagaIterator {
                 spaceStats.deleted++;
                 continue;
             }
-            const space: Space = yield call(deserializeSpaceSaga, serializedSpace);
+            const { space, needsMasterKeyMigration } = yield call(deserializeSpaceSaga, serializedSpace);
             yield put(addSpace(space));
+            yield call(migrateSpaceMasterKeyIfNeeded, space, needsMasterKeyMigration);
             spaceStats.loaded++;
-            if (space.isProject) {
+            if (space.spaceType === SpaceType.Project) {
                 spaceStats.projects++;
             }
             if (!spaceDekMap[id]) {
@@ -340,7 +340,11 @@ export function* loadReduxFromIdb(): SagaIterator {
                 [dbApi, dbApi.getAttachmentById],
                 attachmentId
             );
-            if (!serializedAttachment || serializedAttachment.deleted) continue;
+            if (!serializedAttachment) continue;
+            if (serializedAttachment.deleted) {
+                yield put(setAttachmentDeleted(attachmentId));
+                continue;
+            }
             const { id, spaceId } = serializedAttachment;
             const spaceDek = spaceId === undefined ? undefined : spaceDekMap[spaceId];
             if (!spaceDek) {
@@ -398,26 +402,27 @@ function* reindexUploadedAttachments(): SagaIterator {
 
         if (projectAttachments.length === 0) {
             console.log('[reindexUploadedAttachments] No uploaded attachments to reindex');
-            return;
+        } else {
+            console.log(
+                `[reindexUploadedAttachments] Checking ${projectAttachments.length} uploaded attachments for indexing`
+            );
+
+            const searchService = SearchService.get(userId);
+            const result: { success: boolean; indexed: number } = yield call(
+                [searchService, searchService.reindexUploadedAttachments],
+                projectAttachments
+            );
+
+            console.log('[reindexUploadedAttachments] Result:', result);
         }
-
-        console.log(
-            `[reindexUploadedAttachments] Checking ${projectAttachments.length} uploaded attachments for indexing`
-        );
-
-        const searchService = SearchService.get(userId);
-        const result: { success: boolean; indexed: number } = yield call(
-            [searchService, searchService.reindexUploadedAttachments],
-            projectAttachments
-        );
-
-        console.log('[reindexUploadedAttachments] Result:', result);
     } catch (error) {
         console.error('[reindexUploadedAttachments] Failed:', error);
     }
+
+    yield call(reconcileProjectSearchIndex);
 }
 
-export function* unloadRedux(): SagaIterator {
+function* unloadRedux(): SagaIterator {
     yield put(deleteAllSpaces());
     yield put(deleteAllConversations());
     yield put(deleteAllMessages());
@@ -425,13 +430,13 @@ export function* unloadRedux(): SagaIterator {
     yield put(deleteAllIdMaps());
 }
 
-export function* reloadRedux({}: { payload: any }): SagaIterator<any> {
+function* reloadRedux({}: { payload: any }): SagaIterator<any> {
     console.log('Saga triggered: reloadRedux');
     yield call(unloadRedux);
     yield call(loadReduxFromIdb);
 }
 
-export function* pushDirtyResources(): SagaIterator {
+function* pushDirtyResources(): SagaIterator {
     console.log('Saga triggered: pushDirtyResources');
     const dbApi: DbApi = yield getContext('dbApi');
 
@@ -479,7 +484,7 @@ export function* pushDirtyResources(): SagaIterator {
     }
 }
 
-export function* initAppSaga({}: { payload: any }): SagaIterator<any> {
+function* initAppSaga({}: { payload: any }): SagaIterator<any> {
     console.log('Saga triggered: initAppSaga');
     yield call(loadReduxFromIdb);
     yield put(pullSpacesRequest());
@@ -495,6 +500,9 @@ export function* rootSaga(opts?: { crashIfErrors: boolean }) {
         ({ payload }) => payload.retryIfIdle === true
     );
 
+    // Needs only `dbApi`, not the master key, so the composer is locked as early as possible.
+    yield spawn(loadMessageLimitReached);
+
     // oxfmt-ignore
     // @formatter:off
     const watchers = ([
@@ -502,6 +510,7 @@ export function* rootSaga(opts?: { crashIfErrors: boolean }) {
         function*() { yield takeEvery(addIdMapEntry, resumeUploadsWaitingForParent, waitingMessageUploads) },
         function*() { yield takeEvery([deleteMessage, deleteAllMessages], forgetWaitingMessageUploads, waitingMessageUploads) },
 
+        function*() { yield takeEvery(addSpace, cleanupProjectSearchIndexOnSpaceUpdate)},
         function*() { yield takeEvery(pushSpaceRequest, noRaceSameId(pushSpace))},
         function*() { yield takeEvery(pushSpaceSuccess, logPushSpaceSuccess)},
         function*() { yield takeEvery(pushSpaceFailure, logPushSpaceFailure)},
@@ -522,11 +531,14 @@ export function* rootSaga(opts?: { crashIfErrors: boolean }) {
 
         function*() { yield takeEvery(pushConversationRequest, noRaceSameId(pushConversation))},
         function*() { yield takeEvery(pushConversationSuccess, logPushConversationSuccess)},
+        function*() { yield takeEvery(pushConversationSuccess, reconcileGeneratedUploads)},
         function*() { yield takeEvery(pushConversationFailure, logPushConversationFailure)},
         function*() { yield takeEvery(pushConversationNeedsRetry, retryPushConversation)},
         function*() { yield takeEvery(pullConversationRequest, dedupSameId(pullConversation))},
         function*() { yield takeEvery(pullConversationSuccess, processPullConversationResult)},
         function*() { yield takeEvery(pullConversationFailure, logPullConversationFailure)},
+        function*() { yield takeLeading(expireConversationsRequest, expireConversations)},
+        function*() { yield takeEvery(moveConversationToSpaceRequest, moveConversationToSpace)},
         function*() { yield takeEvery(locallyDeleteConversationFromLocalRequest, softDeleteConversationFromLocal)},
         function*() { yield takeEvery(locallyDeleteConversationFromRemoteRequest, softDeleteConversationFromRemote)},
         function*() { yield takeEvery(locallyRefreshConversationFromRemoteRequest, refreshConversationFromRemote)},
@@ -541,39 +553,60 @@ export function* rootSaga(opts?: { crashIfErrors: boolean }) {
         function*() { yield takeEvery(pullMessageFailure, logPullMessageFailure)},
         function*() { yield takeEvery(locallyRefreshMessageFromRemoteRequest, refreshMessageFromRemote)},
 
+        function*() { yield takeEvery(syncArtifactAssetRequest, syncArtifactAssetSerialized)},
         function*() { yield takeEvery(pushAttachmentRequest, noRaceSameId(pushAttachment))},
         function*() { yield takeEvery(pushAttachmentSuccess, logPushAttachmentSuccess)},
         function*() { yield takeEvery(pushAttachmentFailure, logPushAttachmentFailure)},
         function*() { yield takeEvery(pushAttachmentNoop, logPushAttachmentNoop)},
         function*() { yield takeEvery(pushAttachmentNeedsRetry, retryPushAttachment)},
         function*() { yield takeEvery(pullAttachmentRequest, dedupSameId(pullAttachment))},
-        function*() { yield takeEvery(pullAttachmentSuccess, processPullAttachmentResult)},
         function*() { yield takeEvery(pullAttachmentFailure, logPullAttachmentFailure)},
         function*() { yield takeEvery(locallyDeleteAttachmentFromLocalRequest, softDeleteAttachmentFromLocal)},
         function*() { yield takeEvery(locallyDeleteAttachmentFromRemoteRequest, softDeleteAttachmentFromRemote)},
-        function*() { yield takeEvery(locallyRefreshFilledAttachmentFromRemoteRequest, refreshFilledAttachmentFromRemote)},
         function*() { yield takeEvery(locallyRefreshShallowAttachmentFromRemoteRequest, refreshShallowAttachmentFromRemote)},
         function*() { yield takeEvery(indexAttachmentRequest, indexAttachment)},
         function*() { yield takeEvery(unindexAttachmentRequest, unindexAttachment)},
 
+        function*() { yield takeEvery(addResourceLimitError, persistMessageLimitReached)},
+        function*() { yield takeEvery(clearMessageLimitReached, persistMessageLimitCleared)},
+        function*() { yield takeEvery(deleteConversation, clearGeneratedUploads)},
+        function*() { yield takeEvery(deleteAllSpacesSuccess, clearGeneratedUploads)},
+        function*() { yield takeEvery(deleteConversation, persistMessageLimitCleared)},
+        function*() { yield takeEvery(deleteAllSpacesSuccess, persistAllMessageLimitsCleared)},
 
         function*() { yield takeEvery(addMasterKey, initAppSaga)},
         function*() { yield takeEvery(reloadReduxRequest, reloadRedux) },
         function*() { yield takeEvery(unloadReduxRequest, unloadRedux) },
 
+        // Guest migration saga
+        guestMigrationSaga,
     ]);
     // @formatter:on
 
     // @ts-ignore
     const rootWatcher = yield all(
-        watchers.map((w) =>
+        watchers.map((w, index) =>
             spawn(function* wrappedWatcher() {
                 while (true) {
                     try {
                         yield call(w);
                     } catch (err) {
                         if (crashIfErrors) throw err;
+                        // Previously these crashes were only console.error'd, which made
+                        // production issues invisible. Report to Sentry (no-op on localhost)
+                        // so watcher restarts are observable. The watcherIndex tag helps
+                        // correlate recurring crashes to a specific takeEvery binding.
                         console.error(`Watcher crashed, restarting`, err);
+                        try {
+                            traceError(err instanceof Error ? err : new Error(String(err)), {
+                                tags: {
+                                    source: 'lumo-saga-watcher',
+                                    watcherIndex: String(index),
+                                },
+                            });
+                        } catch {
+                            // Never let a reporting failure kill the watcher loop.
+                        }
                     }
                 }
             })

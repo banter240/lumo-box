@@ -68,14 +68,10 @@ LUMO_FILES=(
     util/sorting.ts
     util/nullable.ts
 
-    # Types (app-wide types.ts upstream now imports app-only modules such as
-    # components/Conversation/artifact/parseArtifacts - it is tracked as a
-    # diverged shim in LUMO_SHIMS instead. Backend-aligned types-api.ts moved
-    # into packages/lumo-api-client/ - see PKG_FILE_MAP.)
-
-    # Serialization — tracked as shims in LUMO_SHIMS (local derivatives:
-    # serialization uses our masterKey unwrap flow, messageHelpers excludes
-    # the app-only artifactActionPrompts import)
+    # App types and serialization live further down in the vendored-module
+    # block (types.ts is verbatim; backend-aligned types-api.ts moved into
+    # packages/lumo-api-client/ - see PKG_FILE_MAP). messageHelpers stays a
+    # shim in LUMO_SHIMS.
 
     # IndexedDB
     indexedDb/db.ts
@@ -99,7 +95,7 @@ LUMO_FILES=(
     redux/sagas/idmap.ts
     redux/sagas/attachments.ts
 
-    # Redux (patched)
+    # Redux
     redux/selectors.ts
 
     # Services
@@ -130,6 +126,58 @@ LUMO_FILES=(
     llm/compaction/summarize.ts
     llm/compaction/tokens.ts
     llm/compaction/transcript.ts
+
+    # Redux/app modules needed by the box's storage + sync stack. All are
+    # upstream-verbatim (only alias rewrites apply); their upstream import
+    # closure is either vendored here or served by a same-path shim listed in
+    # LUMO_SHIMS below.
+    types.ts
+    serialization.ts
+    constants/limits.ts
+    crypto/encryptedData.ts
+    indexedDb/localFlagsDb.ts
+    layouts/sidepanel/helpers.ts
+    lib/generatedArtifactAttachment.ts
+    lib/imageAttachment.ts
+    lib/serializeCachedAttachment.ts
+    components/Conversation/artifact/artifactAssetSyncSupport.ts
+    components/Conversation/artifact/buildArtifactAssetFile.ts
+    components/Conversation/artifact/parseArtifacts.ts
+    components/RecurrenceRuleFieldset/types.ts
+    features/creations/creationsPagination.ts
+    features/schedules/types.ts
+    features/skills/skillRuntime.ts
+    redux/storeRef.ts
+    redux/thunk.ts
+    redux/sagas/sagaErrors.ts
+    redux/sagas/artifactAssets.ts
+    redux/sagas/artifactAssetSyncState.ts
+    redux/sagas/conversationMessageCoordination.ts
+    redux/sagas/conversationSnapshot.ts
+    redux/sagas/guestMigration.ts
+    redux/sagas/masterKey.ts
+    redux/sagas/messageLimit.ts
+    redux/sagas/moveConversation.ts
+    redux/sagas/pullSpaces.ts
+    redux/slices/artifactAssetSync.ts
+    redux/slices/attachmentLoadingState.ts
+    redux/slices/guestMigration.ts
+    redux/slices/meta/errors.ts
+    services/driveFolderIndexingState.ts
+    services/reconcileProjectSearchIndex.ts
+    services/removeIndexedContentForSpace.ts
+    services/schedules/types.ts
+    types/documents.ts
+    util/conversationTitle.ts
+    util/imageFormat.ts
+    util/masterKeys.ts
+    util/userAgent.ts
+    providers/modelTierConstants.ts
+    redux/slices/conversationPullState.ts
+    redux/slices/messageLoadFailures.ts
+    remote/skills.ts
+    features/skills/types.ts
+    indexedDb/generationRecoveryDb.ts
 
     # Crypto (crypto/index.ts is a local shim - upstream switched to
     # '@protontech/crypto' imports and a separate crypto/encryptedData module;
@@ -177,6 +225,11 @@ declare -A PKG_FILE_MAP=(
     # Keys live at the package root upstream, at packages/lumo/src/keys.ts locally
     ["keys.ts"]="keys.ts"
 
+    # In-package type subset + desktop schedule protocol types (app imports them
+    # through the @lumo alias; see lib/lumo-api-client/core/desktop-schedules.ts).
+    ["types.ts"]="lib/lumo-api-client/types.ts"
+    ["core/desktop-schedules.ts"]="lib/lumo-api-client/core/desktop-schedules.ts"
+
     # Backend-aligned API types: the package version is the successor of our
     # vendored applications/.../types-api.ts (upstream reduced that app file
     # to a re-export of the package one). It stays at the local src root because
@@ -197,38 +250,38 @@ declare -A PLAN_REF_FILE_MAP=(
 )
 
 # Shim files: local implementations, check upstream changes between syncs.
-# Shims whose upstream counterpart moved to packages/lumo-api-client/ are
-# listed in SHIM_MOVE_MAP (old app path -> new package-relative path).
 LUMO_SHIMS=(
     config.ts
-    types.ts
+    constants.ts
     crypto/index.ts
     crypto/types.ts
-    # lib/lumo-api-client/index.ts REMOVED from shims 2026-12-11: upstream
-    # deleted the barrel (see SHIM_MOVE_MAP comment); it is now a pure local
-    # shim with no upstream counterpart, like the PROTON_FROZEN files.
+    components/Conversation/artifact/artifactSourceDownload.ts
+    # components/LumoIcon/LumoIcon.tsx is a pure local shim (IconName type
+    # only; the upstream TSX icon component pulls React). Upstream has no .ts
+    # file at this path, so the shim-source check cannot track it.
+    hooks/useGuestMigration.ts
+    services/generation/recovery.ts
+    # lib/lumo-api-client/index.ts is a pure local shim: upstream deleted the
+    # app barrel and the package has no index.ts, so no counterpart to track.
     redux/slices/index.ts
     redux/slices/lumoUserSettings.ts
-    redux/slices/attachmentLoadingState.ts
     redux/store.ts
     redux/rootReducer.ts
     util/safeLogger.ts
     services/search/searchService.ts
-    serialization.ts
     messageHelpers.ts
     # Shims for upstream llm/ files synced verbatim (LUMO_FILES above): the
     # upstream originals pull in browser/React-only modules. Keep these in
     # step if upstream changes their counterpart.
+    llm/index.ts
     llm/requestContextFiles.ts
     util/resolveProjectFiles.ts
     services/modelsStore.ts
     features/client-tools/retrievalTool/exclusions.ts
     features/client-tools/retrievalTool/knowledgeReads.ts
-)
-
-declare -A SHIM_MOVE_MAP=(
-    # Upstream deleted the app barrel; the package has no index.ts either.
-    ["lib/lumo-api-client/index.ts"]="index.ts"
+    # Relocated locally: packages/lumo/src/mocks/handlers.ts ports the
+    # scenario generators from upstream __mocks__/handlers.ts.
+    __mocks__/handlers.ts
 )
 
 # Proton-packages: files synced from packages/ (mirroring packages/ structure)
@@ -236,7 +289,9 @@ declare -A SHIM_MOVE_MAP=(
 # NOTE: upstream removed packages/crypto and packages/utils (crypto now ships
 # as the @protontech/crypto npm package), so those files can no longer be
 # synced; they are tracked as frozen local shims in PROTON_FROZEN.
-PROTON_FILES=()
+PROTON_FILES=(
+    lumo-usage/nativeMobileApp.ts
+)
 
 # Proton-packages files that upstream no longer publishes (removed from the
 # monorepo in favor of the @protontech/crypto npm package). We keep our last
@@ -254,6 +309,19 @@ PROTON_FROZEN=(
 PROTON_SHIMS=(
     shared/lib/apps/helper.ts
     shared/lib/fetch/headers.ts
+    shared/lib/api/helpers/apiErrorHelper.ts
+    shared/lib/constants.ts
+    shared/lib/eventManager/eventManager.ts
+    shared/lib/helpers/sentry.ts
+    shared/lib/interfaces/Lumo.ts
+    shared/lib/interfaces/Api.ts
+    redux-shared-store-types/interface.ts
+)
+
+# Local shims that stand in for files under packages/lumo-api-client/ (checked
+# against that directory, not packages/).
+PKG_SHIMS=(
+    core/desktop-tools.ts
 )
 
 echo -e "${BLUE}=== Proton WebClients Upstream Sync ===${NC}\n"
@@ -305,8 +373,12 @@ PYEOF
 
     while IFS= read -r f; do
         known=0
-        for list in "${LUMO_FILES[@]}" "${LUMO_SHIMS[@]}" "${SHIM_MOVE_MAP[@]}"; do
+        for list in "${LUMO_FILES[@]}" "${LUMO_SHIMS[@]}"; do
             [ "$f" = "$list" ] && known=1 && break
+        done
+        # Vendored tests live under applications/lumo/src/app/llm/<key>.
+        for t in "${!UPSTREAM_TESTS[@]}"; do
+            [ "$f" = "llm/${t}" ] && known=1 && break
         done
         # PKG_FILE_MAP keys are package-relative — also check values that
         # land inside our tree under the src root.
@@ -352,17 +424,6 @@ download_packages_file() {
     local url="${PACKAGES_BASE_URL}/${packages_path}"
 
     curl -sfL -o "$output_file" "$url"
-}
-
-# Number of directory levels in a relative path ("." -> 0)
-path_depth() {
-    local dir
-    dir=$(dirname "$1")
-    if [ "$dir" = "." ]; then
-        echo 0
-    else
-        printf %s "$dir" | awk -F/ '{print NF}'
-    fi
 }
 
 # Rewrite package/import aliases that exist upstream but not in our tree.
@@ -700,7 +761,14 @@ for up_rel in "${!PKG_FILE_MAP[@]}"; do
     verify_local_imports "$temp_file" "$local_rel"
 
     if [ -f "$local_file" ]; then
-        if ! diff -q "$temp_file" "$local_file" >/dev/null 2>&1; then
+        # Same delta-stripping as LUMO_FILES: patched local files (keys.ts,
+        # types-api.ts) must be compared against the freshly downloaded file
+        # with our patch applied, or they flag as changed on every sync.
+        patched_file="${TEMP_DIR}/patched_pkg/${local_rel}"
+        mkdir -p "$(dirname "$patched_file")"
+        cp "$temp_file" "$patched_file"
+        apply_delta_to_download "$local_rel" "${TEMP_DIR}/patched_pkg"
+        if ! diff -q "$patched_file" "$local_file" >/dev/null 2>&1; then
             echo -e "  ${YELLOW}~${NC} packages/lumo-api-client/$up_rel -> $local_rel"
             CHANGED_PKG_FILES+=("$up_rel")
         fi
@@ -751,6 +819,37 @@ if [ ${#CHANGED_SHIMS_FILES[@]} -eq 0 ] && [ ${#FAILED_SHIMS_FILES[@]} -eq 0 ]; 
     echo -e "  ${GREEN}All ${#PROTON_FILES[@]} files up to date${NC}"
 fi
 
+# Check the verbatim Proton plan/entitlement references (packages/payments/)
+echo -e "\n${BLUE}Checking plan reference files (packages/payments/)...${NC}"
+declare -a CHANGED_PLAN_FILES=()
+declare -a FAILED_PLAN_FILES=()
+
+for up_rel in "${!PLAN_REF_FILE_MAP[@]}"; do
+    local_rel="${PLAN_REF_FILE_MAP[$up_rel]}"
+    local_file="${UPSTREAM_DIR}/${local_rel}"
+    temp_file="${TEMP_DIR}/plan_${up_rel//\//_}"
+
+    if ! download_packages_file "$up_rel" "$temp_file"; then
+        echo -e "  ${RED}✗${NC} packages/$up_rel (download failed)"
+        FAILED_PLAN_FILES+=("$up_rel")
+        continue
+    fi
+
+    if [ -f "$local_file" ]; then
+        if ! diff -q "$temp_file" "$local_file" >/dev/null 2>&1; then
+            echo -e "  ${YELLOW}~${NC} packages/$up_rel -> $local_rel"
+            CHANGED_PLAN_FILES+=("$up_rel")
+        fi
+    else
+        echo -e "  ${RED}+${NC} packages/$up_rel -> $local_rel (missing locally)"
+        CHANGED_PLAN_FILES+=("$up_rel")
+    fi
+done
+
+if [ ${#CHANGED_PLAN_FILES[@]} -eq 0 ] && [ ${#FAILED_PLAN_FILES[@]} -eq 0 ]; then
+    echo -e "  ${GREEN}All ${#PLAN_REF_FILE_MAP[@]} plan reference files up to date${NC}"
+fi
+
 # Check APP_VERSION specifically (important for x-pm-appversion header)
 # config.ts is a shim locally, so we download upstream version just for version comparison
 UPSTREAM_CONFIG_TEMP="${TEMP_DIR}/_upstream_config.ts"
@@ -775,13 +874,6 @@ commit_url() {
     local commit="$1"
     local path="$2"
     echo "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${commit}/applications/lumo/src/app/${path}"
-}
-
-# Build URL for a specific commit (packages/lumo-api-client/)
-pkg_commit_url() {
-    local commit="$1"
-    local path="$2"
-    echo "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${commit}/${PKG_API_CLIENT_BASE}/${path}"
 }
 
 # Build URL for a specific commit (packages/)
@@ -820,21 +912,12 @@ check_source_changes() {
         local old_file="${TEMP_DIR}/_old_${file_path//\//_}"
         local new_file="${TEMP_DIR}/_new_${file_path//\//_}"
 
-        # Shims whose upstream counterpart moved to packages/lumo-api-client/
-        # are diffed old-path@prev vs new-path@latest.
-        local new_rel="${SHIM_MOVE_MAP[$file_path]:-}"
         local got_old=false got_new=false
         if curl -sfL -o "$old_file" "$(commit_url "$PREV_COMMIT" "$file_path")" 2>/dev/null; then
             got_old=true
         fi
-        if [ -n "$new_rel" ]; then
-            if curl -sfL -o "$new_file" "$(pkg_commit_url "$LATEST_COMMIT" "$new_rel")" 2>/dev/null; then
-                got_new=true
-            fi
-        else
-            if curl -sfL -o "$new_file" "$(commit_url "$LATEST_COMMIT" "$file_path")" 2>/dev/null; then
-                got_new=true
-            fi
+        if curl -sfL -o "$new_file" "$(commit_url "$LATEST_COMMIT" "$file_path")" 2>/dev/null; then
+            got_new=true
         fi
 
         if $got_old && $got_new; then
@@ -850,11 +933,7 @@ check_source_changes() {
             echo -e "    $(github_file_diff_url "$file_path")"
             CHANGED_SOURCE_FILES+=("$file_path")
         elif $got_old && ! $got_new; then
-            if [ -n "$new_rel" ]; then
-                echo -e "  ${RED}-${NC} $file_path (moved upstream; no counterpart at packages/lumo-api-client/${new_rel})"
-            else
-                echo -e "  ${RED}-${NC} $file_path (removed upstream)"
-            fi
+            echo -e "  ${RED}-${NC} $file_path (removed upstream)"
         else
             echo -e "  ${RED}✗${NC} $file_path (download failed)"
         fi
@@ -883,7 +962,7 @@ check_proton_shims_source_changes() {
     fi
 
     local changes=0
-    for file_path in "${PROTON_SHIMS[@]}"; do
+    for file_path in "${PROTON_SHIMS[@]}" "${PKG_SHIMS[@]/#/lumo-api-client/}"; do
         local old_file="${TEMP_DIR}/_old_pkg_${file_path//\//_}"
         local new_file="${TEMP_DIR}/_new_pkg_${file_path//\//_}"
 
@@ -1034,23 +1113,26 @@ sync_files() {
         fi
     done
 
-    # Update commit tracking
-    echo "$LATEST_COMMIT" > "$COMMIT_FILE"
-    echo -e "  Updated .last-sync-commit (${LATEST_COMMIT:0:12})"
+    echo -e "\n${BLUE}Syncing ${#PLAN_REF_FILE_MAP[@]} plan reference files...${NC}"
+    for up_rel in "${!PLAN_REF_FILE_MAP[@]}"; do
+        local local_file="${UPSTREAM_DIR}/${PLAN_REF_FILE_MAP[$up_rel]}"
+        local temp_file="${TEMP_DIR}/plan_${up_rel//\//_}"
 
-    # Also update docs/upstream.md for human reference (Last sync line in
-    # the Source section; the authoritative pin lives in last-sync-commit).
-    if [ -f "docs/upstream.md" ]; then
-        sed -i "s/- \*\*Last sync:\*\* commit \`[a-f0-9]*\` — .*/- **Last sync:** commit \`${LATEST_COMMIT}\` — $(date +%Y-%m-%d) (updated by \`sync.sh\`; the authoritative pins are \`scripts\/upstream\/last-sync-commit\` and the per-package \`UPSTREAM\` files)/" "docs/upstream.md"
-    fi
+        if [ -f "$temp_file" ]; then
+            mkdir -p "$(dirname "$local_file")"
+            cp "$temp_file" "$local_file"
+        fi
+    done
 
-    # Apply patches after syncing pristine files
+    # Apply patches after syncing pristine files. The pin is only recorded
+    # once the build gate has passed (see the end of this script): it names
+    # the upstream commit the tree actually builds against.
     apply_patches
 }
 
 # Summary and prompt
 echo ""
-total_changes=$((${#CHANGED_FILES[@]} + ${#FAILED_FILES[@]} + ${#CHANGED_PKG_FILES[@]} + ${#FAILED_PKG_FILES[@]} + ${#CHANGED_SHIMS_FILES[@]} + ${#FAILED_SHIMS_FILES[@]} + ${#CHANGED_TEST_FILES[@]} + ${#FAILED_TEST_FILES[@]}))
+total_changes=$((${#CHANGED_FILES[@]} + ${#FAILED_FILES[@]} + ${#CHANGED_PKG_FILES[@]} + ${#FAILED_PKG_FILES[@]} + ${#CHANGED_SHIMS_FILES[@]} + ${#FAILED_SHIMS_FILES[@]} + ${#CHANGED_TEST_FILES[@]} + ${#FAILED_TEST_FILES[@]} + ${#CHANGED_PLAN_FILES[@]} + ${#FAILED_PLAN_FILES[@]} + ${#CHANGED_SOURCE_FILES[@]}))
 
 if [ $total_changes -eq 0 ]; then
     echo -e "${GREEN}Everything up to date.${NC}"
@@ -1066,9 +1148,11 @@ echo -e "${YELLOW}Summary:${NC}"
 [ ${#FAILED_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_FILES[@]} download failure(s)"
 [ ${#FAILED_PKG_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_PKG_FILES[@]} lumo-api-client download failure(s)"
 [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_SHIMS_FILES[@]} proton-packages download failure(s)"
+[ ${#CHANGED_PLAN_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_PLAN_FILES[@]} plan reference file(s) changed"
+[ ${#FAILED_PLAN_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_PLAN_FILES[@]} plan reference download failure(s)"
 [ ${#CHANGED_SOURCE_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_SOURCE_FILES[@]} shim/adapted source(s) changed"
 
-if [ ${#FAILED_FILES[@]} -gt 0 ] || [ ${#FAILED_PKG_FILES[@]} -gt 0 ] || [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ] || [ ${#FAILED_TEST_FILES[@]} -gt 0 ]; then
+if [ ${#FAILED_FILES[@]} -gt 0 ] || [ ${#FAILED_PKG_FILES[@]} -gt 0 ] || [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ] || [ ${#FAILED_TEST_FILES[@]} -gt 0 ] || [ ${#FAILED_PLAN_FILES[@]} -gt 0 ]; then
     echo -e "\n${RED}Cannot sync: file(s) failed to download.${NC}"
     echo "Fix the issue (check network, remove stale entries) and retry."
     exit 1
@@ -1108,9 +1192,18 @@ sync_files
 # the repo ends up pinned to a commit it cannot build against (2026-12-10:
 # full sync pulled Message/block/Credentials refactors we had no types for).
 PIN_FILE="scripts/upstream/last-sync-commit"
-PIN_BACKUP=""
-if [ -f "$PIN_FILE" ]; then
-    PIN_BACKUP=$(cat "$PIN_FILE")
+
+# Unresolved patch conflicts make tsc fail on the markers themselves, which
+# hides the real type errors behind them. Stop earlier and point at the files.
+conflicted=$(grep -rl '^<<<<<<< ' packages/lumo/src packages/proton/src 2>/dev/null || true)
+if [ -n "$conflicted" ]; then
+    echo ""
+    echo -e "${RED}Patch conflicts left markers — resolve them first:${NC}"
+    echo "$conflicted" | sed 's/^/  /'
+    echo ""
+    echo "  git checkout -- <file>   rolls back to the last sync"
+    echo "  file.orig                holds the pre-patch file for comparison"
+    exit 1
 fi
 
 echo -e "\n${BLUE}Build gate: tsc --noEmit ...${NC}"
@@ -1134,11 +1227,19 @@ if ! npx tsc --noEmit -p tsconfig.json; then
     echo "To roll back cleanly:"
     echo "  git checkout -- packages/lumo/src packages/proton/src"
     echo "  rm -f \$(git status --porcelain | awk '\$1==\"??\" {print \$2}')  # synced-orphaned new files"
-    if [ -n "$PIN_BACKUP" ]; then
-        echo "$PIN_BACKUP" > "$PIN_FILE"
-        echo "  (pin restored to $PIN_BACKUP)"
-    fi
+    echo "  (the pin in $PIN_FILE stays at the previously synced commit until the tree builds)"
     exit 1
+fi
+
+# Record the pin only after the build gate passed: it names the upstream
+# commit this tree actually builds against.
+echo "$LATEST_COMMIT" > "$PIN_FILE"
+echo -e "  Updated .last-sync-commit (${LATEST_COMMIT:0:12})"
+
+# Also update docs/upstream.md for human reference (Last sync line in
+# the Source section; the authoritative pin lives in last-sync-commit).
+if [ -f "docs/upstream.md" ]; then
+    sed -i "s/- \*\*Last sync:\*\* commit \`[a-f0-9]*\` — .*/- **Last sync:** commit \`${LATEST_COMMIT}\` — $(date +%Y-%m-%d) (updated by \`sync.sh\`; the authoritative pins are \`scripts\/upstream\/last-sync-commit\` and the per-package \`UPSTREAM\` files)/" "docs/upstream.md"
 fi
 
 echo -e "\n${GREEN}Sync complete.${NC} Review changes with git diff, then commit."

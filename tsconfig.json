@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "ES2022",
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2023", "DOM"],
     "moduleResolution": "node",
     "outDir": "./dist",
     "rootDir": ".",
@@ -24,6 +24,9 @@
       "@proton/crypto": ["packages/proton/src/crypto/index.ts"],
       "@proton/crypto/lib": ["packages/proton/src/crypto/index.ts"],
       "@proton/crypto/lib/*": ["packages/proton/src/crypto/lib/*"],
+      "ttag": ["src/shims/ttag.ts"],
+      "date-fns": ["src/shims/date-fns.ts"],
+      "react-redux": ["src/shims/react-redux.ts"],
       "lodash/isNil": ["src/shims/lodash-isNil.ts"],
       "lodash/isEqual": ["src/shims/lodash-isEqual.ts"],
       "lodash/isObject": ["src/shims/lodash-isObject.ts"],
@@ -32,7 +35,7 @@
     }
   },
   "include": ["src/**/*", "packages/**/*"],
-  "exclude": ["node_modules", "dist"],
+  "exclude": ["node_modules", "dist", "packages/lumo/src/plan-upstream/lumo-limits-raw.ts"],
   "tsc-alias": {
     "resolveFullPaths": true,
     "verbose": false

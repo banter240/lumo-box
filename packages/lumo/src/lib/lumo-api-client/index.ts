@@ -8,7 +8,8 @@
  */
 
 // Re-export types from the src-anchor types.ts (core/types no longer carries them)
-export { type RequestId, Role, type Turn, isTurn } from "../../types";
+export { type RequestId, Role, type Turn } from "../../types";
+export { isTurn } from "./types.js";
 
 // Deep-import funnels: src/ consumers must go through this barrel instead of
 // reaching into lib/lumo-api-client/core/* (coupling point: 1 not 7), so an

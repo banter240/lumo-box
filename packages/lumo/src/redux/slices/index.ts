@@ -5,6 +5,7 @@
  * UI slices (ghostChat, contextFilters, personalization, featureFlags) are omitted.
  */
 
+import { attachmentLoadingStateReducer } from './attachmentLoadingState';
 import attachmentsReducer from './core/attachments';
 import conversationsReducer from './core/conversations';
 import credentialsReducer from './core/credentials';
@@ -12,11 +13,11 @@ import idMapReducer from './core/idmap';
 import messagesReducer from './core/messages';
 import spacesReducer from './core/spaces';
 import { conversationPullStateReducer } from './conversationPullState';
+import errorsReducer from './meta/errors';
 import initializationReducer from './meta/initialization';
 import { messageLoadFailuresReducer } from './messageLoadFailures';
-
-// Type for attachment loading state
-type AttachmentLoadingStateMap = Record<string, unknown>;
+import guestMigrationReducer from './guestMigration';
+import lumoUserSettingsReducer from './lumoUserSettings';
 
 // Stub type for user state (the actual user data comes from @proton/shared in browser)
 type UserState = {
@@ -37,8 +38,11 @@ export const lumoReducers = {
     initialization: initializationReducer,
     conversationPullState: conversationPullStateReducer,
     messageLoadFailures: messageLoadFailuresReducer,
+    attachmentLoadingState: attachmentLoadingStateReducer,
+    errors: errorsReducer,
+    guestMigration: guestMigrationReducer,
+    lumoUserSettings: lumoUserSettingsReducer,
     // Stub reducers for slices referenced by selectors but not needed for Node.js
-    attachmentLoadingState: (_state: AttachmentLoadingStateMap = {}) => _state,
     user: (_state: UserState = { value: undefined }) => _state,
     ghostChat: (_state = { isGhostChatMode: false }) => _state,
     personalization: (_state = {}) => _state,

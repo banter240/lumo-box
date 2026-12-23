@@ -1,41 +1,37 @@
-import type { SagaIterator } from "redux-saga";
-import { call, delay } from "redux-saga/effects";
+import type { SagaIterator } from 'redux-saga';
+import { call, delay, put, select } from 'redux-saga/effects';
 
-/**
- * Vendored from upstream (applications/lumo/src/app/redux/sagas/sagaErrors.ts).
- *
- * Upstream extracted these retry/error primitives from the sagas barrel so that
- * `remote/api.ts` can throw client errors without pulling the whole root-saga
- * module graph (and its UI-layer dependencies) into the HTTP layer. Keep in sync
- * with the copies re-exported from `redux/sagas/index.ts`.
- */
+import { traceError } from '@proton/shared/lib/helpers/sentry';
+
+import { setLocalSaveFailed } from '../slices/meta/errors';
+import type { LumoState } from '../store';
 
 export let RETRY_PUSH_EVERY_MS = 30000;
 
 export function setRetryPushEveryMs(ms: number) {
-  RETRY_PUSH_EVERY_MS = ms;
+    RETRY_PUSH_EVERY_MS = ms;
 }
 
 export class ClientError extends Error {
-  constructor(message: string) {
-    super(message);
-    Object.setPrototypeOf(this, ClientError.prototype);
-    this.name = "ClientError";
-    if (Error.captureStackTrace) {
-      Error.captureStackTrace(this, ClientError);
+    constructor(message: string) {
+        super(message);
+        Object.setPrototypeOf(this, ClientError.prototype);
+        this.name = 'ClientError';
+        if (Error.captureStackTrace) {
+            Error.captureStackTrace(this, ClientError);
+        }
     }
-  }
 }
 
 export class ConflictClientError extends ClientError {
-  constructor(message: string) {
-    super(message);
-    Object.setPrototypeOf(this, ConflictClientError.prototype);
-    this.name = "ConflictClientError";
-    if (Error.captureStackTrace) {
-      Error.captureStackTrace(this, ConflictClientError);
+    constructor(message: string) {
+        super(message);
+        Object.setPrototypeOf(this, ConflictClientError.prototype);
+        this.name = 'ConflictClientError';
+        if (Error.captureStackTrace) {
+            Error.captureStackTrace(this, ConflictClientError);
+        }
     }
-  }
 }
 
 /**
@@ -44,81 +40,71 @@ export class ConflictClientError extends ClientError {
  * spaces per user). The backend signals this via HTTP 422.
  */
 export class LimitReachedError extends ClientError {
-  public readonly resource: "messages" | "assets" | "conversations" | "spaces";
+    public readonly resource: 'messages' | 'assets' | 'conversations' | 'spaces';
 
-  public readonly serverMessage?: string;
+    public readonly serverMessage?: string;
 
-  public readonly code?: number;
+    public readonly code?: number;
 
-  constructor(
-    resource: LimitReachedError["resource"],
-    opts: { serverMessage?: string; code?: number } = {},
-  ) {
-    super(
-      `Limit reached for ${resource}${opts.serverMessage ? `: ${opts.serverMessage}` : ""}`,
-    );
-    this.resource = resource;
-    this.serverMessage = opts.serverMessage;
-    this.code = opts.code;
-    Object.setPrototypeOf(this, LimitReachedError.prototype);
-    this.name = "LimitReachedError";
-    if (Error.captureStackTrace) {
-      Error.captureStackTrace(this, LimitReachedError);
+    constructor(resource: LimitReachedError['resource'], opts: { serverMessage?: string; code?: number } = {}) {
+        super(`Limit reached for ${resource}${opts.serverMessage ? `: ${opts.serverMessage}` : ''}`);
+        this.resource = resource;
+        this.serverMessage = opts.serverMessage;
+        this.code = opts.code;
+        Object.setPrototypeOf(this, LimitReachedError.prototype);
+        this.name = 'LimitReachedError';
+        if (Error.captureStackTrace) {
+            Error.captureStackTrace(this, LimitReachedError);
+        }
     }
-  }
 }
 
 export function isClientError(err: unknown): err is ClientError {
-  return err instanceof ClientError;
+    return err instanceof ClientError;
 }
 
-export function isConflictClientError(
-  err: unknown,
-): err is ConflictClientError {
-  return err instanceof ConflictClientError;
+export function isConflictClientError(err: unknown): err is ConflictClientError {
+    return err instanceof ConflictClientError;
 }
 
 export function isLimitReachedError(err: unknown): err is LimitReachedError {
-  return err instanceof LimitReachedError;
+    return err instanceof LimitReachedError;
 }
 
 export function callWithRetry<R>(
-  fn: (...args: any[]) => Promise<R>,
-  args: any[],
-  maxRetries?: number,
-  baseDelay?: number,
+    fn: (...args: any[]) => Promise<R>,
+    args: any[],
+    maxRetries?: number,
+    baseDelay?: number
 ): SagaIterator<R>;
 export function callWithRetry<R>(
-  fn: (...args: any[]) => SagaIterator<R>,
-  args: any[],
-  maxRetries?: number,
-  baseDelay?: number,
+    fn: (...args: any[]) => SagaIterator<R>,
+    args: any[],
+    maxRetries?: number,
+    baseDelay?: number
 ): SagaIterator<R>;
-export function* callWithRetry<R>(
-  fn: any,
-  args: any[] = [],
-  maxRetries = 3,
-  baseDelay = 500,
-): SagaIterator<R> {
-  let attempt = 0;
-  while (true) {
-    try {
-      // works whether fn is an async fn or a generator fn
-      return yield call(fn, ...args);
-    } catch (err) {
-      if (++attempt >= maxRetries) throw err;
-      yield delay(baseDelay * 2 ** (attempt - 1));
+export function* callWithRetry<R>(fn: any, args: any[] = [], maxRetries = 3, baseDelay = 500): SagaIterator<R> {
+    let attempt = 0;
+    while (true) {
+        try {
+            // works whether fn is an async fn or a generator fn
+            return yield call(fn, ...args);
+        } catch (err) {
+            if (++attempt >= maxRetries) throw err;
+            yield delay(baseDelay * 2 ** (attempt - 1));
+        }
     }
-  }
 }
 
-/** Reports a failed IndexedDB write. Upstream routes this through Sentry
- * and the meta/errors slice; neither exists here, so it degrades to a
- * console error (once per session like upstream). */
-let localSaveFailureLogged = false;
+/** Reports a failed IndexedDB write to Sentry and to the user, once per session. */
 export function* reportLocalSaveFailure(operation: string, error: unknown): SagaIterator<void> {
-  console.error(`${operation}: local save failed, pushing anyway`, error);
-  if (!localSaveFailureLogged) {
-    localSaveFailureLogged = true;
-  }
+    console.error(`${operation}: local save failed, pushing anyway`, error);
+    const alreadyReported: boolean = yield select((state: LumoState) => state.errors.localSaveFailed);
+    if (alreadyReported) {
+        return;
+    }
+    yield put(setLocalSaveFailed());
+    traceError(error instanceof Error ? error : new Error(String(error)), {
+        tags: { source: 'lumo-local-save', operation },
+    });
 }

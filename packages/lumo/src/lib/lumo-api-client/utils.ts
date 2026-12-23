@@ -1,4 +1,4 @@
-import { type RequestId, type Turn, isTurn } from '../../types';
+import { type RequestId, type Turn, isTurn } from './types';
 import { Role } from '../../types-api';
 
 /**

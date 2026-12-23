@@ -1,7 +1,11 @@
 /**
- * Mock scenario generators - shim for upstream mocks/handlers.ts
+ * Mock scenario generators - shim for upstream __mocks__/handlers.ts
  *
- * Source: https://github.com/ProtonMail/WebClients/blob/main/applications/lumo/src/app/mocks/handlers.ts
+ * Source: https://github.com/ProtonMail/WebClients/blob/main/applications/lumo/src/app/__mocks__/handlers.ts
+ *
+ * Local divergence: upstream scenarios are success / error / timeout /
+ * rejected / toolCall / rateLimit; this port keeps the older weeklyLimit
+ * scenario (HTTP 429 with Code 2028) instead of rateLimit.
  *
  * The upstream file uses MSW (Mock Service Worker) for HTTP interception.
  * We extract only the scenario generators (pure async functions) and helpers.

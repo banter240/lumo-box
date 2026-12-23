@@ -8,7 +8,7 @@ This document is for contributors maintaining the integration with Proton's WebC
 
 - **Repository:** https://github.com/ProtonMail/WebClients
 - **Branch:** `main`
-- **Last sync:** commit `0534af7021c47de4b3f7bc0d1fb04c7712e86518` — 2026-12-20 (updated by `sync.sh`; the authoritative pins are `scripts/upstream/last-sync-commit` and the per-package `UPSTREAM` files)
+- **Last sync:** commit `14996188bd1c2589b59670c1fdae9048a19d8b5e` — 2026-12-23 (updated by `sync.sh`; the authoritative pins are `scripts/upstream/last-sync-commit` and the per-package `UPSTREAM` files)
 - **Paths:**
   - `applications/lumo/src/app/` - Lumo application code
   - `packages/lumo-api-client/` - Extracted Lumo API client package (successor of the former
@@ -61,8 +61,8 @@ packages/
 │   ├── patches/
 │   │   ├── series
 │   │   ├── keys.patch
-│   │   ├── redux-selectors.patch
 │   │   ├── redux-sagas-index.patch
+│   │   ├── redux-types-api.patch
 │   │   └── indexedDb-db.patch
 │   ├── src/                    # Mirrors applications/lumo/src/app/ (plus
 │   │   │                       # packages/lumo-api-client/ via PKG_FILE_MAP)
@@ -71,6 +71,8 @@ packages/
 │   │   ├── lib/
 │   │   │   └── lumo-api-client/  # Synced from packages/lumo-api-client/
 │   │   │                          (imports rewritten to local layout)
+│   │   ├── mocks/              # Scenario-handler shim (upstream __mocks__/)
+│   │   ├── plan-upstream/      # Reference copies from packages/payments/core/
 │   │   ├── redux/              # Synced + patched
 │   │   └── ...
 │   └── package.json
@@ -99,16 +101,23 @@ src/
 
 ## Current State
 
-- **~30 files** synced unchanged from `applications/lumo/src/app/` (plus ~10 moved to `packages/lumo-api-client/`, see below)
-- **10 moved files** synced from `packages/lumo-api-client/` via the `PKG_FILE_MAP` in `sync.sh`
+- **98 files** synced from `applications/lumo/src/app/` (`LUMO_FILES`); all but the
+  handful listed under Patched Files below are upstream-verbatim
+- **33 moved files** synced from `packages/lumo-api-client/` via the `PKG_FILE_MAP` in `sync.sh`
   (mapped to `packages/lumo/src/lib/lumo-api-client/…` and `packages/lumo/src/keys.ts` / `types-api.ts`,
   with import specifiers rewritten to the local layout)
 - **3 frozen files** formerly synced from `packages/` (aesGcm.ts, hash.ts, mergeUint8Arrays.ts —
   upstream removed `packages/crypto` and `packages/utils` in favor of the `@protontech/crypto` npm package)
-- **4 patches** for Node.js adaptations (mostly IndexedDB transaction fixes)
-- **13 shims** in `lumo/` (local implementations; listed in `sync.sh` as `LUMO_SHIMS`)
-- **2 shims** in `proton/` (tracked for upstream changes; the crypto ones are frozen)
-- **9 shims** in `shims/` (polyfills and library wrappers)
+- **10 patches** for Node.js adaptations (IndexedDB transaction healing, declaration-export
+  and import-suffix details — see Patched Files)
+- **21 shims** in `lumo/` (local implementations; listed in `sync.sh` as `LUMO_SHIMS`; two more
+  pure-local files have no upstream counterpart and are only listed in the table below)
+- **9 shims** (incl. `shared/lib/interfaces/Api.ts`), **1 `lumo-api-client` shim** (`core/desktop-tools.ts`,
+  listed as `PKG_SHIMS`) and **1 synced file** (`lumo-usage/nativeMobileApp.ts`) in `proton/` (the crypto ones are frozen)
+- **14 shims** in `shims/` (polyfills and library wrappers)
+- **2 plan reference files** synced verbatim from `packages/payments/core/` via
+  `PLAN_REF_FILE_MAP` (`plan-upstream/lumo-limits-raw.ts`, `plan-upstream/entitlement-names.ts`;
+  the `-raw` file is a reference only and excluded from `tsc`)
 
 ## Updating from Upstream
 
@@ -140,32 +149,51 @@ patched. See `sync.sh` for the full lists.
 
 ### Patched Files
 
-| File                   | Patch                     | Description                                         |
-| ---------------------- | ------------------------- | --------------------------------------------------- |
-| `keys.ts`              | `keys.patch`              | Export for Node.js (no webpack DefinePlugin)        |
-| `redux/selectors.ts`   | `redux-selectors.patch`   | Remove react-redux, @proton/account                 |
-| `redux/sagas/index.ts` | `redux-sagas-index.patch` | Fix IDB transaction auto-commit in loadReduxFromIdb |
-| `indexedDb/db.ts`      | `indexedDb-db.patch`      | Fix IDB transaction auto-commit throughout DbApi    |
+| File                                | Patch                             | Description                                                     |
+| ----------------------------------- | --------------------------------- | --------------------------------------------------------------- |
+| `keys.ts`                           | `keys.patch`                      | Export for Node.js (no webpack DefinePlugin)                    |
+| `indexedDb/db.ts`                   | `indexedDb-db.patch`              | Heal indexeddbshim auto-committed transactions throughout DbApi |
+| `redux/sagas/index.ts`              | `redux-sagas-index.patch`         | Read IDB stores in separate transactions (auto-commit)          |
+| `redux/sagas/conversations.ts`      | `redux-sagas-conversations.patch` | Redux-first soft-delete ordering (sync store contract)          |
+| `util/date.ts`                      | `redux-util-date.patch`           | Drop UI-only i18n helper                                        |
+| `redux/slices/meta/initialization.ts` | `redux-init.patch`              | Export `InitializationState` for declaration emit               |
+| `redux/slices/guestMigration.ts`    | `redux-slices-guestMigration.patch` | Export `GuestMigrationState` for declaration emit             |
+| `redux/slices/meta/errors.ts`       | `redux-slices-meta-errors.patch`  | Export `ErrorState` for declaration emit                        |
+| `types-api.ts`                      | `redux-types-api.patch`           | `total_tokens` field + `IMAGE_ASPECT_RATIOS` tuple              |
+| `providers/modelTierConstants.ts`   | `providers-modelTierConstants.patch` | Drop `.ts` import suffix (moduleResolution `node`)          |
 
 ### Shims in lumo/ (LUMO_SHIMS)
 
 Local implementations that replace upstream Lumo app files. The sync script warns when upstream changes.
 
-| File                                     | Purpose                                                                              |
-| ---------------------------------------- | ------------------------------------------------------------------------------------ |
-| `config.ts`                              | APP_NAME, APP_VERSION, API_URL                                                       |
-| `types.ts`                               | Upstream now imports app-only modules (components/, features/); kept diverged        |
-| `crypto/index.ts`                        | Local crypto barrel (upstream moved to `@protontech/crypto`)                         |
-| `crypto/types.ts`                        | Local additions (AesKwCryptoKey, MasterCryptoKey) not in upstream                    |
-| `lib/lumo-api-client/index.ts`           | Minimal barrel (upstream deleted the app barrel; the package has no index.ts either) |
-| `mocks/handlers.ts`                      | Scenario generators (upstream uses MSW)                                              |
-| `redux/slices/index.ts`                  | Core slices only (no UI slices)                                                      |
-| `redux/slices/lumoUserSettings.ts`       | Stub for Node.js                                                                     |
-| `redux/slices/attachmentLoadingState.ts` | Stub for saga compat                                                                 |
-| `redux/store.ts`                         | Simplified for Node.js (no browser middleware)                                       |
-| `redux/rootReducer.ts`                   | No @proton/redux-shared-store                                                        |
-| `util/safeLogger.ts`                     | Console logging                                                                      |
-| `services/search/searchService.ts`       | Stub                                                                                 |
+| File                                                | Purpose                                                                              |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `config.ts`                                         | APP_NAME, APP_VERSION, API_URL                                                       |
+| `constants.ts`                                      | Upload/serialization limits (upstream file pulls @proton/payments)                   |
+| `crypto/index.ts`                                   | Local crypto barrel (upstream moved to `@protontech/crypto`)                         |
+| `crypto/types.ts`                                   | Local additions (AesKwCryptoKey, MasterCryptoKey) not in upstream                    |
+| `components/Conversation/artifact/artifactSourceDownload.ts` | Node adaptation of the artifact download builder (no reveal/vega)           |
+| `components/LumoIcon/LumoIcon.ts`                   | `IconName` type only (pure local; upstream is `.tsx`, not in `LUMO_SHIMS`)            |
+| `hooks/useGuestMigration.ts`                        | `GuestMigrationData` type only (browser hook migrates localStorage)                  |
+| `services/generation/recovery.ts`                   | Recovery read/remove wrappers over `dbApi.recovery`                                  |
+| `lib/lumo-api-client/index.ts`                      | Minimal barrel (pure local; upstream deleted the app barrel, no counterpart)          |
+| `redux/slices/index.ts`                             | Core slices only (no UI slices)                                                      |
+| `redux/slices/lumoUserSettings.ts`                  | Stub for Node.js                                                                     |
+| `redux/store.ts`                                    | Simplified for Node.js (no browser middleware)                                       |
+| `redux/rootReducer.ts`                              | No @proton/redux-shared-store                                                        |
+| `util/safeLogger.ts`                                | Console logging                                                                      |
+| `services/search/searchService.ts`                  | Stub                                                                                 |
+| `messageHelpers.ts`                                 | Node-safe message helpers                                                            |
+| `llm/index.ts`                                      | Pure turn-building subset (full upstream pipeline is Redux/IndexedDB-bound)           |
+| `llm/requestContextFiles.ts`                        | Node-safe context-file collection                                                    |
+| `util/resolveProjectFiles.ts`                       | Node-safe project file resolution                                                    |
+| `services/modelsStore.ts`                           | Model list stub                                                                      |
+| `features/client-tools/retrievalTool/exclusions.ts` | Node-safe retrieval exclusions                                                       |
+| `features/client-tools/retrievalTool/knowledgeReads.ts` | Node-safe knowledge reads                                                        |
+| `__mocks__/handlers.ts` (local `mocks/handlers.ts`)  | Mock scenario generators ported from upstream `__mocks__/handlers.ts`                |
+
+(`types.ts`, `serialization.ts` and `redux/slices/attachmentLoadingState.ts` are now
+upstream-verbatim and live in `LUMO_FILES`.)
 
 ### Shims in proton/ (PROTON_SHIMS)
 
@@ -175,6 +203,19 @@ Local implementations for `@proton/*` packages. The sync script warns when upstr
 | ----------------------------- | ------------------------- |
 | `shared/lib/apps/helper.ts`   | APP_NAME stub             |
 | `shared/lib/fetch/headers.ts` | UID/Authorization headers |
+| `shared/lib/api/helpers/apiErrorHelper.ts` | API error helpers including `getIsConnectionIssue` |
+| `shared/lib/constants.ts`     | `LUMO_SHORT_APP_NAME` stub |
+| `shared/lib/eventManager/eventManager.ts` | `EventManager<T>` type only |
+| `shared/lib/helpers/sentry.ts` | `traceError` stub        |
+| `shared/lib/interfaces/Lumo.ts` | `LumoEventResponse` type |
+| `shared/lib/interfaces/Api.ts` | `Api` type alias (upstream file lives in `packages/shared/`) |
+| `redux-shared-store-types/interface.ts` | `ProtonThunkArguments` type |
+
+Local shim for a `packages/lumo-api-client/` file (`PKG_SHIMS` in `sync.sh`):
+
+| File                          | Purpose                   |
+| ----------------------------- | ------------------------- |
+| `core/desktop-tools.ts`       | Headless stub for the desktop IPC surface (no Tauri bridge in Node) |
 
 Frozen local copies (upstream removed `packages/crypto`; tracked as `PROTON_FROZEN` in `sync.sh`):
 
@@ -215,6 +256,9 @@ Upstream code uses `@proton/*` imports. These are mapped in `tsconfig.json`:
 | `lodash/isObject`       | `src/shims/lodash-isObject.ts`       |
 | `json-stable-stringify` | `src/shims/json-stable-stringify.ts` |
 | `toposort`              | `src/shims/toposort.ts`              |
+| `ttag`                  | `src/shims/ttag.ts`                  |
+| `date-fns`              | `src/shims/date-fns.ts`              |
+| `react-redux`           | `src/shims/react-redux.ts`           |
 
 ## Patches
 

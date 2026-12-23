@@ -1,0 +1,17 @@
+Description: Export ErrorState so the root reducer declaration emits
+Origin: vendor
+Author: lumo-box
+---
+
+diff --git a/redux/slices/meta/errors.ts b/redux/slices/meta/errors.ts
+--- a/redux/slices/meta/errors.ts
++++ b/redux/slices/meta/errors.ts
+@@ -70,7 +70,7 @@
+ }
+ 
+ // State interface
+-interface ErrorState {
++export interface ErrorState {
+     conversationErrors: Record<ConversationId, ConversationError[]>;
+     tierErrors: TierError[];
+     resourceLimitErrors: ResourceLimitError[];

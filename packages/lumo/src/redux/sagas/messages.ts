@@ -2,17 +2,22 @@ import isEqual from 'lodash/isEqual';
 import type { SagaIterator } from 'redux-saga';
 import { actionChannel, call, delay, fork, getContext, put, race, select, take } from 'redux-saga/effects';
 
+import { MAX_MESSAGES_PER_CONVERSATION } from '../../constants/limits';
 import type { AesGcmCryptoKey } from '../../crypto/types';
 import type { DbApi } from '../../indexedDb/db';
+import { isGeneratedImageAttachment } from '../../lib/imageAttachment';
 import type { LumoApi } from '../../remote/api';
 import { convertNewMessageToApi } from '../../remote/conversion';
 import type { Priority } from '../../remote/scheduler';
-import type { IdMapEntry, LocalId, RemoteId, RemoteMessage, ResourceType } from '../../remote/types';
+import type { IdMapEntry, RemoteId, RemoteMessage, ResourceType } from '../../remote/types';
 import { deserializeMessage, serializeMessage } from '../../serialization';
+import type { RecoveryRecord } from '../../services/generation/recovery';
+import { getGenerationRecovery, removeGenerationRecovery } from '../../services/generation/recovery';
 import type { Conversation, Message, MessageId, SerializedMessage, Space, SpaceId } from '../../types';
-import { cleanMessage, cleanSerializedMessage, getSpaceDek } from '../../types';
+import { cleanMessage, cleanSerializedMessage, getSpaceDek, isEmptyMessagePriv } from '../../types';
 import { selectConversationById, selectMessageById, selectRemoteIdFromLocal, selectSpaceById } from '../selectors';
 import type { PullAttachmentRequest } from '../slices/core/attachments';
+import { pushAttachmentRequest } from '../slices/core/attachments';
 import { pullConversationRequest } from '../slices/core/conversations';
 import { addIdMapEntry } from '../slices/core/idmap';
 import {
@@ -23,7 +28,6 @@ import {
     deleteMessage,
     locallyRefreshMessageFromRemoteRequest,
     pullMessageFailure,
-    pullMessageRequest,
     pullMessageSuccess,
     pushMessageFailure,
     pushMessageNeedsRetry,
@@ -32,11 +36,20 @@ import {
     pushMessageSuccess,
 } from '../slices/core/messages';
 import { messageDecryptionFailed } from '../slices/messageLoadFailures';
+import { addResourceLimitError } from '../slices/meta/errors';
 import type { LumoState } from '../store';
 import { considerRequestingFullAttachment } from './attachments';
-import { waitForConversation } from './conversations';
+import { considerRequestingFullMessage, waitForConversation } from './conversationMessageCoordination';
 import { waitForMapping } from './idmap';
-import { ClientError, RETRY_PUSH_EVERY_MS, callWithRetry, isClientError, isConflictClientError, reportLocalSaveFailure } from './sagaErrors';
+import {
+    ClientError,
+    RETRY_PUSH_EVERY_MS,
+    callWithRetry,
+    isClientError,
+    isConflictClientError,
+    isLimitReachedError,
+    reportLocalSaveFailure,
+} from './sagaErrors';
 import { waitForSpace } from './spaces';
 
 const PARENT_MESSAGE_MAPPING_TIMEOUT_MS = 30_000;
@@ -46,7 +59,7 @@ export type WaitingMessageUploads = Map<MessageId, Set<MessageId>>;
 
 /*** helpers ***/
 
-export function* saveDirtyMessage(serializedMessage: SerializedMessage): SagaIterator<boolean> {
+function* saveDirtyMessage(serializedMessage: SerializedMessage): SagaIterator<boolean> {
     console.log('Saga triggered: saveDirtyMessage', serializedMessage);
 
     // Check if this message belongs to a ghost conversation - if so, skip saving to IndexedDB
@@ -71,7 +84,7 @@ export function* saveDirtyMessage(serializedMessage: SerializedMessage): SagaIte
     }
 }
 
-export function* clearDirtyIfUnchanged(serializedMessage: SerializedMessage): SagaIterator<boolean> {
+function* clearDirtyIfUnchanged(serializedMessage: SerializedMessage): SagaIterator<boolean> {
     console.log('Saga triggered: clearDirtyIfUnchanged', serializedMessage);
     // fixme: possibly racy between getting `fresh` and storing the object
     // fixme: consider delegating the CAS to dbApi instead, which can manage the read-then-write inside a tx
@@ -91,7 +104,7 @@ export function* clearDirtyIfUnchanged(serializedMessage: SerializedMessage): Sa
     }
 }
 
-export function* serializeMessageSaga(message: Message, spaceDek?: AesGcmCryptoKey): SagaIterator<SerializedMessage> {
+function* serializeMessageSaga(message: Message, spaceDek?: AesGcmCryptoKey): SagaIterator<SerializedMessage> {
     const { id: localId, conversationId } = message;
 
     let spaceDek_: AesGcmCryptoKey;
@@ -156,20 +169,6 @@ export function* deserializeMessageSaga(
         throw new Error(`deserializeMessageSaga ${localId}: cannot deserialize message ${localId}`);
     }
     return cleanMessage(deserializedMessage);
-}
-
-export function* waitForMessage(localId: LocalId): SagaIterator<Message> {
-    const type = 'message';
-    console.log(`Saga triggered: waitForMessage: ${type} ${localId}`);
-    const mapped: Message | undefined = yield select(selectMessageById(localId));
-    if (mapped) {
-        console.log(`waitForMessage: requested ${type} ${localId} -> found immediately, returning value`);
-        return mapped;
-    }
-    console.log(`waitForMessage: requested ${type} ${localId} -> not ready, waiting`);
-    const { payload: resource }: ReturnType<typeof addMessage> = yield take((a: any) => a.type === addMessage.type && a.payload.id === localId);
-    console.log(`waitForMessage: requested ${type} ${localId} -> now available, returning value ${resource}`);
-    return resource;
 }
 
 /*** loggers ***/
@@ -297,7 +296,7 @@ export function forgetWaitingMessageUploads(
     }
 }
 
-export function* httpPostMessage(
+function* httpPostMessage(
     serializedMessage: SerializedMessage,
     priority: Priority,
     remoteConversationId: RemoteId,
@@ -307,8 +306,31 @@ export function* httpPostMessage(
     const type: ResourceType = 'message';
     const { id: localId, conversationId: localConversationId } = serializedMessage;
     const messageToApi = convertNewMessageToApi(serializedMessage, remoteConversationId, remoteParentId);
+    const record: RecoveryRecord | undefined = yield call(getGenerationRecovery, localConversationId);
+    if (record?.message.id === localId && record.checkpoint.phase === 'completed') {
+        // The message POST deletes replay buffers, so its generated images must be stored first.
+        for (const attachment of record.message.attachments ?? []) {
+            if (!isGeneratedImageAttachment(attachment)) {
+                continue;
+            }
+            const remoteAttachmentId: RemoteId | undefined = yield select(
+                selectRemoteIdFromLocal('attachment', attachment.id)
+            );
+            if (!remoteAttachmentId) {
+                yield put(pushAttachmentRequest({ id: attachment.id }));
+                yield call(waitForMapping, 'attachment', attachment.id);
+            }
+        }
+        messageToApi.GenerationJobs = [...(record.checkpoint.previousJobs ?? []), record.checkpoint].map((job) => ({
+            JobID: job.jobId,
+            Token: job.token,
+        }));
+    }
     const lumoApi: LumoApi = yield getContext('lumoApi');
     const remoteId = yield call([lumoApi, lumoApi.postMessage], messageToApi, priority);
+    if (record?.message.id === localId && record.checkpoint.phase === 'completed') {
+        yield call(removeGenerationRecovery, localConversationId, record.checkpoint.jobId);
+    }
     const entry = { type, localId, remoteId };
     yield put(addIdMapEntry({ ...entry, saveToIdb: true }));
     return entry;
@@ -322,24 +344,27 @@ export function* pushMessage(
     const type: ResourceType = 'message';
     const { id: localId } = payload;
     const priority = payload.priority || 'urgent';
-    const message: Message | undefined = yield select(selectMessageById(localId));
-    if (!message) {
-        throw new Error(`cannot find ${type} ${localId} in Redux`);
-    }
 
-    // Ghost chat mode: skip remote persistence entirely
-    const isGhostMode: boolean = yield select((state: LumoState) => state.ghostChat?.isGhostChatMode || false);
-    if (isGhostMode) {
-        console.log('pushMessage: Ghost mode is enabled, skipping remote persistence');
+    // A generation can finish after navigation to another chat. Persistence belongs
+    // to this message's conversation, not the mode of the currently displayed chat.
+    const pendingMessage: Message | undefined = yield select(selectMessageById(localId));
+    const conversation: Conversation | undefined = pendingMessage
+        ? yield select(selectConversationById(pendingMessage.conversationId))
+        : undefined;
+    if (conversation?.ghost) {
+        console.log('pushMessage: Ghost conversation, skipping persistence');
         yield put(pushMessageSuccess(payload));
         return;
     }
+
+    let message: Message | undefined;
 
     try {
         const dbApi: DbApi = yield getContext('dbApi');
         const idbMessage: SerializedMessage | undefined = yield call([dbApi, dbApi.getMessageById], localId);
 
-        // Deletion case
+        // Deletion case — must run before the Redux lookup so tombstones cleared on
+        // reload (e.g. space cascade soft-delete) do not require a hydrated message.
         if (idbMessage) {
             // If there is an object in IDB and it has deleted+dirty flags, we push the deletion and exit
             const { deleted, dirty } = idbMessage;
@@ -364,6 +389,11 @@ export function* pushMessage(
                     return;
                 }
             }
+        }
+
+        message = yield select(selectMessageById(localId));
+        if (!message) {
+            throw new Error(`cannot find ${type} ${localId} in Redux`);
         }
 
         if (message.placeholder) {
@@ -427,11 +457,22 @@ export function* pushMessage(
             // local-to-remote id mapping will stop this message from being POSTed again because, as we said above, we
             // only POST resources having no id mapping.
             // Recording that id mapping is done as part of the normal flow of processing the pullConversation response.
-            const conversationId = message.conversationId;
+            const conversationId = message?.conversationId;
             if (conversationId) {
                 yield put(pullConversationRequest({ id: conversationId }));
             }
             yield put(pushMessageNeedsRetry(payload));
+        } else if (isLimitReachedError(e)) {
+            yield put(
+                addResourceLimitError({
+                    resource: 'messages',
+                    limit: MAX_MESSAGES_PER_CONVERSATION,
+                    conversationId: message?.conversationId,
+                    serverMessage: e.serverMessage,
+                    code: e.code,
+                })
+            );
+            yield put(pushMessageFailure({ ...payload, error: `${e}` }));
         } else if (isClientError(e)) {
             yield put(pushMessageFailure({ ...payload, error: `${e}` }));
         } else {
@@ -448,24 +489,41 @@ export function* retryPushMessage({ payload }: { payload: PushMessageRequest }):
 
 /*** sync: remote -> local ***/
 
-export function* refreshMessageFromRemote({ payload: remoteMessage }: { payload: RemoteMessage }): SagaIterator<any> {
+export function* refreshMessageFromRemote(
+    { payload: remoteMessage }: { payload: RemoteMessage },
+    snapshotSpaceId?: SpaceId
+): SagaIterator<Message | undefined> {
     console.log('Saga triggered: refreshMessageFromRemote', remoteMessage);
     const type = 'message';
     const dbApi: DbApi = yield getContext('dbApi');
     const { id: localId, conversationId: localConversationId, remoteId } = remoteMessage;
 
-    // Update the remote id mapping
-    yield put(addIdMapEntry({ type, localId, remoteId, saveToIdb: true })); // Redux
+    const mapping = addIdMapEntry({ type, localId, remoteId, saveToIdb: true });
+    if (!snapshotSpaceId) {
+        yield put(mapping);
+    }
 
-    // Compare with object in Redux
-    const localConversation: Conversation = yield call(waitForConversation, localConversationId);
-    const localSpaceId: SpaceId = localConversation.spaceId;
-    const localSpace: Space = yield call(waitForSpace, localSpaceId);
+    // Background sync can receive a message before its parents. A snapshot starts from existing parents and
+    // must fail if they disappear during the fetch, since they may never be added again.
+    const localConversation: Conversation | undefined = snapshotSpaceId
+        ? yield select(selectConversationById(localConversationId))
+        : yield call(waitForConversation, localConversationId);
+    if (!localConversation || (snapshotSpaceId && localConversation.spaceId !== snapshotSpaceId)) {
+        throw new Error('Conversation is unavailable locally');
+    }
+    const localSpace: Space | undefined = snapshotSpaceId
+        ? yield select(selectSpaceById(snapshotSpaceId))
+        : yield call(waitForSpace, localConversation.spaceId);
+    if (!localSpace) {
+        throw new Error('Conversation space is unavailable locally');
+    }
     const spaceDek: AesGcmCryptoKey = yield call(getSpaceDek, localSpace);
     const deserializedRemoteMessage: Message | null = yield call(deserializeMessage, remoteMessage, spaceDek);
     if (!deserializedRemoteMessage) {
         console.error(`refreshMessageFromRemote: cannot deserialize message ${localId} from remote`);
-        yield put(messageDecryptionFailed(remoteMessage));
+        if (!snapshotSpaceId) {
+            yield put(messageDecryptionFailed(remoteMessage));
+        }
         return;
     }
     const cleanRemote = cleanMessage(deserializedRemoteMessage);
@@ -476,7 +534,7 @@ export function* refreshMessageFromRemote({ payload: remoteMessage }: { payload:
             console.log('refreshMessageFromRemote: Redux message is placeholder, noop');
             return;
         }
-        if (isEqual(cleanRemote, cleanLocal)) {
+        if (!snapshotSpaceId && isEqual(cleanRemote, cleanLocal)) {
             console.log('refreshMessageFromRemote: received message is the same as the one in Redux, noop');
             return;
         }
@@ -484,8 +542,24 @@ export function* refreshMessageFromRemote({ payload: remoteMessage }: { payload:
 
     // Compare with object in IDB
     const idbMessage: SerializedMessage | undefined = yield call([dbApi, dbApi.getMessageById], localId);
+    if (snapshotSpaceId) {
+        if (idbMessage?.deleted) {
+            throw new Error('Conversation message was deleted locally');
+        }
+        // An edit or a local decrypt may have completed while we fetched and read the database.
+        const latest: Message | undefined = yield select(selectMessageById(localId));
+        if (latest?.placeholder) {
+            return;
+        }
+        if (latest && !isEmptyMessagePriv(latest)) {
+            return latest;
+        }
+        if (idbMessage?.dirty) {
+            throw new Error('Conversation message has pending local changes');
+        }
+    }
     if (idbMessage) {
-        if (idbMessage.dirty) {
+        if (!snapshotSpaceId && idbMessage.dirty) {
             console.log(
                 `message ${localId}: idb object is dirty, but we received a remote object: clearing dirty flag`
             );
@@ -497,7 +571,7 @@ export function* refreshMessageFromRemote({ payload: remoteMessage }: { payload:
         }
         const cleanSerializedRemote = cleanSerializedMessage(remoteMessage);
         const cleanSerializedLocal = cleanSerializedMessage(idbMessage);
-        if (isEqual(cleanSerializedRemote, cleanSerializedLocal)) {
+        if (!snapshotSpaceId && isEqual(cleanSerializedRemote, cleanSerializedLocal)) {
             console.log('refreshMessageFromRemote: received message is the same as the one in IDB, noop');
             return;
         }
@@ -515,9 +589,18 @@ export function* refreshMessageFromRemote({ payload: remoteMessage }: { payload:
         }
     }
 
+    if (snapshotSpaceId) {
+        const parent: Conversation | undefined = yield select(selectConversationById(localConversationId));
+        if (parent?.spaceId !== snapshotSpaceId || !(yield select(selectSpaceById(snapshotSpaceId)))) {
+            throw new Error('Conversation is unavailable locally');
+        }
+        yield put(mapping);
+    }
+
     // Update locally
     yield put(addMessage(cleanRemote)); // Redux
     yield call([dbApi, dbApi.updateMessage], remoteMessage, { dirty: false }); // IDB
+    return cleanRemote;
 }
 
 export function* pullMessage({ payload: shallowRemoteMessage }: { payload: RemoteMessage }): SagaIterator<void> {
@@ -561,19 +644,4 @@ export function* processPullMessageResult({ payload: remoteMessage }: { payload:
             yield fork(considerRequestingFullMessage, { payload: remoteMessage });
         }
     }
-}
-
-export function* considerRequestingFullMessage({ payload: remoteMessage }: { payload: RemoteMessage }): SagaIterator<any> {
-    console.log('Saga triggered: considerRequestingFullMessage', remoteMessage);
-    const dbApi: DbApi = yield getContext('dbApi');
-    const { id: localId } = remoteMessage;
-
-    // Compare with object in IDB
-    const idbMessage: SerializedMessage | undefined = yield call([dbApi, dbApi.getMessageById], localId);
-    if (idbMessage && idbMessage.encrypted) {
-        console.log(`considerRequestingMessage: Message ${localId} is already filled locally, not requesting`);
-        return;
-    }
-    console.log(`considerRequestingMessage: Message ${localId} will be requested`);
-    yield put(pullMessageRequest(remoteMessage));
 }

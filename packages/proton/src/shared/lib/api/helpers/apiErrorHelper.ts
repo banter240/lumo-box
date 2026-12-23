@@ -38,3 +38,26 @@ export const getApiError = (e?: any): ApiErrorInfo => {
         details: errorDetails,
     };
 };
+
+/** Mirrors upstream getIsOfflineError/getIsNetworkError/getIsTimeoutError/getIsUnreachableError. */
+export const getIsConnectionIssue = (e: any): boolean => {
+    if (!e) {
+        return false;
+    }
+    if (e.name === 'OfflineError' || e.name === 'NetworkError' || e.name === 'TimeoutError') {
+        return true;
+    }
+    if (e.message?.toLowerCase() === 'network error') {
+        return true;
+    }
+    switch (e.status) {
+        case 500:
+        case 503:
+            return true;
+        case 502:
+        case 504:
+            return e.data?.Code === undefined;
+        default:
+            return e.status ? e.status > 500 : false;
+    }
+};
