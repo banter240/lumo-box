@@ -123,7 +123,10 @@ crates/
 ├── lumo-tools-core/           # Rust tool engine — vendored from ProtonLumo/lumo-desktop
 │                              # src-tauri/src/tools (DO NOT EDIT; see crates/lumo-tools-core/UPSTREAM.md,
 │                              # refreshed by scripts/upstream/sync-tools-core.sh; seam deltas live in patches/)
-└── lumo-tools-core-napi/      # NAPI bindings exposing the crate to Node
+├── lumo-privacy/              # Privacy guard — synced from ProtonLumo/lumo-code
+│                              # crates/lumo-llm/src/privacy (patterns only; DO NOT EDIT;
+│                              # see crates/lumo-privacy/UPSTREAM.md, sync-lumo-privacy.sh)
+└── lumo-tools-core-napi/      # NAPI bindings exposing the crates to Node
 src/
 ├── box.ts                   # Entry point (CLI, server, auth)
 ├── api/                       # OpenAI-compatible API

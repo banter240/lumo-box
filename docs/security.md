@@ -12,5 +12,6 @@ lumo-box ships with hardening enabled by default. This page is the canonical ove
 - **No third-party requests.** The web UI uses local fonts only; lumo-box talks to Proton (`lumo.proton.me`, `account.proton.me`) and, for update checks, GitHub.
 - **Keep lumo-box off the internet.** Make sure it is only reachable from your local network, not the internet. If your API clients belong to the same Docker network, disable Docker port forwarding.
 - **Lumo encryption is kept.** Every request uses Lumo's U2L encryption (images included), as in Proton's own web client. See Proton's [security model](https://proton.me/blog/lumo-security-model).
+- **Optional privacy guard.** `server.privacy.enabled` (off by default) masks structured personal data (emails, phone numbers, cards, IBANs, SSNs, IPs, credentials, your deny list) to stable placeholders before a request leaves the box, and restores them in the reply. The patterns come from Proton's Lumo Code privacy guard (`crates/lumo-privacy`); the conversation store and persisted history stay unmasked.
 
 [Back to README](../README.md)

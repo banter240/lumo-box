@@ -22,6 +22,8 @@ git_api() { curl -s --max-time 15 "$1"; }
 
 echo "lumo-box upstream status — $(date -u +%Y-%m-%dT%H:%MZ)"
 
+behind=0
+
 # --- 1. WebClients (TS code sync, patches) ----------------------------------
 say "ProtonMail/WebClients — code sync (scripts/upstream/sync.sh)"
 WC_PIN="$(cat "$ROOT/scripts/upstream/last-sync-commit" 2>/dev/null || true)"
@@ -38,6 +40,7 @@ if [ "$no_clone" -eq 0 ]; then
     echo "  drift: $n_app commits in applications/lumo, $n_pkg in packages/lumo-api-client"
     if [ "$n_app" != "0" ] || [ "$n_pkg" != "0" ]; then
         echo "  BEHIND — run: npm run sync-upstream"
+        behind=1
         git -C "$TMP/wc" log --oneline "$WC_PIN"..origin/main -- applications/lumo packages/lumo-api-client 2>/dev/null | head -10 | sed 's/^/    /'
     fi
 fi
@@ -58,7 +61,28 @@ if [ "$no_clone" -eq 0 ]; then
     echo "  drift: $n commits in src-tauri/src/tools"
     if [ "$n" != "0" ]; then
         echo "  BEHIND — run: bash scripts/upstream/sync-tools-core.sh <new-ref>"
+        behind=1
         git -C "$TMP/ld" log --oneline "$TC_PIN"..origin/master -- src-tauri/src/tools 2>/dev/null | head -10 | sed 's/^/    /'
+    fi
+fi
+
+# --- 2b. lumo-code privacy guard (code sync, seam patches) ------------------
+say "ProtonLumo/lumo-code — lumo-privacy (sync-lumo-privacy.sh)"
+LP_STAMP="$ROOT/crates/lumo-privacy/UPSTREAM"
+LP_PIN="$(sed -n 's/^Commit: \([0-9a-f]\{40\}\).*/\1/p' "$LP_STAMP" 2>/dev/null | head -1)"
+if [ -z "$LP_PIN" ]; then
+    echo "  pin: MISSING"
+else
+    echo "  pin: ${LP_PIN:0:8}"
+fi
+if [ "$no_clone" -eq 0 ]; then
+    git clone --quiet --filter=blob:none --no-checkout https://github.com/ProtonLumo/lumo-code.git "$TMP/lp" 2>/dev/null
+    n=$(git -C "$TMP/lp" rev-list --count "$LP_PIN"..origin/main -- crates/lumo-llm/src/privacy 2>/dev/null || echo "?")
+    echo "  drift: $n commits in crates/lumo-llm/src/privacy"
+    if [ "$n" != "0" ]; then
+        echo "  BEHIND — run: bash scripts/upstream/sync-lumo-privacy.sh"
+        behind=1
+        git -C "$TMP/lp" log --oneline "$LP_PIN"..origin/main -- crates/lumo-llm/src/privacy 2>/dev/null | head -10 | sed 's/^/    /'
     fi
 fi
 
@@ -76,6 +100,7 @@ if [ "$no_clone" -eq 0 ] && [ -d "$TMP/ld" ]; then
     echo "  drift: $n commits in webview/"
     if [ "$n" != "0" ]; then
         echo "  BEHIND — run: bash scripts/upstream/sync-webview.sh"
+        behind=1
         git -C "$TMP/ld" diff --stat "$WV_PIN"..origin/master -- webview 2>/dev/null | tail -8 | sed 's/^/    /'
     fi
 fi
@@ -105,3 +130,6 @@ echo "              connectors/proton_mail, luminance, browser, echo,"
 echo "              mcp/preset.rs, mcp/chromium_browsers.rs, result_reader.rs"
 echo "  webview: verbatim (no local mods permitted)"
 echo "  lumo-code: behaviour only — grab ledger in docs/upstream.md"
+echo "  lumo-privacy: ONNX name model (ml.rs, models.rs) not adopted — patterns only"
+
+exit "$behind"

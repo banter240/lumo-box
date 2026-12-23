@@ -153,6 +153,13 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
       "Shrink what goes up to Lumo: stub old tool results, summarize older history when needed.",
   },
   {
+    id: "privacy",
+    title: "Privacy Guard",
+    parent: "server",
+    blurb:
+      "Mask personal data before a request leaves the box, restore it in the reply. Off by default.",
+  },
+  {
     id: "webapp",
     title: "Lumo Web App",
     blurb:
@@ -1139,6 +1146,26 @@ const COPY: Record<string, FieldCopy> = {
     label: "Terse instruction",
     hint: "The standing instruction appended when terse is active. Keep it short — it rides every qualifying request.",
   },
+  "server.privacy.enabled": {
+    label: "Privacy guard",
+    hint: "Mask emails, phone numbers, cards, IBANs, SSNs, IPs and credentials on the way up to Lumo, and put them back in the reply.",
+    more: "Mirrors Lumo Code's privacy guard (pattern recognizers from Proton's crate, synced as crates/lumo-privacy). Each hit becomes a stable placeholder like <EMAIL_ADDRESS_1>; the same value keeps the same placeholder within a conversation. Persisted history and the conversation store never see placeholders. Off by default.",
+  },
+  "server.privacy.entities": {
+    label: "Entity kinds",
+    hint: "Only mask these kinds. Empty = every built-in pattern (EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, US_SSN, IBAN_CODE, IP_ADDRESS, SECRET).",
+    examples: sample("EMAIL_ADDRESS, SECRET"),
+  },
+  "server.privacy.deny": {
+    label: "Always mask",
+    hint: "Exact terms to always mask, case-insensitive (names, internal hosts). Commas separate the entries.",
+    examples: sample("Jane Doe, acme.internal"),
+  },
+  "server.privacy.allow": {
+    label: "Never mask",
+    hint: "Exact strings that stay untouched (e.g. a shared support address). Commas separate the entries.",
+    examples: sample("help@acme.io"),
+  },
   "server.enableWebSearch": {
     label: "Native web search",
     hint: "Lumo native web_search, weather, stock, crypto. On by default; the model decides per request whether to search.",
@@ -1496,6 +1523,7 @@ export function fieldCategory(path: string): string {
   if (path.startsWith("connectors.bash.")) return "connectorsBash";
   if (path.startsWith("connectors.approvals.")) return "connectorsApprovals";
   if (path.startsWith("server.compaction.")) return "compaction";
+  if (path.startsWith("server.privacy.")) return "privacy";
   if (path.startsWith("server.reasoning.")) return "reasoning";
   if (path.startsWith("server.terse.")) return "terse";
   if (path.startsWith("skills.")) return "skillsGeneral";

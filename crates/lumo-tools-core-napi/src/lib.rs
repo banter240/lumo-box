@@ -4,6 +4,8 @@
 
 #![deny(clippy::all)]
 
+mod privacy;
+
 use lumo_tools_core::auth::{SecretStore, Secrets};
 use lumo_tools_core::exposure::{self, Gate as ExposureGate, Tracker};
 use lumo_tools_core::connector_state::{

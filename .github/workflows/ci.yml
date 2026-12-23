@@ -32,8 +32,10 @@ jobs:
         with:
           workspaces: |
             crates/lumo-tools-core
+            crates/lumo-privacy
             crates/lumo-tools-core-napi
       - run: cargo test --manifest-path crates/lumo-tools-core/Cargo.toml --quiet
+      - run: cargo test --manifest-path crates/lumo-privacy/Cargo.toml --quiet
       - run: cargo test --manifest-path crates/lumo-tools-core-napi/Cargo.toml --quiet
       # Clippy only on our seam crate: crates/lumo-tools-core is verbatim
       # adopted Proton code (see its UPSTREAM.md), not ours to lint.

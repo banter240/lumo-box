@@ -416,4 +416,16 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
   "updates.autoApply": { parent: "updates.enabled", showValues: [true] },
   "updates.dockerSocket": { parent: "updates.enabled", showValues: [true] },
   "updates.githubToken": { parent: "updates.enabled", showValues: [true] },
+  "server.privacy.entities": {
+    parent: "server.privacy.enabled",
+    showValues: [true],
+  },
+  "server.privacy.deny": {
+    parent: "server.privacy.enabled",
+    showValues: [true],
+  },
+  "server.privacy.allow": {
+    parent: "server.privacy.enabled",
+    showValues: [true],
+  },
 };

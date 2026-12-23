@@ -42,8 +42,8 @@ WATCH_FILES=(
     "crates/lumo-llm/src/chat.rs"
     "crates/lumo-llm/src/hermes.rs"
     "crates/lumo-llm/src/models.rs"
-    # Client-side privacy masking (placeholder-swapping) — candidate.
-    "crates/lumo-cli/src/privacy.rs"
+    # Privacy guard: code-synced as crates/lumo-privacy (sync-lumo-privacy.sh).
+    # Not watched here — status.sh reports drift and the sync script refreshes it.
 )
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

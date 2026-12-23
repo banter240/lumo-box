@@ -35,11 +35,12 @@ const SHARED_KEYS = [
   "pacing",
   "compaction",
   "terse",
+  "privacy",
 ] as const;
 
 // Sections whose defaults live under `server:` in the YAML but validate at the
 // shared level (CLI inherits them). Lift in BOTH merge stages.
-const LIFTED_SECTIONS = ["pacing", "compaction", "terse"] as const;
+const LIFTED_SECTIONS = ["pacing", "compaction", "terse", "privacy"] as const;
 
 const liftServerSections = (merged: Record<string, unknown>): void => {
   const serverSection = merged.server as Record<string, unknown> | undefined;
@@ -622,6 +623,15 @@ const terseConfigSchema = z.object({
   prompt: z.string(),
 });
 
+// Privacy guard (outbound masking, crates/lumo-privacy): shared between
+// server and CLI.
+const privacyConfigSchema = z.object({
+  enabled: z.boolean(),
+  entities: z.array(z.string().min(1)),
+  deny: z.array(z.string().min(1)),
+  allow: z.array(z.string().min(1)),
+});
+
 const updatesConfigSchema = z.object({
   enabled: z.boolean(),
   channel: z.enum(ENUMS.UPDATE_CHANNELS),
@@ -645,6 +655,7 @@ const sharedMergedFields = {
   pacing: pacingConfigSchema,
   compaction: compactionConfigSchema,
   terse: terseConfigSchema,
+  privacy: privacyConfigSchema,
   webapp: webappConfigSchema,
   connectors: connectorsConfigSchema,
   skills: skillsConfigSchema,
@@ -916,6 +927,8 @@ export const getCompactionConfig = (): CompactionConfig =>
   getConfig().compaction;
 export type TerseConfig = z.infer<typeof terseConfigSchema>;
 export const getTerseConfig = (): TerseConfig => getConfig().terse;
+export type PrivacyConfig = z.infer<typeof privacyConfigSchema>;
+export const getPrivacyConfig = (): PrivacyConfig => getConfig().privacy;
 
 // Server-specific getters
 export function getServerConfig(): ServerMergedConfig {

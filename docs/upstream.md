@@ -32,6 +32,7 @@ by what you need to do with it:
 | Our own wire adapters (protocol mirrors of WebClients logic) | `src/proton/`                        | Editable; each file carries an upstream-reference header                                                                                              | Adapters intentionally diverge (scoped to what the proxy needs); mixing them into `packages/` would break the 1:1 sync guarantee         |
 | Derivative ports of desktop Rust code                        | e.g. `src/skills/skill-cache.ts`     | Editable; provenance header names the upstream file and every intentional divergence                                                                  | Ported to the connector registry, not synced; kept next to the layer it plugs into                                                       |
 | Vendored desktop tool engine (Rust)                          | `crates/lumo-tools-core/`            | DO NOT EDIT; refreshed by `scripts/upstream/sync-tools-core.sh`; provenance in `crates/lumo-tools-core/UPSTREAM(.md)`; seam deltas live in `patches/` | Synced crate so `git diff` against a fresh extraction stays reviewable; NAPI bindings (`crates/lumo-tools-core-napi/`) expose it to Node |
+| Vendored privacy guard (Rust, from lumo-code)                | `crates/lumo-privacy/`               | DO NOT EDIT; refreshed by `scripts/upstream/sync-lumo-privacy.sh`; provenance in `crates/lumo-privacy/UPSTREAM(.md)`; seam deltas live in `patches/` | Pattern stage only (ONNX name model dropped); NAPI bindings (`PrivacyGuard`/`PrivacyStream`) live in `crates/lumo-tools-core-napi/src/privacy.rs` |
 | Upstream reference clones (pinned)                           | Local, gitignored, never in git     | Never imported, never shipped. Local tooling checks them out at the PINS in `UPSTREAM` files / `last-sync-commit` / `lumo-code-pin` and reports drift | Local only — the repo source of truth is the pins, never a clone |
 
 **The rule:** `packages/` means "Proton land — don't edit, sync it"; anything under
@@ -321,6 +322,7 @@ Provenance of what already came over from there:
 | `compaction.rs` budget/heuristic model      | `src/lumo-client/compaction.ts` (stub model, cache-stable), `request-budget.ts` |
 | `repeats.rs` result-based repetition        | `src/lumo-client/repeat-guard.ts`                                               |
 | `Tool::pin` fingerprints (via lumo-desktop) | connector fingerprints in `crates/lumo-tools-core`                              |
+| `privacy/` (patterns)                       | synced as `crates/lumo-privacy` (`server.privacy`, `src/lumo-client/privacy.ts`) |
 
 Grab candidates observed in the tree but not yet adopted, in rough value
 order (each needs its own port + tests + docs before landing):
@@ -338,8 +340,6 @@ order (each needs its own port + tests + docs before landing):
 - **Compaction trigger knobs** (`compaction.rs`): 85% auto, 8k floor, 50%
   target, 24k keep-recent — our request-budget uses similar math; worth a
   cross-check before either side tunes.
-- **Privacy mode** (`lumo-cli/src/privacy.rs`): placeholder-swapping for
-  emails/cards/keys per session; would ride our request-prep stage.
 - **Session peers** (`peers.rs`), **pins** (`pins.rs`), **insights/recall**:
   interesting but need conversation-store machinery we don't run.
 

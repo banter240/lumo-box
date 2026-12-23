@@ -1,0 +1,24 @@
+--- a/recognize.rs
++++ b/recognize.rs
+@@ -354,9 +354,8 @@
+ }
+ 
+ impl Detector {
+-    /// The built-in recognizers (the user's deny list, then patterns), then `extra` in order,
+-    /// then a project's deny terms. Those come last because the first hit of an overlap wins:
+-    /// a project term such as `@` must not push an email's hit out and leave the rest unmasked.
++    /// The built-in recognizers (the user's deny list, then patterns), then `extra` in order.
++    /// The first hit of an overlap wins, so the deny list is matched before the patterns.
+     pub fn new(cfg: &PrivacyConfig, extra: Vec<Box<dyn Recognizer>>) -> Self {
+         let mut recognizers: Vec<Box<dyn Recognizer>> = Vec::new();
+         if let Some(deny) = Deny::new(&cfg.deny) {
+@@ -364,9 +363,6 @@
+         }
+         recognizers.push(Box::new(Patterns::new(&cfg.entities)));
+         recognizers.extend(extra);
+-        if let Some(deny) = Deny::new(&cfg.project_deny) {
+-            recognizers.push(Box::new(deny));
+-        }
+         Self {
+             recognizers,
+             allow: cfg.allow.clone(),

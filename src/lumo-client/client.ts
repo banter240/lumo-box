@@ -77,6 +77,13 @@ import { decryptToolCallFrame } from "../proton/tool-call-frame.js";
 import { V2StreamProcessor } from "../proton/chat-completions-stream.js";
 import { selectNativeTools } from "./native-tools.js";
 import {
+  createPrivacyRestorer,
+  maskClientTools,
+  maskTurns,
+  privacyGuardForRequest,
+  type PrivacyRestorer,
+} from "./privacy.js";
+import {
   backoffThenRetry,
   classifyTurnPacing,
   markThrottled,
@@ -441,6 +448,9 @@ export class LumoClient {
        * delivered as self-contained "packets" (newline-delimited) through
        * the same callback the routes wire into the thinking channel. */
       onNativeActivity?: (label: string) => void;
+      /** Privacy guard (outbound masking ran on this request): restores
+       * placeholders in streamed text, reasoning and tool-call arguments. */
+      privacyRestorer?: PrivacyRestorer;
     },
   ): Promise<CompletionResult> {
     const reader = stream.getReader();
@@ -510,22 +520,24 @@ export class LumoClient {
             const text = await decrypt(msg.content, msg.encrypted);
             if (text === null) break;
             const shown = opts.privacyRestorer?.push("message", text) ?? text;
-            content += text;
+            if (shown.length === 0) break;
+            content += shown;
             if (!suppressChunks) {
-              opts.onChunk?.(text);
+              opts.onChunk?.(shown);
             }
           } else if (msg.target === "reasoning") {
             const text = await decrypt(msg.content, msg.encrypted);
             if (text === null) break;
             const shown = opts.privacyRestorer?.push("reasoning", text) ?? text;
-            reasoning += text;
-            opts.onReasoning?.(text);
+            if (shown.length === 0) break;
+            reasoning += shown;
+            opts.onReasoning?.(shown);
           } else if (msg.target === "tool_call") {
             // Complete tool call; emitted by finalize(). With U2L the scheduler
             // encrypts client-tool arguments into ciphertext strings inside the
             // frame; decryptToolCallFrame mirrors the upstream transform and
             // passes non-encrypted frames through untouched.
-            const frame = await decryptToolCallFrame(msg.content, (text) =>
+            const rawFrame = await decryptToolCallFrame(msg.content, (text) =>
               decrypt(text, true),
             );
             const frame =
@@ -556,11 +568,14 @@ export class LumoClient {
             break;
           }
           // Native tool call (e.g. proton_info); normalize into the tool processor.
-          const args =
+          let args =
             msg.arguments !== undefined
               ? await decrypt(msg.arguments, msg.encrypted)
               : "";
           if (args === null) break;
+          if (args && opts.privacyRestorer) {
+            args = opts.privacyRestorer.unmaskJson(args);
+          }
           let parsedArgs: unknown = {};
           let argsParseable = true;
           try {
@@ -811,6 +826,18 @@ export class LumoClient {
       for (const msg of processor.finalize()) {
         await processMessage(msg);
       }
+      if (opts.privacyRestorer) {
+        const tailContent = opts.privacyRestorer.flush("message");
+        if (tailContent.length > 0) {
+          content += tailContent;
+          if (!suppressChunks) opts.onChunk?.(tailContent);
+        }
+        const tailReasoning = opts.privacyRestorer.flush("reasoning");
+        if (tailReasoning.length > 0) {
+          reasoning += tailReasoning;
+          opts.onReasoning?.(tailReasoning);
+        }
+      }
 
       nativeToolProcessor.finalize();
       // Footer: image file paths AFTER the model's reply, one line each.
@@ -1002,6 +1029,16 @@ export class LumoClient {
           : t,
       );
     }
+    // Privacy guard (Stage 1 patterns): mask the outbound copy only — the
+    // caller's turns and persisted history stay raw. Runs after compaction
+    // and instruction injection (the callers hand us the request copy) and
+    // before encryption. A masking error fails the request (fail closed).
+    const privacyGuard = privacyGuardForRequest(params.conversationId);
+    let privacyRestorer: PrivacyRestorer | undefined;
+    if (privacyGuard) {
+      processedTurns = maskTurns(privacyGuard, processedTurns);
+      privacyRestorer = createPrivacyRestorer(privacyGuard);
+    }
     let encryption: { requestKeyEncB64: string; requestId: string } | undefined;
     let encryptionContext: EncryptionContext | undefined;
 
@@ -1042,7 +1079,6 @@ export class LumoClient {
       privacyGuard
         ? maskClientTools(privacyGuard, params.clientTools)
         : params.clientTools,
-      params.clientTools,
       params.tools,
     );
     // The request body is built by the synced upstream
@@ -1136,6 +1172,7 @@ export class LumoClient {
           // routes wire onReasoning into the thinking/reasoning event stream,
           // so web_search & co. render live (ThinkingPath behavior).
           onNativeActivity: params.onReasoning,
+          privacyRestorer,
         });
 
         if (params.target === "message")

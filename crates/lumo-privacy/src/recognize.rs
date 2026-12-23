@@ -1,0 +1,502 @@
+//! What finds personal data in text: recognizers, and the detector that combines them.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use regex::{Regex, RegexBuilder};
+use sha2::{Digest, Sha256};
+
+use super::{ENTITIES, PrivacyConfig};
+
+/// A span of text to mask, and what kind of data it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub start: usize,
+    pub end: usize,
+    pub kind: &'static str,
+}
+
+/// Finds one family of personal data. Spans are byte offsets into `text`.
+///
+/// Recognizers run in order, and when hits overlap the earlier recognizer's hit wins, so put
+/// the precise ones (checksummed patterns) before the fuzzy ones (models).
+pub trait Recognizer: Send + Sync {
+    /// Add every hit in `text` to `hits`. An error stops the request: masking that can't be
+    /// done must not be skipped quietly.
+    fn recognize(&self, text: &str, hits: &mut Vec<Hit>) -> Result<(), String>;
+}
+
+macro_rules! re {
+    ($p:expr) => {
+        LazyLock::new(|| Regex::new($p).expect("valid pattern"))
+    };
+}
+
+static EMAIL: LazyLock<Regex> =
+    re!(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}\b");
+static PHONE_INTL: LazyLock<Regex> = re!(r"\+\d{1,3}(?:[ .\-]?\(?\d{1,4}\)?){2,5}");
+static PHONE_US: LazyLock<Regex> = re!(r"(?:\(\d{3}\)|\b\d{3})[ .\-]\d{3}[ .\-]\d{4}\b");
+/// A national number with its trunk 0 and separators: `020 7946 0958`, `079 123 45 67`,
+/// `01 23 45 67 89`. The digits are counted after matching.
+static PHONE_NATIONAL: LazyLock<Regex> = re!(r"\b0\d{1,4}(?:[ .\-]\d{2,6}){1,4}\b");
+static CARD: LazyLock<Regex> = re!(r"\b(?:\d[ \-]?){12,18}\d\b");
+static SSN: LazyLock<Regex> = re!(r"\b(\d{3})-(\d{2})-(\d{4})\b");
+static IBAN: LazyLock<Regex> = re!(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b");
+static IPV4: LazyLock<Regex> = re!(r"\b(?:\d{1,3}\.){3}\d{1,3}\b");
+/// Candidates only: what parses as an address is kept (see `ipv6_ok`).
+static IPV6: LazyLock<Regex> = re!(r"[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}");
+static SECRET: LazyLock<Regex> = re!(concat!(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
+    r"|\bAKIA[0-9A-Z]{16}\b",
+    r"|\bgh[pousr]_[A-Za-z0-9]{36,}",
+    r"|\bgithub_pat_[A-Za-z0-9_]{22,}",
+    r"|\bgl(?:pat|dt|rt|ptt|cbt|ft|imt|oas|soat)-[A-Za-z0-9_\-]{20,}",
+    r"|\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",
+    r"|\bAIza[0-9A-Za-z_\-]{35}",
+    r"|\bhf_[A-Za-z0-9]{30,}",
+    r"|\bnpm_[A-Za-z0-9]{36}\b",
+    r"|\bxox[abprs]-[A-Za-z0-9\-]{10,}",
+    r"|\bsk-[A-Za-z0-9_\-]{20,}",
+    r"|\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}",
+));
+
+/// Values whose key says they're secret, in the group `v`: `password = "…"` and
+/// `"api_key": "…"` (quoted), `DB_PASSWORD=…` (environment style), `aws_secret_access_key = …`
+/// alone on a line (ini and YAML style), a Bearer token, and the password in a URL
+/// (`postgres://user:password@host`). Only the value is masked, and only one that looks like a
+/// credential (see `secret_value_ok`) under a key that isn't about one (`secret_path`).
+static KEYED_SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    const KEY: &str = r"[a-z0-9_.\-]*(?:password|passwd|pwd|secret|token|api_?key|access_?key|private_?key)[a-z0-9_]*";
+    // Unquoted values stop at what would make them code: quotes, brackets, `;` and `,`.
+    const BARE: &str = r#"[^\s"'`$<>{}()\[\];,]{8,}"#;
+    [
+        format!(r#"(?i)\b(?P<key>{KEY})["']?[ \t]*[:=][ \t]*["'](?P<v>[^\s"'`$<{{]{{8,}})["']"#),
+        format!(r"\b(?P<key>[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)[A-Z0-9_]*)=(?P<v>{BARE})"),
+        format!(r"(?im)^[ \t]*(?P<key>{KEY})[ \t]*[=:][ \t]*(?P<v>{BARE})[ \t]*$"),
+        r"(?i)\bbearer[ \t]+(?P<v>[A-Za-z0-9\-._~+/]{16,}=*)".to_string(),
+        r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s:/@]+:(?P<v>[^\s/@]+)@".to_string(),
+    ]
+    .iter()
+    .map(|p| Regex::new(p).expect("valid pattern"))
+    .collect()
+});
+
+/// Keys that name where a secret is, or something about it, rather than holding it.
+fn secret_key_ok(key: &str) -> bool {
+    let key = key.to_lowercase();
+    ![
+        "_path", "_file", "_name", "_url", "_uri", "_id", "_env", "_dir", "_ref", "_type", "_len",
+        "_length", "_count", "_header", "_field", "_ttl", "-path", "-file", "-name",
+    ]
+    .iter()
+    .any(|s| key.ends_with(s))
+}
+
+/// A credential has letters and digits, or is long; `tokenizer = "bert-base"` and
+/// `password: "changeme"` aren't worth hiding, and hiding them confuses the model.
+fn secret_value_ok(v: &str) -> bool {
+    let digits = v.chars().any(|c| c.is_ascii_digit());
+    let letters = v.chars().any(char::is_alphabetic);
+    (digits && letters) || v.len() >= 20
+}
+
+fn ipv6_ok(text: &str, m: &regex::Match) -> bool {
+    let s = m.as_str();
+    // Not part of something longer (`a::b::c`, `x:1:2:3`), and not a Rust or C++ path.
+    let before = text[..m.start()].chars().next_back();
+    let after = text[m.end()..].chars().next();
+    let edge = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || c == ':' || c == '_'));
+    let groups = s.split(':').filter(|g| !g.is_empty()).count();
+    edge(before)
+        && edge(after)
+        && groups >= 3
+        && s.parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|a| !a.is_loopback() && !a.is_unspecified())
+}
+
+fn luhn(digits: &[u32]) -> bool {
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &d)| {
+            if i % 2 == 1 {
+                let d = d * 2;
+                if d > 9 { d - 9 } else { d }
+            } else {
+                d
+            }
+        })
+        .sum();
+    // `is_multiple_of` is newer than our MSRV.
+    #[allow(unknown_lints, clippy::manual_is_multiple_of)]
+    let ok = sum % 10 == 0;
+    ok
+}
+
+fn iban_ok(s: &str) -> bool {
+    let s: String = s.chars().filter(|c| *c != ' ').collect();
+    if !(15..=34).contains(&s.len()) {
+        return false;
+    }
+    let (head, tail) = s.split_at(4);
+    let mut rem = 0u32;
+    for c in tail.chars().chain(head.chars()) {
+        let Some(v) = c.to_digit(36) else {
+            return false;
+        };
+        rem = if v >= 10 {
+            (rem * 100 + v) % 97
+        } else {
+            (rem * 10 + v) % 97
+        };
+    }
+    rem == 1
+}
+
+fn ssn_ok(c: &regex::Captures) -> bool {
+    let (area, group, serial) = (&c[1], &c[2], &c[3]);
+    !(area == "000" || area == "666" || area.starts_with('9') || group == "00" || serial == "0000")
+}
+
+fn ipv4_ok(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| p.parse::<u8>().is_ok() && (p.len() == 1 || !p.starts_with('0')))
+        // Loopback, "any" and broadcast addresses identify nothing.
+        && !(parts[0] == "127" || s == "0.0.0.0" || s == "255.255.255.255")
+}
+
+/// Email addresses that are placeholders or tooling conventions rather than people.
+fn email_ok(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    let (local, domain) = lower.split_once('@').unwrap_or((&lower, ""));
+    local != "git"
+        && !matches!(
+            domain,
+            "example.com" | "example.org" | "example.net" | "localhost"
+        )
+}
+
+/// Structured data: patterns, checked where there's a checksum to check.
+pub struct Patterns {
+    /// Empty means all of [`ENTITIES`].
+    entities: Vec<&'static str>,
+}
+
+impl Patterns {
+    pub fn new(wanted: &[String]) -> Self {
+        let entities = wanted
+            .iter()
+            .filter_map(|e| ENTITIES.iter().find(|k| k.eq_ignore_ascii_case(e)).copied())
+            .collect();
+        Self { entities }
+    }
+
+    fn on(&self, kind: &str) -> bool {
+        self.entities.is_empty() || self.entities.contains(&kind)
+    }
+}
+
+impl Recognizer for Patterns {
+    fn recognize(&self, text: &str, hits: &mut Vec<Hit>) -> Result<(), String> {
+        let mut add = |kind: &'static str, m: regex::Match| {
+            hits.push(Hit {
+                start: m.start(),
+                end: m.end(),
+                kind,
+            })
+        };
+        if self.on("SECRET") {
+            SECRET.find_iter(text).for_each(|m| add("SECRET", m));
+            for re in KEYED_SECRETS.iter() {
+                for c in re.captures_iter(text) {
+                    let key_ok = c.name("key").is_none_or(|k| secret_key_ok(k.as_str()));
+                    if let Some(m) = c
+                        .name("v")
+                        .filter(|v| key_ok && secret_value_ok(v.as_str()))
+                    {
+                        add("SECRET", m);
+                    }
+                }
+            }
+        }
+        if self.on("CREDIT_CARD") {
+            for m in CARD.find_iter(text) {
+                let digits: Vec<u32> = m.as_str().chars().filter_map(|c| c.to_digit(10)).collect();
+                if (13..=19).contains(&digits.len()) && matches!(digits[0], 3..=6) && luhn(&digits)
+                {
+                    add("CREDIT_CARD", m);
+                }
+            }
+        }
+        if self.on("IBAN_CODE") {
+            for m in IBAN.find_iter(text) {
+                if iban_ok(m.as_str()) {
+                    add("IBAN_CODE", m);
+                }
+            }
+        }
+        if self.on("US_SSN") {
+            for c in SSN.captures_iter(text) {
+                if let Some(m) = c.get(0).filter(|_| ssn_ok(&c)) {
+                    add("US_SSN", m);
+                }
+            }
+        }
+        if self.on("EMAIL_ADDRESS") {
+            for m in EMAIL.find_iter(text) {
+                if email_ok(m.as_str()) {
+                    add("EMAIL_ADDRESS", m);
+                }
+            }
+        }
+        if self.on("PHONE_NUMBER") {
+            for m in PHONE_INTL.find_iter(text) {
+                let n = m.as_str().chars().filter(char::is_ascii_digit).count();
+                if (8..=15).contains(&n) {
+                    add("PHONE_NUMBER", m);
+                }
+            }
+            PHONE_US
+                .find_iter(text)
+                .for_each(|m| add("PHONE_NUMBER", m));
+            for m in PHONE_NATIONAL.find_iter(text) {
+                let n = m.as_str().chars().filter(char::is_ascii_digit).count();
+                if (9..=11).contains(&n) {
+                    add("PHONE_NUMBER", m);
+                }
+            }
+        }
+        if self.on("IP_ADDRESS") {
+            for m in IPV4.find_iter(text) {
+                if ipv4_ok(m.as_str()) {
+                    add("IP_ADDRESS", m);
+                }
+            }
+            for m in IPV6.find_iter(text) {
+                if ipv6_ok(text, &m) {
+                    add("IP_ADDRESS", m);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Terms the user listed (names, customers, internal hosts), matched case-insensitively.
+pub struct Deny(Regex);
+
+impl Deny {
+    pub fn new(terms: &[String]) -> Option<Self> {
+        let mut terms: Vec<String> = terms
+            .iter()
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| regex::escape(t.trim()))
+            .collect();
+        if terms.is_empty() {
+            return None;
+        }
+        // Longest first, so "Jane Doe" wins over "Jane".
+        terms.sort_by_key(|t| std::cmp::Reverse(t.len()));
+        let re = RegexBuilder::new(&format!(r"(?:{})", terms.join("|")))
+            .case_insensitive(true)
+            .build()
+            .expect("escaped terms");
+        Some(Self(re))
+    }
+}
+
+impl Recognizer for Deny {
+    fn recognize(&self, text: &str, hits: &mut Vec<Hit>) -> Result<(), String> {
+        hits.extend(self.0.find_iter(text).map(|m| Hit {
+            start: m.start(),
+            end: m.end(),
+            kind: "DENYLIST",
+        }));
+        Ok(())
+    }
+}
+
+/// Texts shorter than this aren't worth a cache entry: scanning them costs less than hashing.
+const CACHE_MIN: usize = 48;
+const CACHE_MAX: usize = 4096;
+
+/// Results by SHA-256 of the text. The whole conversation is rescanned on every request, so
+/// without this a slow recognizer (a model) would redo every earlier message each turn.
+#[derive(Default)]
+struct Cache {
+    map: HashMap<[u8; 32], Arc<Vec<Hit>>>,
+    order: VecDeque<[u8; 32]>,
+}
+
+impl Cache {
+    fn put(&mut self, key: [u8; 32], hits: Arc<Vec<Hit>>) {
+        if self.map.insert(key, hits).is_none() {
+            self.order.push_back(key);
+            if self.order.len() > CACHE_MAX
+                && let Some(old) = self.order.pop_front()
+            {
+                self.map.remove(&old);
+            }
+        }
+    }
+}
+
+/// Runs the recognizers over a text and settles overlaps: the first-listed hit of any overlap
+/// wins, then hits read left to right.
+pub struct Detector {
+    recognizers: Vec<Box<dyn Recognizer>>,
+    allow: Vec<String>,
+    cache: Mutex<Cache>,
+}
+
+impl Detector {
+    /// The built-in recognizers (the user's deny list, then patterns), then `extra` in order.
+    /// The first hit of an overlap wins, so the deny list is matched before the patterns.
+    pub fn new(cfg: &PrivacyConfig, extra: Vec<Box<dyn Recognizer>>) -> Self {
+        let mut recognizers: Vec<Box<dyn Recognizer>> = Vec::new();
+        if let Some(deny) = Deny::new(&cfg.deny) {
+            recognizers.push(Box::new(deny));
+        }
+        recognizers.push(Box::new(Patterns::new(&cfg.entities)));
+        recognizers.extend(extra);
+        Self {
+            recognizers,
+            allow: cfg.allow.clone(),
+            cache: Mutex::default(),
+        }
+    }
+
+    pub fn detect(&self, text: &str) -> Result<Arc<Vec<Hit>>, String> {
+        let key: Option<[u8; 32]> =
+            (text.len() >= CACHE_MIN).then(|| Sha256::digest(text.as_bytes()).into());
+        if let Some(k) = &key
+            && let Some(hits) = self.lock().map.get(k)
+        {
+            return Ok(hits.clone());
+        }
+        let hits = Arc::new(self.scan(text)?);
+        if let Some(k) = key {
+            self.lock().put(k, hits.clone());
+        }
+        Ok(hits)
+    }
+
+    /// Whether `text` is on the allow list, so is never masked.
+    pub fn allowed(&self, text: &str) -> bool {
+        self.allow.iter().any(|a| a == text)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn scan(&self, text: &str) -> Result<Vec<Hit>, String> {
+        let mut all = Vec::new();
+        for r in &self.recognizers {
+            r.recognize(text, &mut all)?;
+        }
+        all.retain(|h| {
+            text.is_char_boundary(h.start)
+                && text.is_char_boundary(h.end)
+                && h.start < h.end
+                && !self.allowed(&text[h.start..h.end])
+        });
+        let mut kept: Vec<Hit> = Vec::new();
+        for h in all {
+            if !kept.iter().any(|k| h.start < k.end && k.start < h.end) {
+                kept.push(h);
+            }
+        }
+        kept.sort_by_key(|h| h.start);
+        Ok(kept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    struct Counting(Arc<AtomicUsize>);
+
+    impl Recognizer for Counting {
+        fn recognize(&self, text: &str, hits: &mut Vec<Hit>) -> Result<(), String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if let Some(start) = text.find("Ada") {
+                hits.push(Hit {
+                    start,
+                    end: start + 3,
+                    kind: "PERSON",
+                });
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn caches_by_text_and_skips_short_ones() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let d = Detector::new(
+            &PrivacyConfig::default(),
+            vec![Box::new(Counting(calls.clone()))],
+        );
+        let long = "Ada wrote the first program for the Analytical Engine in 1843.";
+        let first = d.detect(long).unwrap();
+        assert_eq!(first.len(), 1);
+        for _ in 0..3 {
+            assert_eq!(d.detect(long).unwrap(), first);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        d.detect("Ada").unwrap();
+        d.detect("Ada").unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        // A different text is a different entry.
+        d.detect(&format!("{long} Again.")).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn the_cache_is_bounded() {
+        let mut c = Cache::default();
+        for i in 0..(CACHE_MAX + 10) {
+            c.put(Sha256::digest(i.to_string()).into(), Arc::default());
+        }
+        assert_eq!((c.map.len(), c.order.len()), (CACHE_MAX, CACHE_MAX));
+    }
+
+    #[test]
+    fn earlier_recognizers_win_overlaps() {
+        struct Everything;
+        impl Recognizer for Everything {
+            fn recognize(&self, text: &str, hits: &mut Vec<Hit>) -> Result<(), String> {
+                hits.push(Hit {
+                    start: 0,
+                    end: text.len(),
+                    kind: "PERSON",
+                });
+                Ok(())
+            }
+        }
+        let d = Detector::new(&PrivacyConfig::default(), vec![Box::new(Everything)]);
+        let hits = d.detect("mail ada@lovelace.dev now").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, "EMAIL_ADDRESS");
+    }
+
+    #[test]
+    fn a_failing_recognizer_fails_the_scan() {
+        struct Broken;
+        impl Recognizer for Broken {
+            fn recognize(&self, _: &str, _: &mut Vec<Hit>) -> Result<(), String> {
+                Err("model missing".into())
+            }
+        }
+        let d = Detector::new(&PrivacyConfig::default(), vec![Box::new(Broken)]);
+        assert_eq!(d.detect("hello").unwrap_err(), "model missing");
+    }
+}

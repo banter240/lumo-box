@@ -47,6 +47,25 @@ Common sections: `auth`, `server`, `cli`, `log`, `conversations`, `commands`, `u
 
 Dependency note: `auth.multiAccount.routing: "bucket"` (per-tier serving pools) requires `auth.multiAccount.enabled: true` — the server refuses to start otherwise.
 
+## Privacy guard (`server.privacy`)
+
+Opt-in, off by default. Masks personal data in what goes **up** to Lumo and restores it in the reply, using Proton's own pattern recognizers synced from lumo-code (`crates/lumo-privacy`, the same code Lumo Code's privacy mode runs — patterns only, no name-finding model).
+
+```yaml
+server:
+  privacy:
+    enabled: true
+    entities: [] # empty = all: EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, US_SSN, IBAN_CODE, IP_ADDRESS, SECRET
+    deny: ["Jane Doe"] # exact terms, case-insensitive
+    allow: ["help@acme.io"] # exact strings never masked
+```
+
+- Each hit becomes a placeholder like `<EMAIL_ADDRESS_1>`. The same value keeps the same placeholder within a conversation (stable per conversation id), so the model can still reason about "the same email".
+- Masking happens on the request copy only, after compaction and instruction injection, before encryption. Persisted history and the conversation store never contain placeholders.
+- Placeholders in the reply (text, reasoning, tool-call arguments, tool descriptions and parameter schemas) are swapped back. Placeholders split across streamed chunks are held until complete.
+- Masking failures fail the request — nothing is sent unmasked.
+- Only structured data is found: emails, phone numbers, payment cards (Luhn), IBANs (checksum), US SSNs, IP addresses, and credentials (AWS/GitHub/GitLab/Stripe/Google/HF/npm/Slack/OpenAI keys, JWTs, private key blocks, keyed `password=`/`api_key`/Bearer/URL-credential values) plus your deny list — not names or organisations.
+
 ## Remote devices and TLS
 
 The proxied web app encrypts end-to-end in the browser with WebCrypto, which browsers only provide in **secure contexts**: `https://` or `localhost`. Opening `http://<lan-ip>:3003` from another device therefore shows the app's "Unsupported browser" page — the browser is fine, the origin is not.

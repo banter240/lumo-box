@@ -218,14 +218,14 @@ function plainMerge(
   return out;
 }
 
-/** Move legacy lifted sections (server.pacing/compaction/terse,
+/** Move legacy lifted sections (server.pacing/compaction/terse/privacy,
  * webapp.connectors) to their current paths, in object form. Mirrors
  * liftServerSections/liftConnectorsSection in app/config.ts so cleanup
  * never deletes a legacy key whose values are still live. */
 function liftLegacyObject(raw: Record<string, unknown>): void {
   const server = raw.server;
   if (isPlainObject(server)) {
-    for (const key of ["pacing", "compaction", "terse"]) {
+    for (const key of ["pacing", "compaction", "terse", "privacy"]) {
       if (!isPlainObject(server[key])) continue;
       raw[key] = plainMerge(
         server[key] as Record<string, unknown>,
@@ -298,7 +298,7 @@ export function cleanupConfigDocument(
   const legacyServer = isPlainObject(js.server)
     ? (js.server as Record<string, unknown>)
     : {};
-  for (const key of ["pacing", "compaction", "terse"] as const) {
+  for (const key of ["pacing", "compaction", "terse", "privacy"] as const) {
     const legacy = legacyServer[key];
     if (!isPlainObject(legacy)) continue;
     const current = js[key];

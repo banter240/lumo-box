@@ -31,6 +31,7 @@ RUN apk add --no-cache musl-dev gcc
 ENV RUSTFLAGS="-C target-feature=-crt-static"
 
 COPY crates/lumo-tools-core ./crates/lumo-tools-core
+COPY crates/lumo-privacy ./crates/lumo-privacy
 COPY crates/lumo-tools-core-napi ./crates/lumo-tools-core-napi
 # include_str!() reaches into the webview package: connector-catalog.ts is
 # parsed at build time (catalog.rs) and lumo-mark.svg is baked into oauth.rs.

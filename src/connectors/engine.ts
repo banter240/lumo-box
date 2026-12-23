@@ -9,9 +9,8 @@
  * chat/API/CLI keep working — a fresh clone without the Rust toolchain
  * must not lose the whole server over it.
  */
-import { join } from "path";
-import { createRequire } from "module";
 import { logger } from "../app/logger.js";
+import { loadNativeAddon, nativeAddonPath } from "../app/native-addon.js";
 import { ConnectorError } from "./types";
 import {
   ADDON_MISSING_DETAIL,
@@ -134,14 +133,10 @@ function loadAddon(addonDir?: string): {
     dataDir: string,
   ) => EngineRegistry;
 } {
-  const dir = addonDir ?? join(process.cwd(), "build", "Release");
-  const bindingPath = join(dir, "lumo-tools-core-napi.node");
+  const bindingPath = nativeAddonPath(addonDir);
   let raw: unknown;
   try {
-    // ESM-safe dynamic load of the native binding (the compiled dist is ESM
-    // where bare `require` is undefined; createRequire works in both).
-    const require = createRequire(import.meta.url);
-    raw = require(bindingPath);
+    raw = loadNativeAddon(addonDir);
   } catch (e) {
     throw new ConnectorError(
       `Native connector addon failed to load (${bindingPath}): ` +

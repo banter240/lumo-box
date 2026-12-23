@@ -20,6 +20,9 @@ npx vitest run tests/e2e/
 echo "== rust: tool core =="
 cargo test --manifest-path crates/lumo-tools-core/Cargo.toml --quiet
 
+echo "== rust: privacy guard =="
+cargo test --manifest-path crates/lumo-privacy/Cargo.toml --quiet
+
 echo "== rust: napi seam =="
 cargo test --manifest-path crates/lumo-tools-core-napi/Cargo.toml --quiet
 

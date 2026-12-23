@@ -479,6 +479,23 @@ server:
     # Prefix for all metric names
     prefix: "lumo_"
 
+  # Privacy guard: mask personal data before a request leaves the box.
+  # Patterns find structured data (emails, phone numbers, payment cards, IBANs,
+  # US SSNs, IP addresses, credentials) plus your deny list, swap each hit for
+  # a stable placeholder (<EMAIL_ADDRESS_1>) in what goes UP to Lumo, and put
+  # the real values back in the reply (text, reasoning, tool-call arguments).
+  # Persisted history never carries placeholders. Off by default.
+  privacy:
+    enabled: false
+    # Only look for these kinds. Empty = every built-in pattern:
+    # EMAIL_ADDRESS, PHONE_NUMBER, CREDIT_CARD, US_SSN, IBAN_CODE,
+    # IP_ADDRESS, SECRET.
+    entities: []
+    # Exact terms to always mask (case-insensitive), e.g. names or internal hosts.
+    deny: []
+    # Exact strings to never mask (e.g. a shared support address).
+    allow: []
+
   # Terse mode: short standing instruction that keeps replies concise.
   terse:
     enabled: true
