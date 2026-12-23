@@ -19,6 +19,7 @@
 
 import { Role, type Turn } from "./types.js";
 import stableStringify from "../shims/json-stable-stringify.js";
+import { BOX_NOTE_PREFIX, SYSTEM_NOTE_PREFIX } from "./box-notices.js";
 
 /**
  * Call shapes that EXPECT repetition because they wait for an external
@@ -180,7 +181,10 @@ function collectTrailingRounds(turns: Turn[], max: number): CallRound[] {
  * detectors (exact / near / family) boot from this one guard so the
  * eligibility rules cannot drift between them.
  */
-function collectGuardRounds(turns: Turn[], threshold: number): CallRound[] | null {
+function collectGuardRounds(
+  turns: Turn[],
+  threshold: number,
+): CallRound[] | null {
   if (threshold <= 0 || turns.length < 2) return null;
   const rounds = collectTrailingRounds(turns, threshold);
   if (rounds.length < threshold) return null;
@@ -480,10 +484,10 @@ export function buildFamilyStuckWarning(
 ): string {
   const lead =
     level >= 3
-      ? `[lumo-box] STOP. You have issued ${JSON.stringify(call.name)} ${call.count} times in a row with only trivially varied arguments (${call.argVariants.length} variants), and every run returned the same information. This warning has fired ${level} consecutive times. You MUST NOT issue this call again. The repeated result is the answer — continue the task with it, or report to the user what keeps coming back and why that blocks you.`
+      ? `${SYSTEM_NOTE_PREFIX} STOP. You have issued ${JSON.stringify(call.name)} ${call.count} times in a row with only trivially varied arguments (${call.argVariants.length} variants), and every run returned the same information. This warning has fired ${level} consecutive times. You MUST NOT issue this call again. The repeated result is the answer — continue the task with it, or report to the user what keeps coming back and why that blocks you.`
       : level === 2
-        ? `[lumo-box] Reminder (repeated): ${JSON.stringify(call.name)} ${call.count} times in a row with trivially varied arguments, same result each time. Unless the next run will genuinely differ, stop repeating it — continue with the result you have, or change approach and report what blocks you.`
-        : `[lumo-box] Observation: ${JSON.stringify(call.name)} ${call.count} times in a row with trivially varied arguments, and the results carry no new information. If the variations are deliberate iteration toward a different outcome, continue. If not, use the result you have and move on.`;
+        ? `${SYSTEM_NOTE_PREFIX} Reminder (repeated): ${JSON.stringify(call.name)} ${call.count} times in a row with trivially varied arguments, same result each time. Unless the next run will genuinely differ, stop repeating it — continue with the result you have, or change approach and report what blocks you.`
+        : `${SYSTEM_NOTE_PREFIX} Observation: ${JSON.stringify(call.name)} ${call.count} times in a row with trivially varied arguments, and the results carry no new information. If the variations are deliberate iteration toward a different outcome, continue. If not, use the result you have and move on.`;
   return lead;
 }
 
@@ -491,7 +495,7 @@ export function buildFamilyStuckWarning(
  * Explicitly NOT a block — the model may legitimately be iterating. */
 export function buildNearRepeatWarning(call: NearRepeatedCall): string {
   return (
-    `[lumo-box] Pre-warning: you have called ${JSON.stringify(call.name)} ${call.count} times in a row ` +
+    `${SYSTEM_NOTE_PREFIX} Pre-warning: you have called ${JSON.stringify(call.name)} ${call.count} times in a row ` +
     `with arguments that differ only trivially (${call.argVariants.length} distinct variants, e.g. ${JSON.stringify(call.argVariants[0])}). ` +
     "If you are iterating deliberately (paging, retrying with a small change), continue — nothing is blocked. " +
     "If the variations are not moving you forward, step back and change the approach."
@@ -500,14 +504,97 @@ export function buildNearRepeatWarning(call: NearRepeatedCall): string {
 
 // Round fuse
 
-/** Hard cap on trailing consecutive tool rounds forwarded to Lumo in one
- * request. A fuse, not a guard: past this the history IS a runaway loop no
- * matter how the results read, and forwarding burns quota on a request the
- * model cannot meaningfully continue. Deliberately a module constant, not
- * config (YAGNI). Bounce roundtrips (synthetic user instruction between
- * rounds) restart the trailing count — a bounce resets the TAIL, the fuse
- * counts only uninterrupted trailing tool rounds. */
+/** Fallback cap on trailing consecutive tool rounds (no server config: CLI
+ * and tests). The operator-facing value is `customTools.recovery.toolRoundLimit`
+ * in config.defaults.yaml; 0 disables the cap. The fuse counts uninterrupted
+ * trailing tool rounds (call block then result block), so any text turn (a
+ * progress message the model writes) ends the streak and resets the count. */
 export const ROUND_FUSE_LIMIT = 40;
+
+/** Advisory window start, as a fraction of the limit. */
+export const ROUND_FUSE_WARN_RATIO = 0.75;
+
+/** Tool-free wrap-up rounds allowed per over-limit streak before the fuse
+ * refuses the request outright. The wrap-up reply is text, so a host that
+ * persists it leaves the history ending in a text turn and the next request
+ * starts fresh; the cap only bounds hosts that ignore the reply and keep
+ * appending tool rounds. */
+export const ROUND_FUSE_MAX_WRAPUPS = 2;
+
+/** Escalation stage for a trailing tool-round count against a limit:
+ * - null: below the advisory window (normal request)
+ * - "warn": 3/4 of the limit reached, nudge the model (advisory, not a block)
+ * - "final": one round before the limit, the next round triggers the wrap-up
+ * - "wrapup": above the limit, this request is forwarded with tools disabled
+ *   and the wrap-up instruction instead of a refusal.
+ * A limit of 0 disables the fuse entirely. */
+export type RoundFuseStage = "warn" | "final" | "wrapup";
+
+export function roundFuseStage(
+  count: number,
+  limit: number,
+): RoundFuseStage | null {
+  if (limit <= 0 || count <= 0) return null;
+  if (count > limit) return "wrapup";
+  if (count >= limit - 1) return "final";
+  if (count >= Math.ceil(limit * ROUND_FUSE_WARN_RATIO)) return "warn";
+  return null;
+}
+
+/** Advisory text for the "warn"/"final" stages. It asks for a STATUS report
+ * (done / open / next step), not for filler text: the counter resets on any
+ * text turn, and a trivial "ok" would reset it without helping the model
+ * see whether it is actually looping. The status itself is the self-check. */
+export function buildRoundFuseRampInstruction(
+  stage: "warn" | "final",
+  count: number,
+  limit: number,
+): string {
+  const head =
+    `${SYSTEM_NOTE_PREFIX} Tool-loop notice: the history currently ends with ${count} consecutive tool rounds and no message to the user ` +
+    `(limit ${limit}). This is advisory, nothing is blocked.`;
+  const status =
+    "Before the next tool call, write a short status to the user: what is done, what is still open, and your next step. " +
+    "That text turn resets the counter, so you can keep working afterwards. If the last few rounds repeated the same result " +
+    "without progress, stop and say what blocks you instead of continuing.";
+  if (stage === "final") {
+    return (
+      `${head} One more tool round without a text turn reaches the limit: the next request then runs with tools disabled ` +
+      `and asks you for a status report. ${status}`
+    );
+  }
+  return `${head} ${status}`;
+}
+
+/** Instruction for the tool-free wrap-up round: tools are withdrawn for this
+ * request, the model must answer with a status report in text. Non-persisted:
+ * it rides a trailing turn of the outbound copy only. */
+export function buildRoundFuseWrapUpInstruction(
+  count: number,
+  limit: number,
+): string {
+  return (
+    `${SYSTEM_NOTE_PREFIX} Tool use is disabled for this round: the history ends with ${count} consecutive tool rounds and no message to the user ` +
+    `(limit ${limit}). Do not call tools and do not emit tool-call JSON. ` +
+    "Write a status report for the user now: (1) what you completed, with the concrete result; (2) what is still open and " +
+    "why; (3) the next step you would take when tools return. If you are stuck in a repeated or failing call, say so and " +
+    "name the error — do not restate the attempt. This text reply resets the counter; tools are available again on the next request."
+  );
+}
+
+/** Readable refusal for the hard backstop (over the limit and the wrap-up
+ * rounds already went unanswered by text): plain prose, not a JSON blob, and
+ * it tells the reader what unblocks the conversation. Any text turn (a host
+ * message after this refusal, or the user's next turn) resets the count.
+ * Carries the box name (not [System]): this text is the reply the caller
+ * reads, not an instruction to the model. */
+export function buildRoundFuseRefusal(count: number, limit: number): string {
+  return (
+    `${BOX_NOTE_PREFIX} The tool loop was stopped before the model was called: this conversation has ${count} consecutive tool rounds ` +
+    `with no text turn (limit ${limit}), and the tool-free status round was requested ${ROUND_FUSE_MAX_WRAPUPS} times ` +
+    "without a text reply. Send a message to continue — any text turn resets the counter and tools come back."
+  );
+}
 
 /**
  * Bucket a history length (in turns) for repeat telemetry: the counter label
@@ -524,37 +611,27 @@ export function repeatTurnsBucket(turnsLength: number): string {
 }
 
 /**
- * Count trailing consecutive tool rounds in the incoming history:
- * strict (ToolCall, ToolResult) pairs at the very end; the FIRST text turn
- * (bounce instruction, user reply, narration) ends the count. That is the
- * deliberate Bounce interaction: bounceOnce APPENDS an assistant reply and
- * a synthetic user instruction, so a bounced roundtrip's history no longer
- * ends in tool pairs and the fuse never inflates across bounce attempts —
- * it measures only the model's own uninterrupted tool tail.
+ * Count trailing consecutive tool rounds in the incoming history: one round
+ * is a block of ToolCall turns immediately followed by a block of ToolResult
+ * turns (a single call, or a parallel batch). The FIRST non-tool turn (a
+ * text reply, a user message, a bounce instruction) ends the count — a
+ * progress line written alongside a tool call therefore resets the streak.
+ * That is also the deliberate Bounce interaction: bounceOnce APPENDS an
+ * assistant reply and a synthetic user instruction, so a bounced roundtrip's
+ * history no longer ends in tool pairs and the fuse never inflates across
+ * bounce attempts.
  */
 export function countTrailingToolRounds(turns: Turn[]): number {
   let count = 0;
-  for (let i = turns.length - 1; i >= 1; i -= 2) {
-    const result = turns[i];
-    const call = turns[i - 1];
-    if (result?.role === Role.ToolResult && call?.role === Role.ToolCall) {
-      count++;
-      continue;
-    }
-    break;
+  let i = turns.length - 1;
+  while (i >= 0) {
+    if (turns[i]?.role !== Role.ToolResult) break;
+    while (i >= 0 && turns[i]?.role === Role.ToolResult) i--;
+    if (i < 0 || turns[i]?.role !== Role.ToolCall) break;
+    while (i >= 0 && turns[i]?.role === Role.ToolCall) i--;
+    count++;
   }
   return count;
-}
-
-/** Fuse-exceeded refusal in the breaker result family: the request is NOT
- * forwarded; the caller turns this into an assistant-visible failure. */
-export function buildRoundFuseResult(count: number): string {
-  return JSON.stringify({
-    error: "round_fuse",
-    detail:
-      `request rejected: history ends with ${count} consecutive tool rounds (limit ${ROUND_FUSE_LIMIT}). ` +
-      "The tool loop has runaway. Start a fresh approach; do not append more tool rounds to this history.",
-  });
 }
 
 /**
@@ -581,10 +658,10 @@ export function buildStuckWarning(call: RepeatedCall, level = 1): string {
       : "";
   const lead =
     level >= 3
-      ? `[lumo-box] STOP. You have issued ${JSON.stringify(call.name)} with identical arguments ${call.count} times in a row${call.sameResult ? ", each time with the same result" : ""}, and this warning has fired ${level} consecutive times.${verbatim} You MUST NOT issue this exact call again. If the result is the answer, continue the task with it. If you are waiting for something external to change, say so to the user and move on or pick a different approach — repeating the identical call will not change the outcome.`
+      ? `${SYSTEM_NOTE_PREFIX} STOP. You have issued ${JSON.stringify(call.name)} with identical arguments ${call.count} times in a row${call.sameResult ? ", each time with the same result" : ""}, and this warning has fired ${level} consecutive times.${verbatim} You MUST NOT issue this exact call again. If the result is the answer, continue the task with it. If you are waiting for something external to change, say so to the user and move on or pick a different approach — repeating the identical call will not change the outcome.`
       : level === 2
-        ? `[lumo-box] Reminder (repeated): you have issued ${JSON.stringify(call.name)} with identical arguments ${call.count} times in a row${call.sameResult ? ", each time with the same result" : ""}.${verbatim} Do not issue this exact call again unless you can point at concrete evidence in the last result that the situation has changed. If it is not the answer, change arguments or approach, or report to the user what keeps coming back and why that blocks you.`
-        : `[lumo-box] Observation: you have issued ${JSON.stringify(call.name)} with identical ` +
+        ? `${SYSTEM_NOTE_PREFIX} Reminder (repeated): you have issued ${JSON.stringify(call.name)} with identical arguments ${call.count} times in a row${call.sameResult ? ", each time with the same result" : ""}.${verbatim} Do not issue this exact call again unless you can point at concrete evidence in the last result that the situation has changed. If it is not the answer, change arguments or approach, or report to the user what keeps coming back and why that blocks you.`
+        : `${SYSTEM_NOTE_PREFIX} Observation: you have issued ${JSON.stringify(call.name)} with identical ` +
           `arguments ${call.count} times in a row${call.sameResult ? ", each time with the same result" : ""}.${verbatim} ` +
           `Do not issue this exact call again. If the result is the answer, continue the task with it. ` +
           `If it is not, change arguments or approach, or report to the user what keeps coming ` +

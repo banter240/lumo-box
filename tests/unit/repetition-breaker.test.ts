@@ -5,7 +5,8 @@ import {
   detectNearRepeatedToolCall,
   buildNearRepeatWarning,
   countTrailingToolRounds,
-  buildRoundFuseResult,
+  buildRoundFuseRefusal,
+  roundFuseStage,
   ROUND_FUSE_LIMIT,
   BREAKER_ESCALATION_LEVEL,
   detectRepeatedToolCall,
@@ -15,7 +16,6 @@ import { Role, type Turn } from "../../src/lumo-client/types.js";
 import type { ProtonApiOptions } from "../../src/lumo-client/types.js";
 
 // Turn builders
-
 const call = (name: string, args: unknown, id?: string): Turn => ({
   role: Role.ToolCall,
   content: JSON.stringify({ id: id ?? `${name}__x`, name, arguments: args }),
@@ -42,7 +42,6 @@ function loopHistory(
 }
 
 // Fake client plumbing (mirrors tests/unit/lumo-client.test.ts)
-
 function sseStream(chunks: object[]): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   const lines = [
@@ -80,7 +79,6 @@ function wireMessages(api: ReturnType<typeof vi.fn>, callIdx = 0) {
 }
 
 // 1. Breaker predicate
-
 describe("shouldBreakRepetition", () => {
   const detection = {
     name: "shell",
@@ -131,7 +129,6 @@ describe("buildBreakerResult", () => {
 });
 
 // 2. Enforcement in chatWithHistory
-
 describe("repetition breaker enforcement", () => {
   const ARGS = { command: "find /nonexistent -name 'ruma*'" };
   const VERBATIM = "(no output, exit code 0)";
@@ -203,12 +200,11 @@ describe("repetition breaker enforcement", () => {
       )
       .join("|");
     expect(joined).not.toContain("repetition_breaker");
-    expect(joined).not.toContain("[lumo-box]");
+    expect(joined).not.toContain("[System]");
   });
 });
 
 // 3. Variation-tolerant near-repeat detection
-
 describe("detectNearRepeatedToolCall", () => {
   it("pre-warns on trivially varying arguments (haltM/haltN/haltO) without breaking", async () => {
     const names = ["haltM", "haltN", "haltO"];
@@ -263,7 +259,6 @@ describe("detectNearRepeatedToolCall", () => {
 });
 
 // 4. Round fuse
-
 describe("round fuse", () => {
   function toolTail(rounds: number): Turn[] {
     return [user("work")].concat(
@@ -274,39 +269,152 @@ describe("round fuse", () => {
     );
   }
 
-  it("counts trailing strict pairs only", () => {
+  function wireTools(api: ReturnType<typeof vi.fn>, callIdx = 0): unknown {
+    const opts = api.mock.calls[callIdx]?.[0] as {
+      data?: { tools?: unknown };
+    };
+    return opts?.data?.tools;
+  }
+
+  it("counts trailing strict pairs and parallel batches, text resets", () => {
     expect(countTrailingToolRounds(toolTail(41))).toBe(41);
     expect(countTrailingToolRounds(toolTail(40))).toBe(40);
-    // A text turn after the tail (bounce shape) resets the count.
+    // A parallel batch (two calls, two results) is ONE round.
+    expect(
+      countTrailingToolRounds([
+        user("work"),
+        call("a", {}, "a1"),
+        call("b", {}, "b1"),
+        result("ra"),
+        result("rb"),
+        call("c", {}, "c1"),
+        result("rc"),
+      ]),
+    ).toBe(2);
+    // A text turn after the tail (bounce shape, progress line) resets.
     expect(
       countTrailingToolRounds([...toolTail(41), user("bounce instruction")]),
     ).toBe(0);
     expect(
       countTrailingToolRounds([
-        ...toolTail(41),
-        { role: Role.Assistant, content: "reply" },
-        user("fix it"),
+        ...toolTail(3),
+        { role: Role.Assistant, content: "progress" },
+        call("next", {}, "n1"),
+        result("rn"),
       ]),
-    ).toBe(0);
+    ).toBe(1);
     expect(countTrailingToolRounds([user("hello")])).toBe(0);
   });
 
-  it("rejects 41 trailing rounds WITHOUT forwarding to Lumo", async () => {
+  it("ramps up: advisory status request at 3/4 and one round before the limit", async () => {
     const { client, api } = makeClient();
-    const res = await client.chatWithHistory(toolTail(ROUND_FUSE_LIMIT + 1));
-    expect(api).not.toHaveBeenCalled();
-    expect(res.message.content).toContain('"round_fuse"');
-    expect(JSON.parse(res.message.content).error).toBe("round_fuse");
+    await client.chatWithHistory(toolTail(30), undefined, {
+      conversationId: "fuse-ramp-1",
+    });
+    expect(JSON.stringify(wireMessages(api, 0))).toContain("Tool-loop notice");
+    expect(JSON.stringify(wireMessages(api, 0))).toContain("status");
   });
 
-  it("forwards 40 trailing rounds normally", async () => {
+  it("above the limit forwards ONE round with tools withdrawn and a status instruction", async () => {
     const { client, api } = makeClient();
-    await client.chatWithHistory(toolTail(ROUND_FUSE_LIMIT));
+    const res = await client.chatWithHistory(
+      toolTail(ROUND_FUSE_LIMIT + 1),
+      undefined,
+      { conversationId: "fuse-wrap-1" },
+    );
     expect(api).toHaveBeenCalledTimes(1);
+    expect(wireTools(api, 0) ?? []).toEqual([]);
+    expect(JSON.stringify(wireMessages(api, 0))).toContain(
+      "Tool use is disabled",
+    );
+    // The model answered (mock stream): the result is its reply, not a refusal.
+    expect(res.message.content).toBe("ack");
   });
 
-  it("names the family and limit in the refusal text", () => {
-    const parsed = JSON.parse(buildRoundFuseResult(41));
-    expect(parsed.detail).toContain(String(ROUND_FUSE_LIMIT));
+  it("refuses only after the wrap-up status rounds are ignored", async () => {
+    const { client, api } = makeClient();
+    const turns = toolTail(ROUND_FUSE_LIMIT + 1);
+    // Two wrap-up rounds are forwarded.
+    for (let i = 0; i < 2; i++) {
+      await client.chatWithHistory(turns, undefined, {
+        conversationId: "fuse-refuse-1",
+      });
+    }
+    expect(api).toHaveBeenCalledTimes(2);
+    const res = await client.chatWithHistory(turns, undefined, {
+      conversationId: "fuse-refuse-1",
+    });
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(res.message.content).toContain("[Lumo-Box]");
+    expect(res.message.content).toContain("Send a message to continue");
+    expect(res.message.content).not.toContain('"round_fuse"');
+  });
+
+  it("streams the refusal through onChunk so client and store agree", async () => {
+    const { client } = makeClient();
+    const turns = toolTail(ROUND_FUSE_LIMIT + 1);
+    for (let i = 0; i < 2; i++) {
+      await client.chatWithHistory(turns, undefined, {
+        conversationId: "fuse-stream-1",
+      });
+    }
+    const streamed: string[] = [];
+    const res = await client.chatWithHistory(
+      turns,
+      (chunk) => streamed.push(chunk),
+      { conversationId: "fuse-stream-1" },
+    );
+    expect(streamed.join("")).toBe(res.message.content);
+  });
+
+  it("forwards 40 trailing rounds normally with tools", async () => {
+    const { client, api } = makeClient();
+    await client.chatWithHistory(toolTail(ROUND_FUSE_LIMIT), undefined, {
+      conversationId: "fuse-40",
+    });
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(Array.isArray(wireTools(api, 0))).toBe(true);
+    expect((wireTools(api, 0) as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  it("a text turn between rounds resets the fuse (long session keeps working)", async () => {
+    const { client, api } = makeClient();
+    const turns: Turn[] = [
+      user("work"),
+      ...Array.from({ length: 45 }, (_, i) => [
+        call(`tool${i}`, { n: i }, `t__${i}`),
+        result(`result ${i}`),
+      ]).flat(),
+    ];
+    // The model wrote a progress line before the final round.
+    turns.splice(turns.length - 2, 0, {
+      role: Role.Assistant,
+      content: "Halfway: 45 rounds done, continuing.",
+    });
+    await client.chatWithHistory(turns, undefined, {
+      conversationId: "fuse-reset-1",
+    });
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(wireMessages(api, 0))).not.toContain(
+      "Tool use is disabled",
+    );
+  });
+
+  it("limit 0 disables the cap", async () => {
+    const { getServerConfig } = await import("../../src/app/config.js");
+    const prev = getServerConfig().customTools.recovery.toolRoundLimit;
+    getServerConfig().customTools.recovery.toolRoundLimit = 0;
+    try {
+      const { client, api } = makeClient();
+      await client.chatWithHistory(toolTail(ROUND_FUSE_LIMIT + 5), undefined, {
+        conversationId: "fuse-off-1",
+      });
+      expect(api).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(wireMessages(api, 0))).not.toContain(
+        "Tool use is disabled",
+      );
+    } finally {
+      getServerConfig().customTools.recovery.toolRoundLimit = prev;
+    }
   });
 });

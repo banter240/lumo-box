@@ -284,8 +284,8 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
       );
       expect(api).toHaveBeenCalledTimes(2);
       expect(res.finishState).toBe("length");
-      expect(res.message.content).toContain("[System]");
-      expect(seen.join("")).toContain("[System]");
+      expect(res.message.content).toContain("[Lumo-Box]");
+      expect(seen.join("")).toContain("[Lumo-Box]");
     });
 
     it("blames the thinking block when reasoning dominated the budget (second hit footer)", async () => {

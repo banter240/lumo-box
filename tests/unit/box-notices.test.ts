@@ -41,6 +41,7 @@ describe("box-notices", () => {
 
   it("isBoxVoice matches box-generated voices by shape", () => {
     expect(isBoxVoice("[System] anything")).toBe(true);
+    expect(isBoxVoice("[Lumo-Box] The tool loop was stopped")).toBe(true);
     expect(isBoxVoice("Note: your last message announced a tool action")).toBe(
       true,
     );

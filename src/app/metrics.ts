@@ -96,6 +96,11 @@ export class MetricsService {
   readonly repeatStreaksTotal: Counter;
   readonly repeatStreakTurns: Counter;
 
+  // Round fuse: trailing tool-round streaks by stage reached (warn/final
+  // ramp, wrapup = one tool-free status round forwarded, refusal = the
+  // hard backstop after ROUND_FUSE_MAX_WRAPUPS unanswered status rounds).
+  readonly roundFuseTotal: Counter;
+
   // Compaction observation: how many tool results got stubbed per request
   // and how many chars that saved — the suspected loop driver on long
   // sessions (answers disappear, calls stay).
@@ -312,6 +317,12 @@ export class MetricsService {
       name: `${prefix}compaction_stubs_total`,
       help: "Tool results stubbed by compaction per request, by mode and saved-chars bucket (suspected loop driver on long sessions)",
       labelNames: ["mode", "chars_bucket"],
+      registers: [this.registry],
+    });
+    this.roundFuseTotal = new Counter({
+      name: `${prefix}round_fuse_total`,
+      help: "Round-fuse stages reached: warn/final (advisory ramp), wrapup (tool-free status round forwarded), refusal (backstop after unanswered status rounds)",
+      labelNames: ["stage"],
       registers: [this.registry],
     });
   }

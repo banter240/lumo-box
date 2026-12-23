@@ -160,7 +160,7 @@ describe("repeat-guard metrics on exact streaks", () => {
     const body = JSON.stringify(
       (api.mock.calls[0]?.[0] as { data?: unknown })?.data ?? {},
     );
-    expect(body).toContain("[lumo-box]");
+    expect(body).toContain("[System]");
     expect(body).not.toContain("repetition_breaker");
   });
 });

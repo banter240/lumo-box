@@ -152,6 +152,10 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "server.customTools.mode",
     showValues: ["legacy"],
   },
+  "server.customTools.recovery.toolRoundLimit": {
+    parent: "server.customTools.mode",
+    showValues: ["native"],
+  },
   "server.customTools.desktop.aliases": {
     parent: "server.customTools.mode",
     showValues: ["native"],

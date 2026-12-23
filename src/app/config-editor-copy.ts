@@ -92,6 +92,12 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Human-like request spacing: jitter, pauses, bursts, backoff.",
   },
   {
+    id: "pacingConcurrency",
+    title: "Concurrency",
+    parent: "pacing",
+    blurb: "How many completions run at once, and how simultaneous callers share the pace budget.",
+  },
+  {
     id: "pacingGeneral",
     title: "Spacing",
     parent: "pacing",
@@ -157,7 +163,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     title: "Privacy Guard",
     parent: "server",
     blurb:
-      "Mask personal data before a request leaves the box, restore it in the reply. Off by default.",
+      "Mask personal data before a request leaves the box, restore it in the reply.",
   },
   {
     id: "webapp",
@@ -182,7 +188,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "connectors",
     title: "Connectors",
     blurb:
-      "Tool backends (filesystem, bash, browser) for the web app AND the CLI. Off by default.",
+      "Tool backends (filesystem, bash, browser) for the web app AND the CLI.",
     parent: "webapp",
   },
   {
@@ -457,6 +463,12 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Chars of a coached reply held back before streaming resumes. 0 streams everything live; bounce-worthy openings may reach the client first.",
     examples: sample("2000"),
   },
+  "server.customTools.recovery.toolRoundLimit": {
+    label: "Tool-round limit",
+    hint: "Consecutive tool rounds without a text turn before the round fuse reacts (warn at 3/4, tool-free status round above the limit). 0 disables.",
+    more: "The fuse counts trailing tool-call/tool-result rounds with no text turn in between. Reaching 3/4 of the limit adds an advisory status request to the model; past the limit the next request runs with all tools withdrawn and asks for a status report; only when those rounds are ignored (and tool rounds keep arriving) is the request refused. Any text reply resets the count, so a long agent session that reports progress now and then never trips it.",
+    examples: sample("40"),
+  },
   "server.customTools.mode": {
     label: "Tool transport",
     hint: "legacy = tool JSON in a prompt code block (proven). native = real function calling via the request tools array.",
@@ -507,7 +519,7 @@ const COPY: Record<string, FieldCopy> = {
   "auth.multiAccount.enabled": {
     label: "Multi-account",
     hint: "Keep several Proton accounts logged in at once and switch without re-login.",
-    more: "Each account gets its own encrypted vault under the sessions directory; a plaintext manifest tracks ids, labels and the active account. Off (default) = single legacy vault, byte-identical behavior. Incompatible with conversations.enableSync: sync state binds to one Proton account, so the server refuses to start with both on.",
+    more: "Each account gets its own encrypted vault under the sessions directory; a plaintext manifest tracks ids, labels and the active account. Off = single legacy vault, byte-identical behavior. Incompatible with conversations.enableSync: sync state binds to one Proton account, so the server refuses to start with both on.",
   },
   "auth.multiAccount.maxAccounts": {
     label: "Max accounts",
@@ -629,7 +641,7 @@ const COPY: Record<string, FieldCopy> = {
   "log.messageContent": {
     label: "Log chat text",
     hint: "If on, user/assistant text is written to the log. Off keeps chats private.",
-    more: "Off (default) redacts user/assistant text. Turn on only on a machine you control, for debugging a specific client.",
+    more: "Off redacts user/assistant text. Turn on only on a machine you control, for debugging a specific client.",
   },
   "log.dumpApiPath": {
     label: "Dump Proton API calls",
@@ -640,7 +652,7 @@ const COPY: Record<string, FieldCopy> = {
   "log.streamDebug": {
     label: "Stream debug logging",
     hint: "Log every SSE write and upstream stream read/end/error, plus a warning when the client abort phrase appears in a payload.",
-    more: "Off by default — temporary debugging aid. When enabled, lines are emitted at info level (does not need log.level=debug), each tagged [stream] with the request label (chatcmpl:…/responses:…). The abort-phrase warning stays active even when this is off.",
+    more: "Temporary debugging aid. When enabled, lines are emitted at info level (does not need log.level=debug), each tagged [stream] with the request label (chatcmpl:…/responses:…). The abort-phrase warning stays active even when this is off.",
   },
   "server.pacing.throttleCooldownMs": {
     label: "Post-throttle cooldown",
@@ -659,13 +671,13 @@ const COPY: Record<string, FieldCopy> = {
   },
   "conversations.useFallbackStore": {
     label: "In-memory conversation store",
-    hint: "Off (default): the full web-app store (Redux + IndexedDB) — chats persist and sync. On: memory-only fallback.",
-    more: "Off is the bridge default: the same store the web/desktop app uses (Redux + IndexedDB under databasePath), so conversations persist and sync to Proton. While not logged in (no keyPassword) or if that store fails to start, the box falls back to in-memory automatically. On forces the simple in-memory store — nothing persists, nothing syncs; useful for debugging the upstream stack.",
+    hint: "Off: the full web-app store (Redux + IndexedDB) — chats persist and sync. On: memory-only fallback.",
+    more: "Off: the same store the web/desktop app uses (Redux + IndexedDB under databasePath), so conversations persist and sync to Proton. While not logged in (no keyPassword) or if that store fails to start, the box falls back to in-memory automatically. On forces the simple in-memory store — nothing persists, nothing syncs; useful for debugging the upstream stack.",
   },
   "conversations.enableSync": {
     label: "Sync chats to Proton",
-    hint: "Off (default): the box works, Proton stores nothing. On: sessions appear in the web app.",
-    more: "Off by default. With sync on, requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Incompatible with Multi-account: synced conversations are bound to ONE Proton account — the server refuses to start with both on (cross-account sync would corrupt chats and look like abuse to Proton). Without sync, chat still works and no store machinery runs; Proton will not store the thread.",
+    hint: "Off: the box works, Proton stores nothing. On: sessions appear in the web app.",
+    more: "With sync on, requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Incompatible with Multi-account: synced conversations are bound to ONE Proton account — the server refuses to start with both on (cross-account sync would corrupt chats and look like abuse to Proton). Without sync, chat still works and no store machinery runs; Proton will not store the thread.",
   },
   "conversations.projectName": {
     label: "Proton project name",
@@ -684,7 +696,7 @@ const COPY: Record<string, FieldCopy> = {
   },
   "updates.channel": {
     label: "Release channel",
-    hint: `stable (default) = ${GITHUB.STABLE_BRANCH} / GitHub latest + GHCR :${DOCKER_UPDATE.STABLE_TAG}. dev = prereleases + GHCR :${DOCKER_UPDATE.DEV_TAG}.`,
+    hint: `stable = ${GITHUB.STABLE_BRANCH} / GitHub latest + GHCR :${DOCKER_UPDATE.STABLE_TAG}. dev = prereleases + GHCR :${DOCKER_UPDATE.DEV_TAG}.`,
     more: `Each channel is its own track. stable/main = latest GitHub release (not -dev). dev = newest prerelease. Switching to an older main build is a downgrade — config and the vault may not load. After a switch, set BOX_IMAGE in .env to :${DOCKER_UPDATE.STABLE_TAG} or :${DOCKER_UPDATE.DEV_TAG} so compose does not roll back.`,
     choices: ENUMS.UPDATE_CHANNELS,
     examples: [
@@ -707,7 +719,7 @@ const COPY: Record<string, FieldCopy> = {
   "updates.autoApply": {
     label: "Apply updates automatically",
     hint: "When a check finds a newer image, pull GHCR and recreate this container.",
-    more: `Off by default. Needs docker.sock on this container and a matching GHCR tag. A one-shot helper from the new image recreates ${APP.CONTAINER_NAME}, then exits.`,
+    more: `Needs docker.sock on this container and a matching GHCR tag. A one-shot helper from the new image recreates ${APP.CONTAINER_NAME}, then exits.`,
   },
   "updates.dockerSocket": {
     label: "Docker socket",
@@ -724,7 +736,7 @@ const COPY: Record<string, FieldCopy> = {
   "webapp.enabled": {
     label: "Serve the Lumo web app",
     hint: "Proxy the official Lumo web app through this server and open it at the root URL.",
-    more: "Off by default. When on, requests that match no lumo_box route are proxied to the Lumo web app: you browse and sign in to Proton inside the page, chats run client-side with Lumo's own encryption. The /v1 API, /auth, /config keep working unchanged. The page's own Proton session lives in your browser cookies, not on this server.",
+    more: "When on, requests that match no lumo_box route are proxied to the Lumo web app: you browse and sign in to Proton inside the page, chats run client-side with Lumo's own encryption. The /v1 API, /auth, /config keep working unchanged. The page's own Proton session lives in your browser cookies, not on this server.",
   },
   "webapp.upstream": {
     label: "Web app upstream",
@@ -739,7 +751,7 @@ const COPY: Record<string, FieldCopy> = {
   "connectors.filesystem.enabled": {
     label: "Filesystem connector",
     hint: "Let the web app read and edit files in configured directories.",
-    more: "Off by default. Tools fs_read, fs_search, fs_write, fs_edit execute on this server. Reads follow the read policy, writes the write policy.",
+    more: "Tools fs_read, fs_search, fs_write, fs_edit execute on this server. Reads follow the read policy, writes the write policy.",
   },
   "connectors.filesystem.roots": {
     label: "Allowed directories",
@@ -761,7 +773,7 @@ const COPY: Record<string, FieldCopy> = {
   "connectors.bash.enabled": {
     label: "Bash connector",
     hint: "Let the web app run shell commands on this server.",
-    more: "Off by default. Every bash__run call follows the bash policy.",
+    more: "Every bash__run call follows the bash policy.",
   },
   "connectors.bash.policy": {
     label: "Bash policy",
@@ -777,7 +789,7 @@ const COPY: Record<string, FieldCopy> = {
   "skills.enabled": {
     label: "Lumo skills",
     hint: "Pull your Proton skill bundles and offer them as skill tools.",
-    more: 'Off by default. Skills are synced from your account, decrypted, and executed locally (subject to the bash policy; "ask" prompts you in the web app dock).',
+    more: 'Skills are synced from your account, decrypted, and executed locally (subject to the bash policy; "ask" prompts you in the web app dock).',
   },
   "skills.syncIntervalSec": {
     label: "Sync interval (seconds)",
@@ -786,7 +798,7 @@ const COPY: Record<string, FieldCopy> = {
   "webapp.schedules.enabled": {
     label: "Scheduled tasks",
     hint: "Run schedules server-side via this server's Lumo session, even when the app is closed.",
-    more: "Off by default. The web app edits the timings; lumo_box books and executes the runs itself and reports history back. Scheduled runs mark connectors read-only. Needs a logged-in session on /auth.",
+    more: "The web app edits the timings; lumo_box books and executes the runs itself and reports history back. Scheduled runs mark connectors read-only. Needs a logged-in session on /auth.",
   },
   "webapp.schedules.maxConcurrency": {
     label: "Max concurrent runs",
@@ -848,13 +860,13 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.queueConcurrency": {
     label: "Parallel completions",
-    hint: "How many completions may run at once (capacity). Not the pacing delay between dispatches — that is Timing > Pacing.",
-    more: "Conversations keep their turn order. Stateless requests without a conversation (e.g. OpenCode) share this pool. The pacing layer still spaces dispatches; this only bounds how many streams overlap upstream.",
+    hint: "How many completions may run at once (capacity). Separate from the pace between dispatches below.",
+    more: "Conversations keep their turn order (one request per conversation at a time). Stateless requests without a conversation (e.g. OpenCode) share this pool. Requests over the limit wait in the queue; the pacing layer below still spaces their dispatches once they start. 1 = fully serial.",
   },
   "server.pacing.concurrency": {
     label: "Pacing concurrency mode",
     hint: "How SIMULTANEOUS callers share the pace budget: staggered queues them one interval apart; parallel lets each pay only its own human pause.",
-    more: "parallel fits agent fan-outs (several subagents firing at once): every agent costs one pace, not its queue position times the interval. staggered spreads dispatches strictly and is the safer default against traffic-pattern detection. Not a capacity limit — see Parallel completions in Server > General.",
+    more: "parallel fits agent fan-outs (several subagents firing at once): every agent costs one pace, not its queue position times the interval. staggered spreads dispatches strictly and is the safer choice against traffic-pattern detection. This only shapes the timing, not how many run at once — that is Parallel completions above.",
     choices: ENUMS.CONCURRENCY,
   },
   "server.apiModelName": {
@@ -920,7 +932,7 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.metrics.enabled": {
     label: "Prometheus /metrics",
-    hint: "Expose Prometheus metrics at /metrics. Off by default.",
+    hint: "Expose Prometheus metrics at /metrics.",
   },
   "server.metrics.collectDefaultMetrics": {
     label: "Include Node runtime metrics",
@@ -1115,7 +1127,7 @@ const COPY: Record<string, FieldCopy> = {
   "server.compaction.enabled": {
     label: "Context compaction",
     hint: "Stub old tool results in re-sent histories to a one-line header.",
-    more: "Agent sessions re-send the whole conversation on every request, and old tool outputs dominate the prompt. Once stubbed, older results stop costing input tokens. The recent window stays byte-identical; nothing persisted or synced is touched. On by default.",
+    more: "Agent sessions re-send the whole conversation on every request, and old tool outputs dominate the prompt. Once stubbed, older results stop costing input tokens. The recent window stays byte-identical; nothing persisted or synced is touched.",
   },
   "server.compaction.keepRecentTurns": {
     label: "Recent window (turns)",
@@ -1130,11 +1142,11 @@ const COPY: Record<string, FieldCopy> = {
   "server.compaction.advanced.enabled": {
     label: "Advanced compaction",
     hint: "Summarize the older history when stubbing alone cannot keep the prompt small.",
-    more: "Runs the upstream compaction engine (clear tool results, drop tool pairs, LLM summary) on the request copy right after a client-side compaction that left more than the compaction target behind, and at the hard input-budget wall. The recent tail stays verbatim; nothing persisted or synced is touched. On by default.",
+    more: "Runs the upstream compaction engine (clear tool results, drop tool pairs, LLM summary) on the request copy right after a client-side compaction that left more than the compaction target behind, and at the hard input-budget wall. The recent tail stays verbatim; nothing persisted or synced is touched.",
   },
   "server.terse.enabled": {
     label: "Terse replies",
-    hint: "Append a short instruction that keeps replies concise, saving tokens. On by default.",
+    hint: "Append a short instruction that keeps replies concise, saving tokens.",
     more: "Mirrors Lumo Code's /terse for the API and our CLI. A few tokens, only on qualifying requests.",
   },
   "server.terse.appliesTo": {
@@ -1149,7 +1161,7 @@ const COPY: Record<string, FieldCopy> = {
   "server.privacy.enabled": {
     label: "Privacy guard",
     hint: "Mask emails, phone numbers, cards, IBANs, SSNs, IPs and credentials on the way up to Lumo, and put them back in the reply.",
-    more: "Mirrors Lumo Code's privacy guard (pattern recognizers from Proton's crate, synced as crates/lumo-privacy). Each hit becomes a stable placeholder like <EMAIL_ADDRESS_1>; the same value keeps the same placeholder within a conversation. Persisted history and the conversation store never see placeholders. Off by default.",
+    more: "Mirrors Lumo Code's privacy guard (pattern recognizers from Proton's crate, synced as crates/lumo-privacy). Each hit becomes a stable placeholder like <EMAIL_ADDRESS_1>; the same value keeps the same placeholder within a conversation. Persisted history and the conversation store never see placeholders.",
   },
   "server.privacy.entities": {
     label: "Entity kinds",
@@ -1168,18 +1180,18 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.enableWebSearch": {
     label: "Native web search",
-    hint: "Lumo native web_search, weather, stock, crypto. On by default; the model decides per request whether to search.",
+    hint: "Lumo native web_search, weather, stock, crypto. The model decides per request whether to search.",
     more: "On: Lumo may call native web_search / weather / stock / crypto like the website — tools ride every request and the toggle is the single budget control (no per-message intent gating). That mixes with custom tools and can cause misrouted calls; set false to keep Lumo off the open web.",
   },
   "server.enableImageTools": {
     label: "Native image tools",
-    hint: "Lumo generate_image, edit_image, describe_image. On by default. Uses your Lumo image allowance.",
+    hint: "Lumo generate_image, edit_image, describe_image. Uses your Lumo image allowance.",
     more: "On: image tools ride every real user request like the Lumo website — the MODEL decides whether to call them, no keyword gating. Only helper requests (title/summary) and runaway agent tool loops (see imageToolsLoopCap) are excluded. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups. Off = no image tools advertised at all, image spending stays zero.",
   },
   "server.imagesDelivery": {
     label: "Image delivery",
     hint: "How generated images reach the client: file-path reference or inline base64 data URL.",
-    more: 'reference (default): the client gets "![lumo:<id>](file://...)" — a few tokens; the bytes live in a temp file and are reloaded when the history comes back. data-url: inline base64 markdown, for clients that render images straight from the message text. Agents (OpenCode) should keep reference: inline base64 sits in their history token accounting forever.',
+    more: 'reference: the client gets "![lumo:<id>](file://...)" — a few tokens; the bytes live in a temp file and are reloaded when the history comes back. data-url: inline base64 markdown, for clients that render images straight from the message text. Agents (OpenCode) should keep reference: inline base64 sits in their history token accounting forever.',
   },
   "server.imageToolsLoopCap": {
     label: "Image loop cap",
@@ -1375,7 +1387,7 @@ const PREFIX_COPY: Array<[string, FieldCopy]> = [
   [
     "server.metrics.",
     {
-      hint: "Prometheus /metrics. Off by default.",
+      hint: "Prometheus /metrics.",
       more: "/metrics is unauthenticated like this page. Do not expose it on the public internet.",
     },
   ],
@@ -1543,6 +1555,8 @@ export function fieldCategory(path: string): string {
   if (path.startsWith("conversations.")) return "chatStorage";
   if (path.startsWith("auth.multiAccount.")) return "authGeneral";
   if (path.startsWith("auth.autoRefresh.")) return "refresh";
+  if (path === "server.queueConcurrency" || path === "server.pacing.concurrency")
+    return "pacingConcurrency";
   if (path.startsWith("server.pacing.burst.")) return "pacingBurst";
   if (path.startsWith("server.pacing.identitySwitch.")) return "pacingIdentity";
   if (path.startsWith("server.pacing.readingPause.")) return "pacingReading";

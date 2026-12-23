@@ -127,6 +127,7 @@ import {
 } from "../app/token-estimate.js";
 import {
   OUTPUT_TOKEN_CAP,
+  IMAGE_FILE_NOTE_PREFIX,
   SYSTEM_NOTE_PREFIX,
   buildOutputCapFooter,
   stripBoxVoice,
@@ -178,8 +179,12 @@ import {
   shouldBreakRepetition,
   buildBreakerResult,
   countTrailingToolRounds,
-  buildRoundFuseResult,
+  roundFuseStage,
+  buildRoundFuseRampInstruction,
+  buildRoundFuseWrapUpInstruction,
+  buildRoundFuseRefusal,
   ROUND_FUSE_LIMIT,
+  ROUND_FUSE_MAX_WRAPUPS,
   repeatTurnsBucket,
 } from "./repeat-guard.js";
 import { errorMessage } from "../app/errors.js";
@@ -294,6 +299,11 @@ function buildBounceInstruction(toolCall: ParsedToolCall): string {
  * merely fails to phrase, so the guard never hard-stops.
  */
 const stuckEscalation = new Map<string, number>();
+
+/** Consecutive tool-free wrap-up rounds sent per conversation (round fuse):
+ * bounds hosts that ignore the wrap-up reply and keep appending tool
+ * rounds. Reset as soon as the trailing tool streak ends (a text turn). */
+const roundFuseWrapups = new BoundedMap<string, number>(2_000);
 
 /** Gap after which the backend's prompt cache is assumed cold, so shrinking
  * the head costs nothing extra (the next request would re-prefill anyway). */
@@ -843,7 +853,7 @@ export class LumoClient {
       // Footer: image file paths AFTER the model's reply, one line each.
       if (pendingDiskNotes.length > 0 && !suppressChunks) {
         opts.onChunk?.(
-          `\n\n${pendingDiskNotes.map((p) => `[image file: ${p}]`).join("\n")}\n\n`,
+          `\n\n${pendingDiskNotes.map((p) => `${IMAGE_FILE_NOTE_PREFIX}${p}`).join("\n")}\n\n`,
         );
       }
       return {
@@ -1349,7 +1359,7 @@ export class LumoClient {
     });
 
     const isBounce = bounceDepth > 0;
-    const canBounceAgain = bounceDepth < TOOL_BOUNCE.MAX_DEPTH;
+    const canBounceBase = bounceDepth < TOOL_BOUNCE.MAX_DEPTH;
     const {
       enableEncryption = this.defaultOptions?.enableEncryption ?? true,
       endpoint = LUMO_CHAT_ENDPOINT,
@@ -1400,30 +1410,91 @@ export class LumoClient {
     const repeatThreshold =
       serverConfig?.customTools.recovery.repeatWarnThreshold ?? 3;
 
-    // Round fuse (hard cap): a history ending in ROUND_FUSE_LIMIT+ consecutive
-    // (tool_call, tool_result) pairs IS a runaway loop no matter how the
-    // results read — forwarding burns quota on a request the model cannot
-    // meaningfully continue. Bounces are safe by construction: bounceOnce
-    // appends assistant+user text turns, so a bounced roundtrip's history
-    // never ends in tool pairs and the fuse never inflates across bounce
-    // attempts. The refusal returns as an assistant-visible completion, NOT
-    // as a thrown error: streaming hosts surface message.content verbatim.
+    // Round fuse: a history ending in too many consecutive (tool_call,
+    // tool_result) rounds with no text turn is either a runaway loop or a
+    // very long silent tool chain. It reacts in stages instead of cutting:
+    // advisory ramp at 3/4 of the limit, then one or more tool-free wrap-up
+    // rounds (tools withdrawn, text answer requested), and only a refusal
+    // when the wrap-up reply is ignored and tool rounds keep being appended.
+    // The count only covers tool rounds WITHOUT a text turn, so a single
+    // progress line from the model resets it — a long working session can
+    // run indefinitely as long as the model talks to the user now and then.
+    // Bounces are safe by construction: bounceOnce appends assistant+user
+    // text turns, so a bounced roundtrip's history never ends in tool pairs.
+    const toolRoundLimit =
+      serverConfig?.customTools.recovery.toolRoundLimit ?? ROUND_FUSE_LIMIT;
     const fuseCount = isBounce ? 0 : countTrailingToolRounds(turns);
-    if (fuseCount > ROUND_FUSE_LIMIT) {
-      logger.warn(
-        { rounds: fuseCount, limit: ROUND_FUSE_LIMIT },
-        "Round fuse tripped: rejecting runaway tool history without forwarding",
+    const fuseStage = isBounce
+      ? null
+      : roundFuseStage(fuseCount, toolRoundLimit);
+    // Without a conversationId there is no stable streak identity: two
+    // unrelated stateless requests sharing a key could refuse each other, so
+    // the wrap-up cap applies only to keyed conversations (the ramp still
+    // fires everywhere).
+    const fuseKey = conversationId;
+    const roundFuseWrapUp = fuseStage === "wrapup";
+    // The wrap-up round has no tools: a "misrouted" tool-call bounce has
+    // nothing to correct, the reply is expected to be text.
+    const canBounceAgain = canBounceBase && !roundFuseWrapUp;
+    let fuseInstruction: string | undefined;
+    if (fuseStage === null) {
+      if (fuseKey) roundFuseWrapups.delete(fuseKey);
+    } else if (fuseStage === "warn" || fuseStage === "final") {
+      if (fuseKey) roundFuseWrapups.delete(fuseKey);
+      fuseInstruction = buildRoundFuseRampInstruction(
+        fuseStage,
+        fuseCount,
+        toolRoundLimit,
       );
-      return {
-        message: {
-          content: buildRoundFuseResult(fuseCount),
+      logger.info(
+        { rounds: fuseCount, limit: toolRoundLimit, stage: fuseStage },
+        "Round fuse ramp: nudging the model toward a text turn",
+      );
+      getMetrics()?.roundFuseTotal.inc({ stage: fuseStage });
+    } else {
+      const priorWrapUps = fuseKey ? (roundFuseWrapups.get(fuseKey) ?? 0) : 0;
+      if (fuseKey && priorWrapUps >= ROUND_FUSE_MAX_WRAPUPS) {
+        logger.warn(
+          {
+            rounds: fuseCount,
+            limit: toolRoundLimit,
+            wrapUps: priorWrapUps,
+          },
+          "Round fuse backstop: refusing runaway tool history without forwarding",
+        );
+        getMetrics()?.roundFuseTotal.inc({ stage: "refusal" });
+        const refusal = buildRoundFuseRefusal(fuseCount, toolRoundLimit);
+        // Stream the refusal like any other reply: routes accumulate their
+        // response text from onChunk, while the persisted assistant turn is
+        // message.content. Without this the client gets an empty reply, adds a
+        // placeholder turn of its own, and the store diverges from the client
+        // at this index on every later request.
+        onChunk?.(refusal);
+        return {
+          message: {
+            content: refusal,
+          },
+          finishState: "stop",
+        } satisfies ChatResult;
+      }
+      if (fuseKey) roundFuseWrapups.set(fuseKey, priorWrapUps + 1);
+      fuseInstruction = buildRoundFuseWrapUpInstruction(
+        fuseCount,
+        toolRoundLimit,
+      );
+      logger.info(
+        {
+          rounds: fuseCount,
+          limit: toolRoundLimit,
+          wrapUps: priorWrapUps + 1,
         },
-        finishState: "stop",
-      } satisfies ChatResult;
+        "Round fuse wrap-up: forwarding one round with tools disabled",
+      );
+      getMetrics()?.roundFuseTotal.inc({ stage: "wrapup" });
     }
 
     const stuckCall =
-      repeatThreshold > 0 && !isBounce
+      repeatThreshold > 0 && !isBounce && !roundFuseWrapUp
         ? detectRepeatedToolCall(turns, repeatThreshold)
         : null;
     let stuckInstruction: string | undefined;
@@ -1486,7 +1557,7 @@ export class LumoClient {
     // cannot dodge enforcement by mutating one argument character at a
     // time. Distinct results (paging through real data, reading
     // different files) never arm it.
-    if (!stuckCall && repeatThreshold > 0 && !isBounce) {
+    if (!stuckCall && repeatThreshold > 0 && !isBounce && !roundFuseWrapUp) {
       const nearCall = detectNearRepeatedToolCall(turns, repeatThreshold);
       if (nearCall) {
         logger.info(
@@ -1624,15 +1695,17 @@ export class LumoClient {
       );
     }
 
-    // Never on bounces (unless the bounce is about an image tool); otherwise
-    // only when this turn is about images.
-    const offerImageTools = !getEnableImageTools()
-      ? []
-      : options.imageToolsOverride
-        ? options.imageToolsOverride
-        : !isBounce
-          ? selectImageTools(turns, instructions, getImageToolsLoopCap())
-          : [];
+    // Never on bounces (unless the bounce is about an image tool) or on the
+    // round-fuse wrap-up round (tools withdrawn); otherwise only when this
+    // turn is about images.
+    const offerImageTools =
+      roundFuseWrapUp || !getEnableImageTools()
+        ? []
+        : options.imageToolsOverride
+          ? options.imageToolsOverride
+          : !isBounce
+            ? selectImageTools(turns, instructions, getImageToolsLoopCap())
+            : [];
     if (offerImageTools.length > 0)
       logger.info(
         { tools: offerImageTools },
@@ -1652,17 +1725,21 @@ export class LumoClient {
     // functional duplicates invite misrouted calls.
     // weather/stock/cryptocurrency still ride along (no host equivalents).
     const offerWebTools =
+      !roundFuseWrapUp &&
       getEnableWebSearch() &&
       !(nativeMode && hasHostWebTools(activeClientTools));
     if (offerWebTools && !useNativeTools)
       logger.info("Offering web search tools on this agent request");
 
-    // Read from config - applies to both server and CLI modes
-    const tools = selectNativeTools({
-      includeInternal: useNativeTools,
-      webSearch: offerWebTools,
-      imageTools: offerImageTools,
-    });
+    // Read from config - applies to both server and CLI modes. The wrap-up
+    // round withdraws every tool: the reply must be text.
+    const tools = roundFuseWrapUp
+      ? []
+      : selectNativeTools({
+          includeInternal: useNativeTools,
+          webSearch: offerWebTools,
+          imageTools: offerImageTools,
+        });
 
     // Client-side compaction is detected once per request in request-prep
     // (store reset + info log); the client view is forwarded as-is.
@@ -1803,19 +1880,17 @@ export class LumoClient {
         injectInstructionsInto,
       );
     }
-    if (stuckInstruction) {
-      turnsWithInstructions = injectInstructionsIntoTurns(
-        turnsWithInstructions,
-        stuckInstruction,
-        "last",
-      );
-    }
-    if (nearInstruction) {
-      turnsWithInstructions = injectInstructionsIntoTurns(
-        turnsWithInstructions,
-        nearInstruction,
-        "last",
-      );
+    // Guard notices (repeat warnings, round-fuse ramp/wrap-up) ride a
+    // trailing user turn on the OUTBOUND copy only, the corrective channel
+    // bounceOnce uses. injectInstructionsIntoTurns("last") would hit the
+    // original opener in a native tool loop — far away from the tool tail
+    // the notice is about.
+    for (const notice of [stuckInstruction, nearInstruction, fuseInstruction]) {
+      if (!notice) continue;
+      turnsWithInstructions = [
+        ...turnsWithInstructions,
+        { role: Role.User, content: notice } as Turn,
+      ];
     }
     if (breakerResult) {
       // Append the breaker as an EXTRA tool_result turn at the very tail of
@@ -1873,12 +1948,12 @@ export class LumoClient {
         tier: modelTier,
         enableReasoning,
         tools,
-        clientTools: activeClientTools,
+        clientTools: roundFuseWrapUp ? undefined : activeClientTools,
         enableEncryption,
         target: "message",
         onChunk: mainOnChunk,
         onReasoning,
-        suppressBounce: isBounce,
+        suppressBounce: isBounce || roundFuseWrapUp,
         plan: pacingPlan,
         pacerLane: options.pacerLane,
         conversationId,

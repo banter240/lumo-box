@@ -783,9 +783,12 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
           lastGroup = cat.group;
           html += '<div class="nav-group"><span>' + escText(cat.group) + '</span></div>';
         }
-        const own = fields.filter((f) => f.category === cat.id && visible(f)).length;
+        // Count only what the category actually shows: a search match alone
+        // is not a visible row (dependency-hidden fields are collapsed).
+        const shown = (f) => visible(f) && shownBy(f.path, valueFor);
+        const own = fields.filter((f) => f.category === cat.id && shown(f)).length;
         const n = subs.length
-          ? own + subs.reduce((s, c) => s + fields.filter((f) => f.category === c.id && visible(f)).length, 0)
+          ? own + subs.reduce((s, c) => s + fields.filter((f) => f.category === c.id && shown(f)).length, 0)
           : own;
         if (q && n === 0) continue; // hide empty categories while searching
         const activeParent = (CATEGORIES.find((c) => c.id === active) || {}).parent;
@@ -853,7 +856,8 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
         const subs = subsOf(cat.id);
         const own = fields.filter((f) => f.category === cat.id);
         const subLists = subs.map((s) => ({ cat: s, list: fields.filter((f) => f.category === s.id) }));
-        const total = own.length + subLists.reduce((n, s) => n + s.list.length, 0);
+        const total = own.filter((f) => shownBy(f.path, valueFor)).length
+          + subLists.reduce((n, s) => n + s.list.filter((f) => shownBy(f.path, valueFor)).length, 0);
         paneHead.innerHTML = '<h2>' + escText(cat.title) + '</h2><p class="lede">' + escText(cat.blurb) + '</p>';
         let html = own.length ? renderFields(own) : '';
         for (const s of subLists) {

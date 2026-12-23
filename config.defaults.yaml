@@ -35,7 +35,7 @@ auth:
     # Sign-in is refused beyond it. 0 = unlimited.
     maxAccounts: 3
     # Auto-activate the next stored account when upstream says quota exhausted.
-    # Off by default — opt in explicitly: a surprise account switch changes
+    # Opt in explicitly: a surprise account switch changes
     # your Lumo identity mid-conversation.
     failoverOnQuota: false
     # Per-bucket strategy for the lite and max model pools:
@@ -67,7 +67,7 @@ auth:
     resumeLitePercent: 40
     resumeMaxPercent: 40
     resumeImagesPercent: 10
-    # How a request's account is chosen. "account" (default): one active
+    # How a request's account is chosen. "account": one active
     # account serves every tier — walls, rebalance and recovery swap the
     # whole account (the original multi-account behavior); sequential
     # everywhere, regardless of strategies. "bucket": per-tier routing —
@@ -108,14 +108,14 @@ log:
   target: "stdout"
   # Used when target is "file"
   filePath: "lumo-box.log"
-  # Log user/assistant message content (disabled by default to preserve privacy)
+  # Log user/assistant message content (privacy-sensitive, keep off unless debugging)
   messageContent: false
   # If set, append one JSON line per Proton API call (no auth headers). Empty = off.
   dumpApiPath: ""
   # Stream-lifecycle logging: every SSE write (box->client) and every
   # upstream read/end/error (box->Proton), plus a WARN whenever the
   # client-visible "ran into repeated errors…" abort phrase shows up in a
-  # payload. Off by default; set true to enable (temporary debugging aid).
+  # payload. Temporary debugging aid.
   streamDebug: false
 
 # Shared Conversations Configuration (can be overridden in server/cli sections)
@@ -192,7 +192,7 @@ webapp:
 
 # Connector backends shared by every host that executes tools on this machine
 # (the web app bridge AND the CLI tool loop). One security surface: roots,
-# policies, approvals. All connectors default off.
+# policies, approvals. Every connector ships disabled.
 connectors:
   # SECURITY: connectors execute with the FULL server-process permissions and
   # thereby bypass any client-side sandbox (an AI agent can ask the model to
@@ -232,7 +232,7 @@ connectors:
 # execute_skill_script tool family (desktop skills.rs contract — executed
 # through the bash connector's approval gate).
 skills:
-  # Default ON, matching the official clients. Script execution stays gated
+  # Matches the official clients. Script execution stays gated
   # behind connectors.bash; with the bash connector off, execute_skill_script
   # only returns an explanatory error.
   enabled: true
@@ -316,9 +316,9 @@ server:
     # Turn off if you want /v1/models to list only what you configured.
     autoVariants: true
     # Forward Lumo's thinking tokens to the client as delta.reasoning_content
-    # (streaming) or message.reasoning_content (non-streaming). Default on:
-    # thinking tokens reach the client whenever thinking runs. Thinking
-    # itself stays off by default (default: "none" above).
+    # (streaming) or message.reasoning_content (non-streaming): thinking
+    # tokens reach the client whenever thinking runs. Whether thinking runs
+    # is decided by server.reasoning.default above.
     surfaceThinking: true
 
   # Max request body size
@@ -454,7 +454,7 @@ server:
   # prompt. Compaction stubs old tool results to a one-line header once they
   # are further back than keepRecentTurns. The recent window stays
   # byte-identical; nothing persisted or synced is touched.
-  # On by default; no local data is trimmed, only the request copy.
+  # No local data is trimmed, only the request copy.
   compaction:
     enabled: true
     # Turns at the end of the history that are never stubbed
@@ -466,7 +466,7 @@ server:
     # cannot keep the prompt small — right after a client-side compaction
     # that left more than the compaction target behind, and before the
     # hard budget wall is reached. Purely on the request copy; nothing
-    # persisted or synced is touched. On by default.
+    # persisted or synced is touched.
     advanced:
       enabled: true
 
@@ -484,7 +484,7 @@ server:
   # US SSNs, IP addresses, credentials) plus your deny list, swap each hit for
   # a stable placeholder (<EMAIL_ADDRESS_1>) in what goes UP to Lumo, and put
   # the real values back in the reply (text, reasoning, tool-call arguments).
-  # Persisted history never carries placeholders. Off by default.
+  # Persisted history never carries placeholders.
   privacy:
     enabled: false
     # Only look for these kinds. Empty = every built-in pattern:
@@ -513,18 +513,18 @@ server:
     # a format wins over the standing brevity rule.
     prompt: "Default to concise replies. Messages cost quota, so every sentence competes with the task: skip preambles, recaps, and restating the task; batch independent tool calls in one response instead of announcing and running them one by one; explain only when it changes what the user does next (blocker, risky action, unexpected result) — progress narration is never that. Concise is a default, not a limit: when the request, the task, or the user's phrasing asks for detail, depth, or a format, deliver it fully — never truncate substance to stay short. Close work with a compact outcome report (results, evidence, deviations), not a step-by-step account."
 
-  # Native web_search (and weather, stock, cryptocurrency). On by default:
-  # desktop parity — the toggle is the single budget control and the model
-  # decides per request whether to search. Set false to keep Lumo off the
-  # open web (and avoid native/custom tool mix-ups).
+  # Native web_search (and weather, stock, cryptocurrency): desktop parity —
+  # the toggle is the single budget control and the model decides per
+  # request whether to search. Set false to keep Lumo off the open web
+  # (and avoid native/custom tool mix-ups).
   enableWebSearch: true
 
   # Native image tools: generate_image, edit_image, describe_image (like the
   # Lumo website). Generated images are streamed back as markdown data URLs
   # (![lumo:<id>](data:image/png;base64,...)), U2L-decrypted in the proxy.
-  # Counts against your Lumo image allowance. On by default: desktop parity —
-  # tools ride every real user request and the MODEL decides whether to call
-  # them; turn off to keep image spending at zero.
+  # Counts against your Lumo image allowance: desktop parity — tools ride
+  # every real user request and the MODEL decides whether to call them;
+  # turn off to keep image spending at zero.
   enableImageTools: true
 
   # Max images generated in one agent tool loop before image tools are
@@ -532,7 +532,7 @@ server:
   # per user message). Analyzing/describing stays possible below the cap.
   # 0 DISABLES the guard (unlimited). Default: 3.
   imageToolsLoopCap: 3
-  # Generated-image delivery: "reference" (default) = file-path markdown,
+  # Generated-image delivery: "reference" = file-path markdown,
   # bytes reload from disk on replay; "data-url" = inline base64 markdown.
   imagesDelivery: "reference"
 
@@ -547,7 +547,7 @@ server:
     prefix: "user:"
 
     # Tool transport — the master switch for the two instruction worlds.
-    # native (default): tools ride the request as real function schemas;
+    # native: tools ride the request as real function schemas;
     # the model answers with structured tool_calls. No protocol prompt.
     # legacy: tools are taught as a JSON-code-block protocol in the prompt
     # and parsed back out of the reply.
@@ -624,6 +624,12 @@ server:
       # everything live (bounce-worthy openings may reach the client first).
       holdWindowChars: 2000
       # repeatWarnThreshold removed with the repeat-guard (2026-12).
+      # Consecutive tool rounds in the history without a text turn before the
+      # round fuse reacts: warning at 3/4 of the limit, a tool-free wrap-up
+      # round above it, refusal only when wrap-ups go unanswered. Any text
+      # turn (a short progress line alongside a tool call) resets the count.
+      # 0 disables the cap.
+      toolRoundLimit: 40
 
     # Tool routing: how native Proton tools and custom (client) tools coexist.
     routing:
