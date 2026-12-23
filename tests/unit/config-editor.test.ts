@@ -1,10 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { Document } from "yaml";
+import { Document, parseDocument } from "yaml";
 import {
   applyConfigEdits,
   applyEditsToDocument,
+  cleanupConfigDocument,
   coerceFieldValue,
   fieldCategory,
+  pruneUnknownConfig,
   redactSecrets,
   resetAllEdits,
   walkConfigFields,
@@ -222,5 +224,66 @@ describe("applyConfigEdits", () => {
     expect(
       coerceFieldValue("server.allowedModels", ["lumo"], "lumo, lumo-max"),
     ).toEqual(["lumo", "lumo-max"]);
+  });
+});
+
+describe("config cleanup (prune unknown keys)", () => {
+  const defs = {
+    auth: { method: "login" },
+    server: { port: 3003, customTools: { modules: {} } },
+  };
+
+  it("drops unknown keys and empty parents, keeps known overrides", () => {
+    const { config, removed } = pruneUnknownConfig(
+      {
+        auth: { method: "login", multiAccount: { strategy: "balanced", routing: "bucket" } },
+        server: { port: 4000, nope: 1 },
+      },
+      defs,
+    );
+    expect(removed).toEqual(["auth.multiAccount", "server.nope"]);
+    expect(config).toEqual({ auth: { method: "login" }, server: { port: 4000 } });
+  });
+
+  it("keeps arbitrary keys in open-record maps", () => {
+    const { config, removed } = pruneUnknownConfig(
+      { server: { customTools: { modules: { myModule: { enabled: true } } } } },
+      defs,
+    );
+    expect(removed).toEqual([]);
+    expect(config).toEqual({
+      server: { customTools: { modules: { myModule: { enabled: true } } } },
+    });
+  });
+
+  it("lifts legacy server.pacing and webapp.connectors before pruning", () => {
+    const liftedDefs = {
+      ...defs,
+      pacing: { enabled: true },
+      connectors: { filesystem: { enabled: false } },
+      webapp: { enabled: false },
+    };
+    const { config, removed } = pruneUnknownConfig(
+      {
+        server: { pacing: { enabled: false } },
+        webapp: { connectors: { filesystem: { enabled: true } } },
+      },
+      liftedDefs,
+    );
+    expect(removed).toEqual([]);
+    expect(config).toEqual({
+      pacing: { enabled: false },
+      connectors: { filesystem: { enabled: true } },
+    });
+  });
+
+  it("document cleanup matches the object cleanup and keeps comments", () => {
+    const doc = parseDocument(
+      "# keep me\nauth:\n  method: login\n  legacyKey: x\nserver:\n  port: 4100\n",
+    );
+    const removed = cleanupConfigDocument(doc, defs);
+    expect(removed).toEqual(["auth.legacyKey"]);
+    expect(doc.toJS()).toEqual({ auth: { method: "login" }, server: { port: 4100 } });
+    expect(doc.toString()).toContain("# keep me");
   });
 });

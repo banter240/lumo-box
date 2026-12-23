@@ -2,7 +2,11 @@ import { describe, it, expect, afterEach } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { multiAccountConfigSchema, authConfig } from "../../src/app/config.js";
+import {
+  multiAccountConfigSchema,
+  authConfig,
+  bucketStrategy,
+} from "../../src/app/config.js";
 import { parseServerUserConfig } from "../../src/app/config.js";
 import { setDataDir } from "../../src/app/paths.js";
 import { writeVault, readVault } from "../../src/auth/vault/vault.js";
@@ -51,8 +55,9 @@ describe("multiAccount config schema", () => {
       enabled: false,
       maxAccounts: 3,
       failoverOnQuota: false,
-      strategy: "sequential",
+      strategies: { lite: "sequential", max: "sequential" },
       balanceThreshold: 50,
+      balanceBreakThreshold: 100,
       refreshInactive: true,
       resumeLitePercent: 40,
       resumeMaxPercent: 40,
@@ -95,6 +100,55 @@ describe("multiAccount config schema", () => {
       }),
     ).not.toThrow();
     expect(() => parseServerUserConfig({})).not.toThrow();
+  });
+
+  it("legacy routing: bucket + strategy: balanced migrates into per-bucket strategies", () => {
+    const parsed = multiAccountConfigSchema.parse({
+      enabled: true,
+      routing: "bucket",
+      strategy: "balanced",
+    });
+    expect(parsed.strategies).toEqual({ lite: "balanced", max: "balanced" });
+    expect("strategy" in parsed).toBe(false);
+    expect(() =>
+      parseServerUserConfig({ auth: { multiAccount: { enabled: true, routing: "bucket", strategy: "balanced" } } }),
+    ).not.toThrow();
+  });
+
+  it("parsed per-bucket strategies stay as written under account routing (bucketStrategy collapses)", () => {
+    const parsed = multiAccountConfigSchema.parse({
+      enabled: true,
+      routing: "account",
+      strategies: { lite: "balanced", max: "sequential" },
+    });
+    expect(parsed.strategies).toEqual({ lite: "balanced", max: "sequential" });
+  });
+
+  it("legacy global strategy next to routing: account does not leak into strategies", () => {
+    expect(
+      multiAccountConfigSchema.parse({ routing: "account", strategy: "balanced" })
+        .strategies,
+    ).toEqual({ lite: "sequential", max: "sequential" });
+  });
+
+  it("legacy global strategy applies to both pools (old configs have no strategies key)", () => {
+    expect(
+      multiAccountConfigSchema.parse({ routing: "bucket", strategy: "balanced" })
+        .strategies,
+    ).toEqual({ lite: "balanced", max: "balanced" });
+  });
+
+  it("bucketStrategy: per-bucket value wins, account routing is sequential", () => {
+    expect(
+      bucketStrategy({ routing: "bucket", strategies: { lite: "balanced", max: "sequential" } }, "lite"),
+    ).toBe("balanced");
+    expect(
+      bucketStrategy({ routing: "bucket", strategies: { lite: "balanced", max: "sequential" } }, "max"),
+    ).toBe("sequential");
+    expect(
+      bucketStrategy({ routing: "account", strategies: { lite: "balanced", max: "balanced" } }, "lite"),
+    ).toBe("sequential");
+    expect(bucketStrategy({ routing: "bucket" }, "max")).toBe("sequential");
   });
 });
 

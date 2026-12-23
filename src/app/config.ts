@@ -563,7 +563,7 @@ const pacingConfigSchema = z
       activeIntervalMs: z.number().int().min(0),
       resumeDelayMs: z.number().int().min(0),
     }),
-    /** Post-throttle lane cooldown (opt-in, ms). 0 = detection only. */
+    /** Post-throttle lane cooldown (ms). 0 = detection only. */
     throttleCooldownMs: z.number().int().min(0).optional(),
     retry: z.object({
       maxAttempts: z.number().int().min(0).max(10),

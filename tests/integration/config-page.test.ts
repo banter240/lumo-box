@@ -170,7 +170,10 @@ describe("config page", () => {
       { "updates.repository": "attacker/evil" },
       { "updates.dockerSocket": "/tmp/other.sock" },
       { "log.filePath": "/etc/cron.d/x" },
+      { "log.target": "file" },
+      { "log.streamDebug": true },
       { "log.messageContent": true },
+      { "cli.log.target": "file" },
       { "server.host": "0.0.0.0" },
     ]) {
       const res = await fetch(`${baseUrl}/v1/config`, {

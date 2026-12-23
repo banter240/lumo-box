@@ -184,6 +184,179 @@ export function redactSecrets<T>(value: T): T {
   return redactAt(value, "") as T;
 }
 
+/** Prefixes of open-record maps: arbitrary user-defined keys below these
+ * are legitimate (custom tool modules, executor languages), never
+ * "unknown" leftovers. */
+const OPEN_RECORD_MAPS = new Set([
+  "server.customTools.modules",
+  "server.customTools.legacy.instructions.modules",
+  "server.customTools.native.instructions.modules",
+  "cli.localActions.executors",
+]);
+
+function isOpenRecordMap(path: string): boolean {
+  if (OPEN_RECORD_MAPS.has(path)) return true;
+  for (const open of OPEN_RECORD_MAPS) {
+    if (path.startsWith(`${open}.`)) return true;
+  }
+  return false;
+}
+
+function plainMerge(
+  base: Record<string, unknown>,
+  over: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = structuredClone(base);
+  for (const [key, value] of Object.entries(over)) {
+    const prev = out[key];
+    if (isPlainObject(prev) && isPlainObject(value)) {
+      out[key] = plainMerge(prev, value);
+    } else {
+      out[key] = structuredClone(value);
+    }
+  }
+  return out;
+}
+
+/** Move legacy lifted sections (server.pacing/compaction/terse,
+ * webapp.connectors) to their current paths, in object form. Mirrors
+ * liftServerSections/liftConnectorsSection in app/config.ts so cleanup
+ * never deletes a legacy key whose values are still live. */
+function liftLegacyObject(raw: Record<string, unknown>): void {
+  const server = raw.server;
+  if (isPlainObject(server)) {
+    for (const key of ["pacing", "compaction", "terse"]) {
+      if (!isPlainObject(server[key])) continue;
+      raw[key] = plainMerge(
+        server[key] as Record<string, unknown>,
+        isPlainObject(raw[key]) ? (raw[key] as Record<string, unknown>) : {},
+      );
+      delete server[key];
+    }
+  }
+  const webapp = raw.webapp;
+  if (isPlainObject(webapp) && isPlainObject(webapp.connectors)) {
+    raw.connectors = plainMerge(
+      webapp.connectors as Record<string, unknown>,
+      isPlainObject(raw.connectors)
+        ? (raw.connectors as Record<string, unknown>)
+        : {},
+    );
+    delete webapp.connectors;
+  }
+}
+
+/** Strip user-config keys that do not exist in the defaults (retired
+ * keys, leftovers from old shapes). Open-record maps are preserved.
+ * Returns a cleaned clone plus the removed paths. */
+export function pruneUnknownConfig(
+  user: Record<string, unknown>,
+  defaults: Record<string, unknown>,
+): { config: Record<string, unknown>; removed: string[] } {
+  const config = structuredClone(user);
+  liftLegacyObject(config);
+  const removed: string[] = [];
+
+  function walk(
+    node: Record<string, unknown>,
+    defNode: unknown,
+    prefix: string,
+  ): void {
+    for (const key of Object.keys(node)) {
+      // Keys INSIDE an open-record map are user-defined: keep them all.
+      if (prefix && isOpenRecordMap(prefix)) continue;
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (!isPlainObject(defNode) || !(key in defNode)) {
+        delete node[key];
+        removed.push(path);
+        continue;
+      }
+      const child = node[key];
+      const defChild = (defNode as Record<string, unknown>)[key];
+      if (isPlainObject(child) && isPlainObject(defChild)) {
+        walk(child, defChild, path);
+        if (Object.keys(child).length === 0) delete node[key];
+      }
+    }
+  }
+
+  walk(config, defaults, "");
+  return { config, removed };
+}
+
+/** Document-level twin of pruneUnknownConfig (comment-preserving YAML
+ * edit). Applies the legacy lifts and deletes unknown keys in place. */
+export function cleanupConfigDocument(
+  doc: Document,
+  defaults: Record<string, unknown>,
+): string[] {
+  if (!isMap(doc.contents)) {
+    doc.contents = doc.createNode({});
+  }
+  // Legacy lifts first, so their current paths exist before pruning.
+  const js = (doc.toJS() ?? {}) as Record<string, unknown>;
+  const legacyServer = isPlainObject(js.server)
+    ? (js.server as Record<string, unknown>)
+    : {};
+  for (const key of ["pacing", "compaction", "terse"] as const) {
+    const legacy = legacyServer[key];
+    if (!isPlainObject(legacy)) continue;
+    const current = js[key];
+    setDocValue(
+      doc,
+      [key],
+      plainMerge(
+        legacy as Record<string, unknown>,
+        isPlainObject(current) ? (current as Record<string, unknown>) : {},
+      ),
+    );
+    deletePathIfPresent(doc, ["server", key]);
+  }
+  const webapp = isPlainObject(js.webapp)
+    ? (js.webapp as Record<string, unknown>)
+    : {};
+  if (isPlainObject(webapp.connectors)) {
+    setDocValue(
+      doc,
+      ["connectors"],
+      plainMerge(
+        webapp.connectors as Record<string, unknown>,
+        isPlainObject(js.connectors)
+          ? (js.connectors as Record<string, unknown>)
+          : {},
+      ),
+    );
+    deletePathIfPresent(doc, ["webapp", "connectors"]);
+  }
+
+  const removed: string[] = [];
+  function walk(prefix: string[], defNode: unknown): void {
+    const node = prefix.length ? doc.getIn(prefix, true) : doc.contents;
+    if (!isMap(node)) return;
+    const keys = node.items
+      .map((item) => String((item.key as { value?: unknown })?.value ?? ""))
+      .filter(Boolean);
+    for (const key of keys) {
+      if (prefix.length && isOpenRecordMap(prefix.join("."))) continue;
+      const path = [...prefix, key];
+      const joined = path.join(".");
+      if (!isPlainObject(defNode) || !(key in defNode)) {
+        deletePathIfPresent(doc, path);
+        removed.push(joined);
+        continue;
+      }
+      walk(path, (defNode as Record<string, unknown>)[key]);
+    }
+  }
+  walk([], defaults);
+  return removed;
+}
+
+function setDocValue(doc: Document, parts: string[], value: unknown): void {
+  ensureMapPath(doc, parts);
+  doc.setIn(parts, doc.createNode(value));
+}
+
 function redactAt(value: unknown, path: string): unknown {
   if (SECRET_PATHS.has(path)) return null;
   if (Array.isArray(value))

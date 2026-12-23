@@ -23,11 +23,12 @@ export interface EndpointDependencies {
    */
   accountFailover?: () => Promise<string | null>;
   /**
-   * Balanced-strategy trigger (auth.multiAccount.strategy = balanced):
-   * fired after every completed turn. Fires-and-forgets a switch to the
-   * account with the most remaining quota when one leads the active one
-   * by balanceThreshold — safe to call anytime; no-ops when requests
-   * are still in flight, multi-account is off, or no switch is due.
+   * Turn-end rebalance trigger: fired after every completed turn.
+   * routing: bucket → per-pool rebalance using strategies.lite /
+   * strategies.max (sequential = failback home, balanced = drain the
+   * leader). routing: account → the single active pointer is sequential
+   * by definition: proactive failback home once the default recovers,
+   * otherwise no-op.
    */
   maybeRebalance?: (tier?: string) => void;
   /**

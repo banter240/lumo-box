@@ -1,12 +1,12 @@
 /**
  * End-to-end WIRING tests for the bucket-routing/floor policy on
  * APIServer (src/api/server.ts). The policy unit tests
- * (bucket-admission-policy.test.ts) pin plans.ts in isolation — but the
- * recurring bug family of this sprint was "locked candidates are
- * re-vetoed IN THE WIRING": the SSOT admitted a locked-with-reserve
- * candidate while the call site in server.ts silently refused it again.
- * These tests exercise the private wiring methods directly so that
- * class of regression fails here, not in production:
+ * (bucket-admission-policy.test.ts) pin plans.ts in isolation — but
+ * "locked candidates are re-vetoed IN THE WIRING" (the SSOT admits a
+ * locked-with-reserve candidate while the call site in server.ts refuses
+ * it again) is its own regression class. These tests exercise the
+ * private wiring methods directly so that class fails here, not in
+ * production:
  *
  *   - pickBucketSurvivor(): the SSOT survivor pick shared by the wall
  *     route and the pre-flight gate's wall-lookahead (round 0 plain /
@@ -26,129 +26,57 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { Application } from "../../src/app/index.js";
 import type { AccountMeta } from "../../src/auth/accounts/manifest.js";
-import { testAccount } from "../helpers/account-meta.js";
 import type { QuotaBucketName } from "../../src/auth/accounts/plans.js";
 import type { QuotaTracker } from "../../src/auth/accounts/quota-tracker.js";
+import { testAccount } from "../helpers/account-meta.js";
 import {
   resetAffinity,
   bindConversation,
   lookupBinding,
 } from "../../src/conversations/affinity.js";
-
-// Per-test mutable multi-account config; the mock is hoisted but the
-// arrow bodies only read these bindings at call time (after init).
-let maConfig: Record<string, unknown> = {
-  enabled: true,
-  maxAccounts: 3,
-  failoverOnQuota: true,
-  strategy: "balanced",
-  routing: "bucket",
-  balanceThreshold: 50,
-  refreshInactive: true,
-  resumeLitePercent: 40,
-  resumeMaxPercent: 40,
-  resumeImagesPercent: 10,
-  reprobe: {
-    intervalMs: 60_000,
-    idleMinutesMin: 5,
-    idleMinutesMax: 15,
-    idlePollMinutes: 15,
-  },
-};
-
-vi.mock("../../src/app/config.js", async (importOriginal) => {
-  const orig = await importOriginal<typeof import("../../src/app/config.js")>();
-  return {
-    ...orig,
-    getMultiAccountConfig: () => ({ ...maConfig }),
-  };
-});
-
-// Fake metrics: asserting through a vi.fn keeps these tests decoupled
-// from metrics.ts (same as api-rebalance-failback.test.ts).
-const failoverInc = vi.fn();
-vi.mock("../../src/app/metrics.js", async (importOriginal) => {
-  const orig =
-    await importOriginal<typeof import("../../src/app/metrics.js")>();
-  return {
-    ...orig,
-    getMetrics: () => ({ accountFailoversTotal: { inc: failoverInc } }),
-  };
-});
-
-vi.mock("../../src/skills/runtime.js", () => ({
-  getSkillRuntime: () => ({
-    cache: { activate: vi.fn(), syncOnce: vi.fn(async () => {}) },
-    sync: { syncOnce: vi.fn(async () => {}) },
-    refresh: vi.fn(),
-    start: vi.fn(),
-    stop: vi.fn(),
-    account: () => null,
-    registry: () => undefined,
-  }),
-  resetSkillRuntime: vi.fn(),
-}));
-
-const { APIServer } = await import("../../src/api/server.js");
+import {
+  createApiServerHarness,
+  failoverInc,
+  makeFakeTracker,
+  snap as baseSnap,
+  type SnapLike,
+} from "../helpers/api-server-harness.js";
 
 const ACC_HOLDER = "acc-holder";
 const ACC_SURVIVOR = "acc-survivor";
 const ACC_LEADER = "acc-leader";
 const ACC_PRIMARY = "acc-primary";
 
-type FakeBucket = { remaining: number | null; refreshing?: boolean };
-type FakeSnap = {
-  checkedAt: number;
-  checkError: string | null;
-  buckets: { lite: FakeBucket; max: FakeBucket; images: FakeBucket };
-};
+const account = testAccount;
+
+interface FakeTrackerEntry {
+  snap: SnapLike;
+  lockedMax?: boolean;
+  lockedLite?: boolean;
+}
 
 function snap(
   max: number | null,
   lite: number | null = null,
   flags: { maxRefreshing?: boolean; liteRefreshing?: boolean } = {},
-): FakeSnap {
-  return {
-    checkedAt: Date.now(),
-    checkError: null,
-    buckets: {
-      lite: { remaining: lite, refreshing: flags.liteRefreshing ?? false },
-      max: { remaining: max, refreshing: flags.maxRefreshing ?? false },
-      images: { remaining: null, refreshing: false },
-    },
-  };
-}
-
-interface FakeTrackerEntry {
-  snap: FakeSnap;
-  lockedMax?: boolean;
-  lockedLite?: boolean;
+): SnapLike {
+  return baseSnap(max, lite, flags);
 }
 
 /** Minimal fake shaped like the tracker surface the wiring touches. */
 function makeTracker(entries: Record<string, FakeTrackerEntry>): QuotaTracker {
-  return {
-    snapshot: (id: string) => entries[id]?.snap,
-    isBucketLocked: (id: string, bucket: QuotaBucketName): boolean =>
-      bucket === "max"
-        ? Boolean(entries[id]?.lockedMax)
-        : bucket === "lite"
-          ? Boolean(entries[id]?.lockedLite)
-          : false,
-    isAnyBucketLocked: (id: string): boolean =>
-      Boolean(entries[id]?.lockedMax || entries[id]?.lockedLite),
-    clearMessageResumeLocks: (id: string): void => {
-      const e = entries[id];
-      if (!e) return;
-      e.lockedMax = false;
-      e.lockedLite = false;
-    },
-  } as unknown as QuotaTracker;
+  const snaps: Record<string, SnapLike> = {};
+  const locks: Record<string, Array<"max" | "lite">> = {};
+  for (const [id, e] of Object.entries(entries)) {
+    snaps[id] = e.snap;
+    const l: Array<"max" | "lite"> = [];
+    if (e.lockedMax) l.push("max");
+    if (e.lockedLite) l.push("lite");
+    locks[id] = l;
+  }
+  return makeFakeTracker(snaps, locks);
 }
-
-const account = testAccount;
 
 interface WiringHarness {
   priv: {
@@ -174,6 +102,9 @@ interface WiringHarness {
   };
   activateServing: ReturnType<typeof vi.fn>;
   probe: ReturnType<typeof vi.fn>;
+  /** Keep the request queue busy (a task that never resolves), so
+   * queue.idle() reads false for the rest of the scenario. */
+  occupyQueue: () => void;
 }
 
 /**
@@ -184,7 +115,9 @@ interface WiringHarness {
 function makeHarness(opts: {
   routing?: "bucket" | "account";
   strategy?: "sequential" | "balanced";
+  strategies?: { lite?: "sequential" | "balanced"; max?: "sequential" | "balanced" };
   balanceThreshold?: number;
+  balanceBreakThreshold?: number;
   accounts: Partial<AccountMeta>[];
   activeId?: string | null;
   serving?: {
@@ -199,70 +132,25 @@ function makeHarness(opts: {
    * itself rather than the anti-ping-pong hold. Default ON. */
   primeHold?: boolean;
 }): WiringHarness {
-  maConfig = {
-    ...maConfig,
-    enabled: true,
+  const h = createApiServerHarness({
+    accounts: opts.accounts,
+    activeId: opts.activeId,
     routing: opts.routing ?? "bucket",
     strategy: opts.strategy ?? "balanced",
-    balanceThreshold: opts.balanceThreshold ?? 50,
+    strategies: opts.strategies,
+    balanceThreshold: opts.balanceThreshold,
+    balanceBreakThreshold: opts.balanceBreakThreshold,
+    tracker: opts.tracker,
+    serving: opts.serving,
+    probeResult: opts.probeResult,
+    primeHold: opts.primeHold !== false,
+  });
+  return {
+    priv: h.priv as unknown as WiringHarness["priv"],
+    activateServing: h.activateServing,
+    probe: h.probe,
+    occupyQueue: h.occupyQueue,
   };
-  const accounts = opts.accounts.map((a) => account(a.id ?? "x", a));
-  const activateServing = vi.fn(async () => {});
-  const probe = vi.fn(
-    async () =>
-      (opts.probeResult === undefined ? null : opts.probeResult) as Record<
-        string,
-        number | null
-      > | null,
-  );
-
-  const fakeApp = {
-    getActiveAccountId: () => opts.activeId ?? null,
-    getAccountStore: () => ({
-      list: async () => accounts,
-      activate: vi.fn(async () => {}),
-      activateServing,
-      getActiveAccountId: async () => opts.activeId ?? null,
-      manifestPath: () => "/nonexistent/manifest.json",
-    }),
-    getQuotaTracker: () => opts.tracker,
-    getServingState: async () => ({
-      serving: {
-        lite: opts.serving?.lite ?? null,
-        max: opts.serving?.max ?? null,
-        images: opts.serving?.images ?? null,
-      },
-      activeId: opts.activeId ?? null,
-    }),
-    probeAccountQuota: probe,
-    applyVaultAuth: vi.fn(async () => {}),
-    getConversationStore: () => ({}),
-    isAuthenticated: () => true,
-    isSyncInitialized: () => false,
-    getAuthManager: () => undefined,
-    getSessionNotice: () => null,
-    setOnSessionInvalid: () => {},
-    getLumoClient: () => undefined,
-    getQuotaReprobeScanner: () => undefined,
-  };
-
-  const server = new APIServer(fakeApp as unknown as Application);
-  if (opts.primeHold !== false) {
-    const m = new Map<string, { id: string; served: number }>();
-    for (const [b, id] of Object.entries({
-      max: opts.serving?.max ?? null,
-      lite: opts.serving?.lite ?? null,
-      images: opts.serving?.images ?? null,
-      __account: opts.activeId ?? null,
-    })) {
-      if (id) m.set(b, { id, served: 10_000 });
-    }
-    (
-      server as unknown as { balanceServedBy: Map<string, { id: string; served: number }> }
-    ).balanceServedBy = m;
-  }
-  const priv = server as unknown as WiringHarness["priv"];
-  return { priv, activateServing, probe };
 }
 
 /** Let the fire-and-forget async chain run to completion. */
@@ -279,9 +167,8 @@ beforeEach(() => {
 
 describe("pickBucketSurvivor: SSOT survivor pick (wall route + gate lookahead)", () => {
   it("round 0 admits unlocked survivors clearing floor + UPSTREAM_WRITE_MARGIN and ignores locked candidates entirely", () => {
-    // ACC_SURVIVOR is locked WITH reserve (180 >= floor 100 + 30): the
-    // exact candidate the sprint's bug family re-vetoed. Round 0 must
-    // still refuse it — the lock alone is the round policy's call.
+    // ACC_SURVIVOR is locked WITH reserve (180 >= floor 100 + 30). Round 0
+    // must still refuse it — the lock alone is the round policy's call.
     const tracker = makeTracker({
       [ACC_HOLDER]: { snap: snap(400), lockedMax: true },
       [ACC_SURVIVOR]: { snap: snap(180) },
@@ -323,9 +210,8 @@ describe("pickBucketSurvivor: SSOT survivor pick (wall route + gate lookahead)",
   });
 
   it("round 2 ADMITS a locked candidate with reserve (remaining 180, floor 100) — THE regression guard", () => {
-    // This is the 3x-broken case: an escalation round that reaches the
-    // lock decision and admits locked-with-reserve instead of silently
-    // re-vetoing every locked candidate. If this fails, the bug is back.
+    // An escalation round that reaches the lock decision must admit
+    // locked-with-reserve instead of re-vetoing every locked candidate.
     const tracker = makeTracker({
       [ACC_SURVIVOR]: { snap: snap(180), lockedMax: true },
     });
@@ -447,9 +333,9 @@ describe("checkQuotaFloor: pre-flight gate and the bucket-mode wall lookahead", 
   });
 
   it("bucket mode: the ONLY survivor is locked-with-reserve → null via the round-2 lookahead (no silent re-veto)", async () => {
-    // The heart of the bug family: the gate's lookahead escalates to
-    // round 2 and must find the locked-with-reserve survivor — refusing
-    // here would bypass the wall route entirely.
+    // The gate's lookahead escalates to round 2 and must find the
+    // locked-with-reserve survivor — refusing here would bypass the wall
+    // route entirely.
     const tracker = makeTracker({
       [ACC_HOLDER]: { snap: snap(50) }, // floor 100 → depleted
       [ACC_SURVIVOR]: { snap: snap(180), lockedMax: true },
@@ -508,11 +394,10 @@ describe("bucketRebalanceAfterTurn (via maybeRebalanceAfterTurn, queue idle)", (
   });
 
   it("balanced: a sub-threshold lead does not switch, not even for the primary (no flap guard exceptions)", async () => {
-    // Holder 100, primary 135: a 35-lead is below EVERY fuzzed
-    // threshold draw (40–60) AND above the widest home tiebreak window
-    // (30), so the pointer must stay — the old primary exception
-    // (topRem >= holderRem - threshold) admitted lead-0/5/6 hops and
-    // caused the observed flapping. Gone.
+    // Holder 100, primary 135: a 35-lead is below EVERY fuzzed threshold
+    // draw (40–60) AND above the widest home tiebreak window (30), so the
+    // pointer must stay — a lower primary exception would admit tiny-lead
+    // hops and cause flapping.
     const tracker = makeTracker({
       [ACC_HOLDER]: { snap: snap(100) },
       [ACC_PRIMARY]: { snap: snap(135) },
@@ -596,11 +481,12 @@ describe("bucketRebalanceAfterTurn (via maybeRebalanceAfterTurn, queue idle)", (
 
   it("anti ping-pong: a freshly moved bucket pointer must serve MIN_BALANCE_HOLD_TURNS before the next balanced drain", async () => {
     // Unprimed harness: the holder starts at served=1 (first observed
-    // turn). Even a huge lead (800 vs 100) must NOT move the pointer —
-    // the hold outranks the threshold lead.
+    // turn). A lead above the fuzzed threshold (80: 100 vs 180) but
+    // BELOW the hard break (100) must NOT move the pointer — the hold
+    // outranks the threshold lead.
     const tracker = makeTracker({
       [ACC_HOLDER]: { snap: snap(100) },
-      [ACC_LEADER]: { snap: snap(800) },
+      [ACC_LEADER]: { snap: snap(180) },
     });
     const accounts = [account(ACC_HOLDER), account(ACC_LEADER)];
     const h = makeHarness({
@@ -623,6 +509,73 @@ describe("bucketRebalanceAfterTurn (via maybeRebalanceAfterTurn, queue idle)", (
     // Turn 10 crosses the threshold: the drain fires.
     h.priv.maybeRebalanceAfterTurn("lumo-max");
     await settle();
+    expect(h.activateServing).toHaveBeenCalledWith("max", ACC_LEADER);
+  });
+
+  it("busy queue: a sub-break lead does NOT drain while the queue is never idle", async () => {
+    // The starvation case: continuous concurrent traffic keeps the queue
+    // busy, so the idle gate denies every turn-end even though the lead
+    // clears the threshold (80: 100 vs 180) — below the hard break (100).
+    const tracker = makeTracker({
+      [ACC_HOLDER]: { snap: snap(100) },
+      [ACC_LEADER]: { snap: snap(180) },
+    });
+    const accounts = [account(ACC_HOLDER), account(ACC_LEADER)];
+    const h = makeHarness({
+      strategy: "balanced",
+      accounts,
+      tracker,
+      serving: { max: ACC_HOLDER },
+    });
+    h.occupyQueue();
+
+    h.priv.maybeRebalanceAfterTurn("lumo-max");
+    await settle();
+
+    expect(h.activateServing).not.toHaveBeenCalled();
+  });
+
+  it("hard break: a lead at/above balanceBreakThreshold drains even while the queue stays busy", async () => {
+    // Same busy queue, but the lead is 200 >= the break (100): the break
+    // overrides the idle gate so the box cannot camp on one account.
+    const tracker = makeTracker({
+      [ACC_HOLDER]: { snap: snap(100) },
+      [ACC_LEADER]: { snap: snap(300) },
+    });
+    const accounts = [account(ACC_HOLDER), account(ACC_LEADER)];
+    const h = makeHarness({
+      strategy: "balanced",
+      accounts,
+      tracker,
+      serving: { max: ACC_HOLDER },
+    });
+    h.occupyQueue();
+
+    h.priv.maybeRebalanceAfterTurn("lumo-max");
+    await settle();
+
+    expect(h.activateServing).toHaveBeenCalledWith("max", ACC_LEADER);
+  });
+
+  it("hard break: a lead at/above balanceBreakThreshold overrides the anti-ping-pong hold", async () => {
+    // Freshly moved pointer (served=1) — the hold is not satisfied, yet
+    // the 200-lead crosses the break (100) and the drain commits anyway.
+    const tracker = makeTracker({
+      [ACC_HOLDER]: { snap: snap(100) },
+      [ACC_LEADER]: { snap: snap(300) },
+    });
+    const accounts = [account(ACC_HOLDER), account(ACC_LEADER)];
+    const h = makeHarness({
+      strategy: "balanced",
+      accounts,
+      tracker,
+      serving: { max: ACC_HOLDER },
+      primeHold: false,
+    });
+
+    h.priv.maybeRebalanceAfterTurn("lumo-max");
+    await settle();
+
     expect(h.activateServing).toHaveBeenCalledWith("max", ACC_LEADER);
   });
 
@@ -736,10 +689,9 @@ describe("bucketRebalanceAfterTurn (via maybeRebalanceAfterTurn, queue idle)", (
   });
 
   it("balanced drain re-points bound conversations with the pointer (no resolver snap-back)", async () => {
-    // The regression this pins: the drain moved the pointer to the
-    // leader, but a conversation bound to the OLD holder kept resolving
-    // there — and the manifest catch-up sync reverted the pointer one
-    // request later (the 13-switches-then-snap-back log). The drain must
+    // The drain moves the pointer to the leader; a conversation binding
+    // still on the OLD holder would keep resolving there, and the manifest
+    // catch-up sync reverts the pointer one request later. The drain must
     // migrate the bindings WITH the pointer.
     bindConversation("conv-drain", { max: ACC_HOLDER, lite: ACC_HOLDER });
     const tracker = makeTracker({
@@ -786,5 +738,72 @@ describe("bucketRebalanceAfterTurn (via maybeRebalanceAfterTurn, queue idle)", (
 
     expect(h.activateServing).toHaveBeenCalledWith("max", ACC_PRIMARY);
     expect(lookupBinding("conv-failback")?.max).toBe(ACC_PRIMARY);
+  });
+
+  it("per-bucket strategy: max sequential fails back home while lite balanced drains to its leader", async () => {
+    // Mixed config: the two pools take DIFFERENT branches in the same
+    // turn-end pass — the weiche is per bucket, not global.
+    const tracker = makeTracker({
+      [ACC_HOLDER]: { snap: snap(200, 100) },
+      [ACC_LEADER]: { snap: snap(800, 800) },
+      [ACC_PRIMARY]: { snap: snap(210, 110) },
+    });
+    const accounts = [
+      account(ACC_HOLDER),
+      account(ACC_LEADER),
+      account(ACC_PRIMARY, { primary: true }),
+    ];
+    const h = makeHarness({
+      strategies: { lite: "balanced", max: "sequential" },
+      accounts,
+      tracker,
+      serving: { max: ACC_HOLDER, lite: ACC_HOLDER },
+      probeResult: { max: 210, lite: 110 },
+    });
+
+    h.priv.maybeRebalanceAfterTurn();
+    await settle();
+
+    // max: sequential failback (live probe of the primary, no threshold).
+    expect(h.probe).toHaveBeenCalledWith(ACC_PRIMARY);
+    expect(h.activateServing).toHaveBeenCalledWith("max", ACC_PRIMARY);
+    expect(failoverInc).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "bucket-failback-max" }),
+    );
+    // lite: balanced leader drain to the secondary, both by threshold
+    // and ahead of the primary.
+    expect(h.activateServing).toHaveBeenCalledWith("lite", ACC_LEADER);
+    expect(failoverInc).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "bucket-balanced-lite" }),
+    );
+  });
+
+  it("per-bucket strategy: max balanced drains to its leader while lite sequential stays home", async () => {
+    const tracker = makeTracker({
+      [ACC_HOLDER]: { snap: snap(100, 100) },
+      [ACC_LEADER]: { snap: snap(800, 800) },
+      [ACC_PRIMARY]: { snap: snap(110, 110) },
+    });
+    const accounts = [
+      account(ACC_HOLDER),
+      account(ACC_LEADER),
+      account(ACC_PRIMARY, { primary: true }),
+    ];
+    const h = makeHarness({
+      strategies: { lite: "sequential", max: "balanced" },
+      accounts,
+      tracker,
+      serving: { max: ACC_HOLDER, lite: ACC_HOLDER },
+      probeResult: { max: 110, lite: 110 },
+    });
+
+    h.priv.maybeRebalanceAfterTurn();
+    await settle();
+
+    expect(h.activateServing).toHaveBeenCalledWith("max", ACC_LEADER);
+    expect(h.activateServing).toHaveBeenCalledWith("lite", ACC_PRIMARY);
+    expect(failoverInc).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "bucket-failback-lite" }),
+    );
   });
 });

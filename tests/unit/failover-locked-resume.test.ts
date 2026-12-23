@@ -1,33 +1,30 @@
 /**
- * Regression tests for the quota-failover incident semantics.
+ * Regression tests for quota-failover round semantics.
  *
- * Incident: attemptQuotaFailover escalates candidate rounds; round 2+
- * admits LOCKED accounts that still hold a meaningful reserve
- * (bestMessageRemaining >= MIN_LOCKED_RESERVE = UPSTREAM_WRITE_MARGIN).
- * But the live-probe gate isAccountUsableNow vetoed EVERY locked choice
- * via its isLocked callback — regardless of round. The escalating round
- * became dead code: a locked primary with real reserve (e.g. 358 left,
- * floor 150, resume target 400) was admitted by the walk and then
- * re-vetoed by the gate, stranding the walk in null / endless
- * ping-pong while the only servable account sat locked-with-reserve.
+ * attemptQuotaFailover escalates candidate rounds; round 2+ admits LOCKED
+ * accounts that still hold a meaningful reserve (bestMessageRemaining >=
+ * MIN_LOCKED_RESERVE = UPSTREAM_WRITE_MARGIN). A gate that vetoed every
+ * locked choice regardless of round would leave the escalating round dead
+ * and a servable locked-with-reserve account could strand the walk in
+ * null / endless ping-pong.
  *
- * Fix semantics pinned here: isAccountUsableNow grows `allowLocked`,
- * which skips ONLY the isLocked veto (floors/depleted checks stay
- * fully active); server.ts passes allowLocked: round >= 1 so the gate
- * forgives exactly the lock the round admitted — locked-with-reserve
- * candidates are admitted by the walk from round 1 on (round 0
- * protects everything), locked-without-reserve only from round 2,
- * where the gate's floor/writable checks still reject them anyway.
- *
- * NOTE: these tests are written against the FIX semantics. Against the
- * PRE-fix code (gate without allowLocked) the behavioral tests below
- * fail with null switches — that failure IS the incident.
+ * Pinned semantics: isAccountUsableNow's `allowLocked` skips ONLY the
+ * isLocked veto (floors/depleted checks stay fully active); server.ts
+ * passes allowLocked: round >= 1 so the gate forgives exactly the lock the
+ * round admitted — locked-with-reserve candidates are admitted by the walk
+ * from round 1 on (round 0 protects everything), locked-without-reserve
+ * only from round 2, where the gate's floor/writable checks still reject
+ * them anyway.
  */
 
 import { describe, it, expect, vi } from "vitest";
-import type { Application } from "../../src/app/index.js";
 import type { AccountMeta } from "../../src/auth/accounts/manifest.js";
-import type { QuotaTracker } from "../../src/auth/accounts/quota-tracker.js";
+import {
+  createApiServerHarness,
+  failoverInc,
+  makeFakeTracker,
+  type SnapLike,
+} from "../helpers/api-server-harness.js";
 import { isAccountUsableNow } from "../../src/auth/accounts/plans.js";
 import { UPSTREAM_WRITE_MARGIN } from "../../src/lumo-client/wire-constants.js";
 
@@ -100,71 +97,11 @@ describe("isAccountUsableNow — allowLocked semantics", () => {
   });
 });
 
-// Part 2/3 — round semantics of the walk + incident repro (behavioral)
+// Part 2/3 — round semantics of the walk (behavioral)
 //
 // Same harness pattern as tests/unit/api-rebalance-failover.test.ts:
 // config, metrics and the skill runtime are module-mocked; the
 // Application is a fake exposing store/tracker/probe seams.
-
-// Per-test mutable multi-account config; the hoisted mock reads these
-// bindings at call time.
-let maConfig: Record<string, unknown> = {
-  enabled: true,
-  maxAccounts: 3,
-  failoverOnQuota: true,
-  strategy: "sequential",
-  balanceThreshold: 50,
-  refreshInactive: true,
-  resumeLitePercent: 40,
-  resumeMaxPercent: 40,
-  resumeImagesPercent: 10,
-  reprobe: {
-    intervalMs: 60_000,
-    idleMinutesMin: 5,
-    idleMinutesMax: 15,
-    idlePollMinutes: 15,
-  },
-};
-
-vi.mock("../../src/app/config.js", async (importOriginal) => {
-  const orig = await importOriginal<typeof import("../../src/app/config.js")>();
-  return {
-    ...orig,
-    getMultiAccountConfig: () => ({ ...maConfig }),
-  };
-});
-
-const failoverInc = vi.fn();
-vi.mock("../../src/app/metrics.js", async (importOriginal) => {
-  const orig =
-    await importOriginal<typeof import("../../src/app/metrics.js")>();
-  return {
-    ...orig,
-    getMetrics: () => ({ accountFailoversTotal: { inc: failoverInc } }),
-  };
-});
-
-vi.mock("../../src/skills/runtime.js", () => ({
-  getSkillRuntime: () => ({
-    cache: { activate: vi.fn(), syncOnce: vi.fn(async () => {}) },
-    sync: { syncOnce: vi.fn(async () => {}) },
-    refresh: vi.fn(),
-    start: vi.fn(),
-    stop: vi.fn(),
-    account: () => null,
-    registry: () => undefined,
-  }),
-  resetSkillRuntime: vi.fn(),
-}));
-
-const { APIServer } = await import("../../src/api/server.js");
-
-type BucketLike = { remaining: number | null; refreshing?: boolean };
-type SnapLike = {
-  checkedAt: number;
-  checkError: string | null;
-  buckets: { lite: BucketLike; max: BucketLike; images: BucketLike };
-};
 
 function snap(max: number, lite: number): SnapLike {
   return {
@@ -195,70 +132,21 @@ function makeHarness(opts: {
   locks: Record<string, Array<"max" | "lite">>;
   probeResults: Record<string, Record<string, number | null> | null>;
 }): Harness {
-  maConfig = {
-    ...maConfig,
-    enabled: true,
-    failoverOnQuota: true,
+  const tracker = makeFakeTracker(opts.snapshots, opts.locks);
+  const h = createApiServerHarness({
+    accounts: opts.accounts,
+    activeId: opts.activeId,
+    routing: "account",
     strategy: "sequential",
-  };
-  const accounts = opts.accounts.map((a) => ({
-    id: "x",
-    label: "",
-    userId: "u",
-    method: "password" as const,
-    createdAt: "2026-01-01T00:00:00Z",
-    lastRefreshAt: "2026-01-01T00:00:00Z",
-    ...a,
-  }));
-  const locks = opts.locks;
-  const probes: string[] = [];
-  const activate = vi.fn(async () => {});
-  const applyVaultAuth = vi.fn(async () => {});
-  const probe = vi.fn(async (id: string) => {
-    probes.push(id);
-    return opts.probeResults[id] ?? null;
+    tracker,
+    probeResults: opts.probeResults,
   });
-
-  const clearLocks = vi.fn();
-  const tracker = {
-    snapshot: (id: string) => opts.snapshots[id],
-    isAnyBucketLocked: (id: string) => (locks[id]?.length ?? 0) > 0,
-    isBucketLocked: (id: string, bucket: "max" | "lite") =>
-      Boolean(locks[id]?.includes(bucket)),
-    clearMessageResumeLocks: clearLocks,
-  } as unknown as QuotaTracker;
-
-  const fakeApp = {
-    getActiveAccountId: () => opts.activeId,
-    getAccountStore: () => ({
-      list: async () => accounts,
-      activate,
-      getActiveAccountId: async () => opts.activeId,
-      manifestPath: () => "/nonexistent/manifest.json",
-    }),
-    getQuotaTracker: () => tracker,
-    probeAccountQuota: probe,
-    applyVaultAuth,
-    getConversationStore: () => ({}),
-    isAuthenticated: () => true,
-    isSyncInitialized: () => false,
-    getAuthManager: () => undefined,
-    getSessionNotice: () => null,
-    setOnSessionInvalid: () => {},
-    getLumoClient: () => undefined,
-    getQuotaReprobeScanner: () => undefined,
-  };
-
-  const server = new APIServer(fakeApp as unknown as Application);
-  const priv = server as unknown as {
-    attemptQuotaFailover: () => Promise<string | null>;
-  };
   return {
-    trigger: () => priv.attemptQuotaFailover(),
-    probes,
-    probe,
-    activate,
-    applyVaultAuth,
+    trigger: () => h.priv.attemptQuotaFailover(),
+    probes: h.probes,
+    probe: h.probe,
+    activate: h.activate,
+    applyVaultAuth: h.applyVaultAuth,
   };
 }
 
@@ -286,13 +174,9 @@ describe("attemptQuotaFailover — round escalation over locked candidates", () 
   });
 
   it("locked-with-reserve: round 0 rejects it, rounds 1+ admit it AND the gate accepts it", async () => {
-    // FIX semantics: the walk escalates (no candidate in round 0),
-    // round 1 admits the locked-with-reserve candidate, and the live
-    // gate — allowLocked: round >= 1 — must NOT re-veto the very lock
-    // the round admitted. Against the pre-fix gate (always vetoing
-    // locked candidates) this test fails with result null: the walk
-    // admits the candidate, the gate vetoes it, `excluded` discards it
-    // and every later round — the incident.
+    // The walk escalates (no candidate in round 0), round 1 admits the
+    // locked-with-reserve candidate, and the live gate — allowLocked:
+    // round >= 1 — must NOT re-veto the very lock the round admitted.
     const h = makeHarness({
       activeId: "cur",
       accounts: [
@@ -312,14 +196,13 @@ describe("attemptQuotaFailover — round escalation over locked candidates", () 
     expect(h.applyVaultAuth).toHaveBeenCalledWith("lockres");
   });
 
-  it("incident repro: locked primary account with reserve beats under-floor overflow accounts — walk ends in primary acc, not null", async () => {
-    // Incident shape: box sits on an overflow account ("acc2"), the
-    // primary "acc1" is resume-locked on BOTH message buckets but still
-    // holds real spendable quota (max 358 vs floor 150, resume target
-    // 400; lite 200 vs floor 100), while the unlocked alternatives are
-    // below their floors (depleted for the box). Pre-fix this walks to
-    // null / endless ping-pong; fixed it must end committed on the
-    // locked primary account.
+  it("locked primary account with reserve beats under-floor overflow accounts — walk ends in primary acc, not null", async () => {
+    // Box sits on an overflow account ("acc2"), the primary "acc1" is
+    // resume-locked on BOTH message buckets but still holds real spendable
+    // quota (max 358 vs floor 150, resume target 400; lite 200 vs floor
+    // 100), while the unlocked alternatives are below their floors
+    // (depleted for the box). The walk must end committed on the locked
+    // primary account.
     const h = makeHarness({
       activeId: "acc2",
       accounts: [

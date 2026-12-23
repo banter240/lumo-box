@@ -13,6 +13,7 @@ import { ZodError } from "zod";
 import {
   loadDefaultsYaml,
   loadConfigYaml,
+  backupConfigYaml,
   updateConfigYaml,
   checkConfigFile,
 } from "../../app/config-file.js";
@@ -26,6 +27,8 @@ import {
   applyEditsToDocument,
   walkConfigFields,
   redactSecrets,
+  cleanupConfigDocument,
+  pruneUnknownConfig,
   CONFIG_CATEGORIES,
   FIELD_DEPENDENCIES,
   resetAllEdits,
@@ -115,10 +118,12 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
     .side .nav-item:hover { background: var(--purple-soft); color: var(--purple); }
     .side .nav-item.active { background: var(--purple); color: #fff; }
     .side .nav-item.active:hover { background: var(--purple-hover); color: #fff; }
+    .side .nav-item.trail { background: var(--purple-soft); color: var(--purple); }
+    .side .nav-item.trail .caret { color: var(--purple); }
     .side .nav-item.dim { opacity: 0.4; }
-    .side .nav-item.sub { margin-left: 0.9rem; font-size: 0.8rem; padding: 0.4rem 0.7rem; }
+    .side .nav-item.sub { margin-left: calc(var(--depth, 1) * 0.9rem); font-size: 0.8rem; padding: 0.4rem 0.7rem; }
     .side .nav-item .caret { flex: 0 0 auto; width: 0.9rem; text-align: center; color: var(--muted); font-size: 0.7rem; }
-    .side .nav-item .caret:hover { color: var(--purple); }
+    .side .nav-item.active .caret { color: #fff; }
     .side .nav-label { flex: 1 1 auto; text-align: left; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .subgroup { margin-top: 1.25rem; }
     .subgroup-title { font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 0.5rem; }
@@ -210,7 +215,6 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       background: var(--purple-soft); color: var(--purple); border: 1px solid transparent;
     }
     .btn-undo:hover { background: var(--purple-soft-hover); color: var(--purple); }
-    .btn-undo[hidden] { display: none; }
     .over {
       color: var(--warn); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.02em;
       text-transform: uppercase;
@@ -479,18 +483,25 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       return dirty.has(path) || resets.has(path);
     }
 
+    // Dependency chains: a field is visible only when every ancestor in its
+    // chain is visible too. Keys are the CHILD path; the parent's value is
+    // read through valueOf (stored value while rendering, live input while
+    // editing).
+    function shownBy(path, valueOf) {
+      const dep = DEPS[path];
+      if (!dep) return true;
+      if (!shownBy(dep.parent, valueOf)) return false;
+      const parent = fields.find(f => f.path === dep.parent);
+      if (!parent) return true;
+      const value = valueOf(parent);
+      if (dep.showValues && dep.showValues.includes(value)) return true;
+      return typeof dep.gt === 'number' && typeof value === 'number' && value > dep.gt;
+    }
+
     function renderFields(list) {
       let html = '';
       for (const field of list) {
-        // Check conditional visibility based on parent field
-        let visible = true;
-        if (field.dependsOn) {
-          const parent = fields.find(f => f.path === field.dependsOn);
-          if (parent && DEPS[field.dependsOn]) {
-            const depInfo = DEPS[field.dependsOn];
-            visible = depInfo.showValues.includes(valueFor(parent));
-          }
-        }
+        const visible = shownBy(field.path, valueFor);
         const current = field.kind === 'secret'
           ? atDefault(field)
           : JSON.stringify(valueFor(field)) === JSON.stringify(field.defaultValue);
@@ -655,17 +666,17 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       // visible too, so enable-chains (e.g. pacing > typingPause >
       // charsPerSec) collapse together instead of leaving orphaned
       // grandchildren.
+      const liveValue = (field) => {
+        const el = formEl.querySelector('[data-path="' + field.path + '"]');
+        return el ? parseCurrent(field, el) : valueFor(field);
+      };
       const updateChild = (childPath) => {
-        const depInfo = DEPS[childPath];
-        const parentEl = formEl.querySelector('[data-path="' + depInfo.parent + '"]');
-        if (!parentEl) return;
-        const parentField = fields.find(f => f.path === depInfo.parent);
-        if (!parentField) return;
-        const parentRow = parentEl.closest('.row');
-        const parentShown = !parentRow || parentRow.style.display !== 'none';
-        const isVisible = parentShown && depInfo.showValues.includes(parseCurrent(parentField, parentEl));
+        const isVisible = shownBy(childPath, liveValue);
         const childRow = formEl.querySelector('[data-row="' + childPath + '"]');
-        if (childRow) childRow.style.display = isVisible ? '' : 'none';
+        if (childRow) {
+          childRow.classList.toggle('hidden-field', !isVisible);
+          childRow.style.display = isVisible ? '' : 'none';
+        }
         for (const grandPath of Object.keys(DEPS)) {
           if (DEPS[grandPath].parent === childPath) updateChild(grandPath);
         }
@@ -682,10 +693,44 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
     }
 
     let navOpen = new Set(JSON.parse(localStorage.getItem('lumo-box-config-nav-open') || '[]'));
+    let navInit = false;
     function saveNavOpen() {
       try { localStorage.setItem('lumo-box-config-nav-open', JSON.stringify([...navOpen])); } catch (e) {}
     }
     const subsOf = (id) => CATEGORIES.filter((c) => c.parent === id);
+    const byId = new Map(CATEGORIES.map((c) => [c.id, c]));
+    function depthOf(id) {
+      let d = 0;
+      let c = byId.get(id);
+      while (c && c.parent) { d++; c = byId.get(c.parent); }
+      return d;
+    }
+    function ancestorsOf(id) {
+      const out = new Set();
+      let c = byId.get(id);
+      while (c && c.parent) { out.add(c.parent); c = byId.get(c.parent); }
+      return out;
+    }
+
+    function ancestorOpen(id) {
+      let c = byId.get(id);
+      while (c && c.parent) {
+        if (!navOpen.has(c.parent)) return false;
+        c = byId.get(c.parent);
+      }
+      return true;
+    }
+
+    function openPath(id) {
+      let changed = false;
+      for (const p of ancestorsOf(id)) {
+        if (!navOpen.has(p)) {
+          navOpen.add(p);
+          changed = true;
+        }
+      }
+      if (changed) saveNavOpen();
+    }
 
     function renderNav() {
       const q = query();
@@ -696,13 +741,25 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
         saveNavOpen();
         active = subsOf(activeCat.id)[0].id;
       }
+      if (!navInit) {
+        navInit = true;
+        openPath(active);
+      }
       let html = '';
       let lastGroup = null;
+      const activeChain = ancestorsOf(active);
+      const visibleRows = (cat) => {
+        if (!cat.parent) return true;
+        for (const p of ancestorsOf(cat.id)) {
+          if (!(q || navOpen.has(p))) return false;
+        }
+        return true;
+      };
       for (const cat of CATEGORIES) {
         const subs = subsOf(cat.id);
+        if (!visibleRows(cat)) continue;
         if (cat.parent) {
-          const parentVisible = !!q || navOpen.has(cat.parent) || active === cat.parent;
-          if (!parentVisible) continue;
+          // visible by ancestry (see visibleRows)
         } else if (cat.group && cat.group !== lastGroup && !q) {
           // Top-level group divider: a labeled, non-clickable section break
           // so the sidebar reads in blocks (Setup / Daily use / …) instead
@@ -717,12 +774,15 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
         if (q && n === 0) continue; // hide empty categories while searching
         const activeParent = (CATEGORIES.find((c) => c.id === active) || {}).parent;
         const on = !q && (cat.id === active || cat.id === activeParent) ? ' active' : '';
-        const sub = cat.parent ? ' sub' : '';
-        const caretOpen = !!q || navOpen.has(cat.id) || active === cat.id || active === cat.parent;
+        const trail = !q && cat.id !== active && activeChain.has(cat.id) ? ' trail' : '';
+        const depth = depthOf(cat.id);
+        const sub = depth ? ' sub' : '';
+        const depthStyle = depth > 1 ? ' style="--depth:' + depth + '"' : '';
+        const caretOpen = !!q || navOpen.has(cat.id);
         const caret = subs.length
           ? '<span class="caret" data-toggle="' + cat.id + '" title="' + (caretOpen ? 'Collapse' : 'Expand') + '">' + (caretOpen ? '▾' : '▸') + '</span>'
           : '';
-        html += '<button type="button" class="nav-item' + sub + on + '" data-cat="' + cat.id + '">'
+        html += '<button type="button" class="nav-item' + sub + on + trail + '"' + depthStyle + ' data-cat="' + cat.id + '">'
           + caret + '<span class="nav-label">' + escText(cat.title) + '</span><span class="count">' + n + '</span></button>';
       }
       navEl.innerHTML = html;
@@ -731,12 +791,18 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
           const catId = el.getAttribute('data-cat');
           // Parent rows only expand/collapse — they never navigate
           if (subsOf(catId).length) {
-            if (navOpen.has(catId)) navOpen.delete(catId); else navOpen.add(catId);
+            if (navOpen.has(catId)) {
+              navOpen.delete(catId);
+            } else {
+              navOpen.add(catId);
+              if (activeChain.has(catId) && !ancestorOpen(catId)) openPath(catId);
+            }
             saveNavOpen();
             renderNav();
             return;
           }
           active = catId;
+          openPath(catId);
           localStorage.setItem('lumo-box-config-cat', active);
           filterEl.value = '';
           render();
@@ -1174,9 +1240,24 @@ export function createConfigRouter(
     const defaults = loadDefaultsYaml();
     const next = applyConfigEdits(loadConfigYaml(), defaults, edits);
     parseServerUserConfig(next);
+    const removed: string[] = [];
+    if (pruneUnknownConfig(loadConfigYaml(), defaults).removed.length > 0) {
+      // Save writes a cleaned file below — keep the previous version.
+      backupConfigYaml();
+    }
     updateConfigYaml((doc) => {
       applyEditsToDocument(doc, defaults, edits);
+      // Retired keys and leftovers from old config shapes never linger
+      // on disk: every editor save (and import) writes a cleaned file.
+      // Legacy lifted sections are moved to their current paths first.
+      removed.push(...cleanupConfigDocument(doc, defaults));
     });
+    if (removed.length > 0) {
+      logger.info(
+        { removed, backup: "config.yaml.bak" },
+        "Removed obsolete config keys on save (previous file kept as config.yaml.bak)",
+      );
+    }
     try {
       reloadConfig();
       resetUpdateCache();

@@ -60,6 +60,7 @@ export const protonUiCss = `
   --glow: radial-gradient(900px 420px at 12% -8%, rgba(109, 74, 255, 0.28) 0%, transparent 55%);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; min-height: 100%; }
 html { scrollbar-gutter: stable; }
 body {

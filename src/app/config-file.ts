@@ -107,6 +107,17 @@ export function loadConfigYaml(): Record<string, unknown> {
  *
  * @param updater Function that modifies the Document in place
  */
+/**
+ * Backup config.yaml to config.yaml.bak (overwrites any older backup).
+ * Used before destructive cleanups; a no-op when no file exists.
+ */
+export function backupConfigYaml(): boolean {
+  const status = checkConfigFile();
+  if (!status.exists || status.error) return false;
+  writeFileSync(`${status.path}.bak`, readFileSync(status.path));
+  return true;
+}
+
 export function updateConfigYaml(updater: (doc: Document) => void): void {
   const status = checkConfigFile();
   if (status.error) fatalExit(status.error);

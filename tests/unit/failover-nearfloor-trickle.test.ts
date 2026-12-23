@@ -1,35 +1,30 @@
 /**
- * Regression tests for the 2026-12-17 P1 review findings in the routing
- * pipeline (branch wt/p1-fixes).
+ * Regression tests for the near-floor trickle routing semantics.
  *
- * P1-1 — the bucket-routing wall route's isWalled helper used the LOOSE
- * servable reading, so a holder inside the floor margin window
- * (remaining in (floor, floor + margin]) counted as "not walled" and the
- * wall-route migration never fired, even though the bucket is NOT
- * admissible (the margin is reserve, not serving headroom). Fixed: the
- * helper reads THE admission policy (isBucketAdmissible).
+ * 1. The bucket-routing wall route's isWalled helper reads the admission
+ *    policy (isBucketAdmissible), not the loose servable reading. A holder
+ *    inside the floor margin window (remaining in (floor, floor + margin])
+ *    is NOT admissible (the margin is reserve, not serving headroom), so
+ *    the wall-route migration fires.
  *
- * P1-2 — attemptQuotaFailover's walk admitted near-floor-trickle
- * candidates from round 1, but BOTH live gates refused them:
- * isAccountUsableNow vetoed via the margin window (no admitNearFloor)
- * and isAccountWritableNow required floor + UPSTREAM_WRITE_MARGIN — a
- * trickle candidate sits by definition inside that margin, so the round
- * escalation was dead code and the walk always ended null. Fixed: the
- * usable gate threads admitNearFloor: round >= 1 through to
- * isBucketAdmissible, and the write gate forgives the margin for
- * deliberately admitted trickle candidates (floor stays hard — the
- * margin mirrors UPSTREAM's post-wall refusal, but a reservation floor
- * is OUR construct, not a wall).
- *
- * NOTE: the behavioral tests pin the FIXED semantics; against the
- * pre-fix code they fail with null switches / no migration — that
- * failure IS the finding.
+ * 2. attemptQuotaFailover's walk admits near-floor-trickle candidates from
+ *    round 1, and BOTH live gates must forgive them: isAccountUsableNow
+ *    threads admitNearFloor: round >= 1 through to isBucketAdmissible, and
+ *    isAccountWritableNow forgives the margin for deliberately admitted
+ *    trickle candidates (floor stays hard — the margin mirrors UPSTREAM's
+ *    post-wall refusal, but a reservation floor is OUR construct, not a
+ *    wall).
  */
 
 import { describe, it, expect, vi } from "vitest";
-import type { Application } from "../../src/app/index.js";
 import type { AccountMeta } from "../../src/auth/accounts/manifest.js";
-import type { QuotaTracker } from "../../src/auth/accounts/quota-tracker.js";
+import {
+  createApiServerHarness,
+  failoverInc,
+  makeFakeTracker,
+  snap as baseSnap,
+  type SnapLike,
+} from "../helpers/api-server-harness.js";
 import {
   isAccountUsableNow,
   isAccountWritableNow,
@@ -147,87 +142,15 @@ describe("write gates — margin is for real walls, floors are ours", () => {
   });
 });
 
-// Part 2 — P1-2 behavioral: attemptQuotaFailover commits a trickle
-// candidate (walk admits round 1, BOTH live gates forgive it).
-//
-// Same harness pattern as tests/unit/failover-locked-resume.test.ts:
-// config, metrics and the skill runtime are module-mocked; the
-// Application is a fake exposing store/tracker/probe seams.
-
-// Per-test mutable multi-account config; the hoisted mock reads these
-// bindings at call time.
-let maConfig: Record<string, unknown> = {
-  enabled: true,
-  maxAccounts: 3,
-  failoverOnQuota: true,
-  strategy: "sequential",
-  balanceThreshold: 50,
-  refreshInactive: true,
-  resumeLitePercent: 40,
-  resumeMaxPercent: 40,
-  resumeImagesPercent: 10,
-  reprobe: {
-    intervalMs: 60_000,
-    idleMinutesMin: 5,
-    idleMinutesMax: 15,
-    idlePollMinutes: 15,
-  },
-};
-
-vi.mock("../../src/app/config.js", async (importOriginal) => {
-  const orig = await importOriginal<typeof import("../../src/app/config.js")>();
-  return {
-    ...orig,
-    getMultiAccountConfig: () => ({ ...maConfig }),
-  };
-});
-
-const failoverInc = vi.fn();
-vi.mock("../../src/app/metrics.js", async (importOriginal) => {
-  const orig =
-    await importOriginal<typeof import("../../src/app/metrics.js")>();
-  return {
-    ...orig,
-    getMetrics: () => ({ accountFailoversTotal: { inc: failoverInc } }),
-  };
-});
-
-vi.mock("../../src/skills/runtime.js", () => ({
-  getSkillRuntime: () => ({
-    cache: { activate: vi.fn(), syncOnce: vi.fn(async () => {}) },
-    sync: { syncOnce: vi.fn(async () => {}) },
-    refresh: vi.fn(),
-    start: vi.fn(),
-    stop: vi.fn(),
-    account: () => null,
-    registry: () => undefined,
-  }),
-  resetSkillRuntime: vi.fn(),
-}));
-
-const { APIServer } = await import("../../src/api/server.js");
-
-type BucketLike = { remaining: number | null; refreshing?: boolean };
-type SnapLike = {
-  checkedAt: number;
-  checkError: string | null;
-  buckets: { lite: BucketLike; max: BucketLike; images: BucketLike };
-};
+// Part 2 — attemptQuotaFailover commits a trickle candidate (walk admits
+// round 1, both live gates forgive it).
 
 function snap(
   max: number,
   lite: number,
   opts: { maxRefreshing?: boolean; liteRefreshing?: boolean } = {},
 ): SnapLike {
-  return {
-    checkedAt: Date.now(),
-    checkError: null,
-    buckets: {
-      lite: { remaining: lite, refreshing: opts.liteRefreshing ?? false },
-      max: { remaining: max, refreshing: opts.maxRefreshing ?? false },
-      images: { remaining: null, refreshing: false },
-    },
-  };
+  return baseSnap(max, lite, opts);
 }
 
 interface Harness {
@@ -244,78 +167,30 @@ function makeHarness(opts: {
   locks: Record<string, Array<"max" | "lite">>;
   probeResults: Record<string, Record<string, number | null> | null>;
 }): Harness {
-  maConfig = {
-    ...maConfig,
-    enabled: true,
-    failoverOnQuota: true,
+  const tracker = makeFakeTracker(opts.snapshots, opts.locks);
+  const h = createApiServerHarness({
+    accounts: opts.accounts,
+    activeId: opts.activeId,
+    routing: "account",
     strategy: "sequential",
-  };
-  const accounts = opts.accounts.map((a) => ({
-    id: "x",
-    label: "",
-    userId: "u",
-    method: "password" as const,
-    createdAt: "2026-01-01T00:00:00Z",
-    lastRefreshAt: "2026-01-01T00:00:00Z",
-    ...a,
-  }));
-  const locks = opts.locks;
-  const probes: string[] = [];
-  const activate = vi.fn(async () => {});
-  const applyVaultAuth = vi.fn(async () => {});
-  const probe = vi.fn(async (id: string) => {
-    probes.push(id);
-    return opts.probeResults[id] ?? null;
+    tracker,
+    probeResults: opts.probeResults,
   });
-
-  const tracker = {
-    snapshot: (id: string) => opts.snapshots[id],
-    isAnyBucketLocked: (id: string) => (locks[id]?.length ?? 0) > 0,
-    isBucketLocked: (id: string, bucket: "max" | "lite") =>
-      Boolean(locks[id]?.includes(bucket)),
-    clearMessageResumeLocks: vi.fn(),
-  } as unknown as QuotaTracker;
-
-  const fakeApp = {
-    getActiveAccountId: () => opts.activeId,
-    getAccountStore: () => ({
-      list: async () => accounts,
-      activate,
-      getActiveAccountId: async () => opts.activeId,
-      manifestPath: () => "/nonexistent/manifest.json",
-    }),
-    getQuotaTracker: () => tracker,
-    probeAccountQuota: probe,
-    applyVaultAuth,
-    getConversationStore: () => ({}),
-    isAuthenticated: () => true,
-    isSyncInitialized: () => false,
-    getAuthManager: () => undefined,
-    getSessionNotice: () => null,
-    setOnSessionInvalid: () => {},
-    getLumoClient: () => undefined,
-    getQuotaReprobeScanner: () => undefined,
-  };
-
-  const server = new APIServer(fakeApp as unknown as Application);
-  const priv = server as unknown as {
-    attemptQuotaFailover: () => Promise<string | null>;
-  };
   return {
-    trigger: () => priv.attemptQuotaFailover(),
-    probes,
-    probe,
-    activate,
+    trigger: () => h.priv.attemptQuotaFailover(),
+    probes: h.probes,
+    probe: h.probe,
+    activate: h.activate,
   };
 }
 
-describe("attemptQuotaFailover — near-floor trickle admission (P1-2)", () => {
-  it("trickle candidate (max=70, floor=50, refreshing) is committed in round 1 — pre-fix this returned null", async () => {
+describe("attemptQuotaFailover — near-floor trickle admission", () => {
+  it("trickle candidate (max=70, floor=50, refreshing) is committed in round 1", async () => {
     // Current account: both buckets at 0. Candidate B: max 70 vs floor 50
     // — inside the margin window (70 <= 50 + 30), refreshing (the near-
-    // floor trickle), unlocked. Pre-fix: the walk admitted B at round 1,
-    // but the usable gate vetoed it (margin window) and the write gate
-    // demanded floor + 30 (= 81) — double veto, excluded, walk null.
+    // floor trickle), unlocked. The walk admits B at round 1 and both
+    // live gates must forgive it: the usable gate via admitNearFloor and
+    // the write gate via the trickle path (plain writable needs floor + 30).
     const h = makeHarness({
       activeId: "cur",
       accounts: [

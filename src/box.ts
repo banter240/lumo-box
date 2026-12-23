@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import arg from 'arg';
-import { initConfig, getLogConfig, isUsingConfigDefaults } from './app/config.js';
+import { initConfig, getLogConfig, isUsingConfigDefaults, obsoleteUserConfigKeys } from './app/config.js';
 import { getConfigPath } from './app/config-file.js';
 import { initLogger, logger } from './app/logger.js';
 import { print, printAuthHelp, printHelp, printServerHelp, printUpdateHelp } from './app/terminal.js';
@@ -26,6 +26,15 @@ if (args['--home']) {
 const mode = args._[0] === 'server' ? 'server' : 'cli';
 initConfig(mode);
 initLogger(getLogConfig());
+{
+  const obsolete = obsoleteUserConfigKeys();
+  if (obsolete.length > 0) {
+    logger.warn(
+      { keys: obsolete },
+      "config.yaml contains keys that are no longer in config.defaults.yaml; they are ignored and will be removed on the next config save",
+    );
+  }
+}
 if (isUsingConfigDefaults()) {
   logger.info(`No config.yaml found at ${getConfigPath()}, using defaults.`);
 }

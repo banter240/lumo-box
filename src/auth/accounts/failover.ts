@@ -1,9 +1,12 @@
 /**
  * Quota failover decision (pure, dependency-free; side effects live in
- * the API routes). "sequential" walks the roster round-robin after the
- * active one, skipping known-depleted and opted-out accounts;
- * "balanced" picks the account with the most remaining quota. Null when
- * failover does not apply.
+ * the API routes). Sequential walk: the roster round-robin after the
+ * current one, skipping known-depleted and opted-out accounts, with the
+ * primary account preferred. Null when failover does not apply.
+ * 
+ * Account routing is always sequential — the per-bucket `strategies`
+ * only apply to bucket routing, so this decision no longer reads a
+ * strategy field.
  */
 
 import type { AccountMeta } from "./manifest.js";
@@ -12,16 +15,12 @@ export interface FailoverCandidate {
   id: string;
   /** True when this account's billed bucket is known-depleted. */
   depleted?: boolean;
-  /** Remaining quota (messages) in the request's billed bucket, when
-   * the tracker knows it. Feeds the "balanced" strategy. */
-  remaining?: number | null;
 }
 
 export interface FailoverDecision {
   config: {
     enabled: boolean;
     failoverOnQuota: boolean;
-    strategy?: "sequential" | "balanced";
   };
   accounts: Pick<AccountMeta, "id" | "failover" | "primary">[];
   currentId: string | null;
@@ -65,38 +64,10 @@ export function decideFailover(
   // the default as soon as it is viable again.
   const primary = decision.accounts.find((a) => a.primary)?.id;
   if (primary && viable.includes(primary)) return primary;
-  if (decision.config.strategy === "balanced") {
-    const leader = pickHighestRemaining(viable, candidates);
-    if (leader) return leader;
-  }
-  // Sequential (or balanced without remaining data): roster order
-  // after the active one.
+  // Sequential: roster order after the active one.
   for (let step = 1; step < ids.length; step++) {
     const candidate = ids[(at + step) % ids.length];
     if (viable.includes(candidate)) return candidate;
   }
   return null;
-}
-
-/** Highest remaining wins; exact ties break randomly so equally-stocked
- * accounts rotate instead of piling onto one. Unknown remaining counts
- * as lowest (never preferred over a known value). */
-function pickHighestRemaining(
-  viable: string[],
-  candidates: Map<string, FailoverCandidate>,
-): string | null {
-  let best = -1;
-  let leaders: string[] = [];
-  for (const id of viable) {
-    const rem = candidates.get(id)?.remaining;
-    if (typeof rem !== "number") continue;
-    if (rem > best) {
-      best = rem;
-      leaders = [id];
-    } else if (rem === best) {
-      leaders.push(id);
-    }
-  }
-  if (leaders.length === 0) return null;
-  return leaders[Math.floor(Math.random() * leaders.length)];
 }

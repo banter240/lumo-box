@@ -631,14 +631,14 @@ const COPY: Record<string, FieldCopy> = {
     examples: sample("proton-api.jsonl"),
   },
   "log.streamDebug": {
-    label: "Stream debug logging (opt-in)",
+    label: "Stream debug logging",
     hint: "Log every SSE write and upstream stream read/end/error, plus a warning when the client abort phrase appears in a payload.",
     more: "Off by default — temporary debugging aid. When enabled, lines are emitted at info level (does not need log.level=debug), each tagged [stream] with the request label (chatcmpl:…/responses:…). The abort-phrase warning stays active even when this is off.",
   },
   "server.pacing.throttleCooldownMs": {
     label: "Post-throttle cooldown",
     hint: "Pause a lane's dispatches for this long after the upstream abort phrase is detected (ms).",
-    more: "Opt-in: 0 (default) logs the detection but never blocks. The cooldown is reactive — it prevents the agent's immediate blind retry, never the first hit. Set e.g. 120000 for a 2-minute quiet window once the trigger is understood.",
+    more: "0 (default) logs the detection but never blocks. The cooldown is reactive — it prevents the agent's immediate blind retry, never the first hit. Set e.g. 120000 for a 2-minute quiet window once the trigger is understood.",
     examples: sample("0"),
   },
   "conversations.databasePath": {
@@ -851,9 +851,9 @@ const COPY: Record<string, FieldCopy> = {
     choices: ENUMS.CONCURRENCY,
   },
   "server.apiModelName": {
-    label: "Default model name (cosmetic)",
+    label: "Default model name",
     hint: "Just the name echoed in replies when a request omits model. Does NOT pick which Lumo answers — that is the default model tier below.",
-    more: "Cosmetic. It does not pick the Proton tier. The tier comes from the request model, extraModels, or defaultModelTier.",
+    more: "It does not pick the Proton tier. The tier comes from the request model, extraModels, or defaultModelTier.",
   },
   "server.defaultModelTier": {
     label: "Default model tier",

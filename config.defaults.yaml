@@ -38,13 +38,23 @@ auth:
     # Off by default — opt in explicitly: a surprise account switch changes
     # your Lumo identity mid-conversation.
     failoverOnQuota: false
-    # Which account a quota failover picks. sequential = roster order;
-    # balanced = the fullest account, so the roster wears down evenly.
-    strategy: sequential
-    # Under strategy = balanced: minimum remaining-quota lead (messages)
-    # another account needs before it takes over after a turn. A switch
-    # costs a session reboot, so micro-flapping is priced out.
+    # Per-bucket strategy for the lite and max model pools:
+    # sequential = roster order (home failback once the primary recovers);
+    # balanced = drain all accounts together. Takes effect under
+    # routing: bucket.
+    strategies:
+      lite: sequential
+      max: sequential
+    # Under strategy = balanced (either pool): minimum remaining-quota lead
+    # (messages) another account needs before it takes over after a turn.
+    # A switch costs a session reboot, so micro-flapping is priced out.
     balanceThreshold: 50
+    # Under strategy = balanced (either pool): hard break threshold
+    # (messages). A remaining-quota lead at/above this overrides BOTH the
+    # queue-idle gate and the anti-ping-pong hold — a continuously busy
+    # box (queue never idle between turns) still switches once the lead
+    # gets this large instead of camping on one account.
+    balanceBreakThreshold: 100
     # Background token refresh for ALL stored accounts (rotating refresh
     # tokens die otherwise)
     refreshInactive: true
@@ -59,12 +69,12 @@ auth:
     resumeImagesPercent: 10
     # How a request's account is chosen. "account" (default): one active
     # account serves every tier — walls, rebalance and recovery swap the
-    # whole account (the original multi-account behavior). "bucket":
-    # per-tier routing — the lite and max quota pools each keep their own
-    # serving account, so a lite-model storm fails only lite traffic over
-    # while the max pool stays where it is. Conversations stay pinned to
-    # one account per pool until that pool truly walls (Proton never sees
-    # one chat continued from two accounts).
+    # whole account (the original multi-account behavior); sequential
+    # everywhere, regardless of strategies. "bucket": per-tier routing —
+    # the lite and max quota pools each keep their own serving account and
+    # their own strategy (strategies.lite / strategies.max). Conversations
+    # stay pinned to one account per pool until that pool truly walls
+    # (Proton never sees one chat continued from two accounts).
     routing: account
     # Quota re-probe rotation after EVERY stored account hit its wall:
     # the box hunts for recovered quota on human-like cadence (roughly a
@@ -102,7 +112,7 @@ log:
   messageContent: false
   # If set, append one JSON line per Proton API call (no auth headers). Empty = off.
   dumpApiPath: ""
-  # Stream-lifecycle logging (OPT-IN): every SSE write (box->client) and every
+  # Stream-lifecycle logging: every SSE write (box->client) and every
   # upstream read/end/error (box->Proton), plus a WARN whenever the
   # client-visible "ran into repeated errors…" abort phrase shows up in a
   # payload. Off by default; set true to enable (temporary debugging aid).
@@ -412,7 +422,7 @@ server:
       activeIntervalMs: 600
       # Extra "sat back down" delay when a burst resumes after idle (ms)
       resumeDelayMs: 1500
-    # Post-throttle lane cooldown (opt-in, ms). When the canned abort is
+    # Post-throttle lane cooldown (ms). When the canned abort is
     # detected, the affected lane pauses all dispatches for this window.
     # 0 = detection only (recommended until the upstream trigger is known).
     throttleCooldownMs: 0

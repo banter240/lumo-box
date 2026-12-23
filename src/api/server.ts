@@ -17,6 +17,7 @@ import {
   getMetricsConfig,
   getWebappConfig,
   getMultiAccountConfig,
+  bucketStrategy,
   authConfig,
   reloadConfig,
   parseServerUserConfig,
@@ -1050,7 +1051,11 @@ export class APIServer {
           homeSnap?.buckets,
           homeMeta?.floors,
         );
-        const sequential = config.strategy === "sequential";
+        // Account routing is always sequential: one shared pointer, fail
+        // back home as soon as the default account offers fuzzed-threshold
+        // headroom again. Its ledger view of the primary can be very
+        // stale (sequential camps on an overflow account for whole quota
+        // windows), so live-probe before committing.
         if (
           home &&
           home !== currentId &&
@@ -1059,125 +1064,32 @@ export class APIServer {
           !tracker?.isAnyBucketLocked(home) &&
           !homeRefreshing
         ) {
-          // Sequential camps on an overflow account for whole quota
-          // windows, so its ledger view of the primary can be very
-          // stale: live-probe before committing, exactly like the
-          // balanced target scan below. Balanced-default keeps its
-          // historical no-probe commit (recently billed, freshly fed).
-          if (sequential) {
-            const live = await this.app.probeAccountQuota(home);
-            const liveRem = bestMessageRemaining({
-              max: live?.max,
-              lite: live?.lite ?? null,
-            });
-            if (liveRem === null || liveRem - myBest < threshold) {
-              logger.info(
-                { accountId: home, liveRem, myBest },
-                "Sequential switch aborted: live probe below threshold",
-              );
-              return;
-            }
+          const live = await this.app.probeAccountQuota(home);
+          const liveRem = bestMessageRemaining({
+            max: live?.max,
+            lite: live?.lite ?? null,
+          });
+          if (liveRem === null || liveRem - myBest < threshold) {
+            logger.info(
+              { accountId: home, liveRem, myBest },
+              "Sequential switch aborted: live probe below threshold",
+            );
+            return;
           }
           if (!(await this.commitSwitch(currentId, home))) return;
           getMetrics()?.accountFailoversTotal.inc({
             from: currentId,
             to: home,
-            reason: sequential ? "sequential-default" : "balanced-default",
+            reason: "sequential-default",
           });
           logger.info(
             { accountId: home, homeRem },
-            sequential
-              ? "Sequential switch: default account recovered, routing traffic home"
-              : "Balanced switch: default account is back above the threshold",
+            "Sequential switch: default account recovered, routing traffic home",
           );
           return;
         }
-        // The opportunistic drain is balanced-only: sequential never
-        // chases leads between secondary accounts.
-        if (sequential) return;
-        // Anti ping-pong (account mode): the active account has not
-        // served MIN_BALANCE_HOLD_TURNS since it took over — hold.
-        const servedAcc = this.balanceServedBy.get("__account");
-        if (
-          !servedAcc ||
-          servedAcc.id !== currentId ||
-          servedAcc.served < APIServer.MIN_BALANCE_HOLD_TURNS
-        ) {
-          return;
-        }
-        const target = accounts
-          .filter(
-            (a) =>
-              a.id !== currentId &&
-              a.failover !== false &&
-              !tracker?.isAnyBucketLocked(a.id),
-          )
-          .map((a) => {
-            const snap = tracker ? tracker.snapshot(a.id) : null;
-            const rem = bestMessageRemaining({
-              max: snap?.buckets.max?.remaining ?? null,
-              lite: snap?.buckets.lite?.remaining ?? null,
-            });
-            // Same trickle rule as the wall route: only a NEAR-FLOOR
-            // recovering bucket is protected from interruption. A
-            // far-above-floor "refreshing" bucket is just full — it
-            // is the drain's best candidate, not something to skip.
-            const recoveringNearFloor = anyMessageBucketNearFloorTrickle(
-              snap?.buckets,
-              a.floors,
-            );
-            return { id: a.id, rem, recoveringNearFloor };
-          })
-          .filter(
-            (
-              c,
-            ): c is { id: string; rem: number; recoveringNearFloor: boolean } =>
-              c.rem !== null && c.rem - myBest >= threshold,
-          )
-          .sort((x, y) => y.rem - x.rem)[0];
-        if (!target || target.recoveringNearFloor) return;
-        // Live probe before committing: a stale ledger entry must not
-        // bounce the session onto a drained account. The write gate
-        // mirrors the wall route — the target must hold floor +
-        // UPSTREAM_WRITE_MARGIN on a bucket, or the switch would land
-        // straight in Proton's post-wall refusal zone.
-        const live = await this.app.probeAccountQuota(target.id);
-        const targetMeta = accounts.find((a) => a.id === target.id);
-        if (
-          !isAccountWritableNow(
-            { max: live?.max, lite: live?.lite },
-            { floors: targetMeta?.floors },
-          )
-        ) {
-          logger.info(
-            { accountId: target.id, live },
-            "Balanced switch aborted: live probe below the write gate",
-          );
-          return;
-        }
-        const liveRem = bestMessageRemaining({
-          max: live?.max,
-          lite: live?.lite ?? null,
-        });
-        if (liveRem === null || liveRem - myBest < threshold) {
-          logger.info(
-            { accountId: target.id, liveRem, myBest },
-            "Balanced switch aborted: live probe below threshold",
-          );
-          return;
-        }
-        if (!(await this.commitSwitch(currentId, target.id))) return;
-        getMetrics()?.accountFailoversTotal.inc({
-          from: currentId,
-          to: target.id,
-          reason: "balanced",
-        });
-        logger.info(
-          { from: currentId, to: target.id, lead: liveRem - myBest },
-          "Balanced strategy: switched active account",
-        );
       } catch (error) {
-        logger.warn({ error }, "Balanced rebalance check failed");
+        logger.warn({ error }, "Sequential rebalance check failed");
       } finally {
         this.rebalanceRunning = false;
       }
@@ -1221,12 +1133,22 @@ export class APIServer {
    */
   private async bucketRebalanceAfterTurn(): Promise<void> {
     const config = getMultiAccountConfig();
+    // Sample queue idleness NOW, before the awaits below: the turn just
+    // finished, so this is the freshest reading. A late check sees
+    // traffic that arrived in between as "busy" — and under steady
+    // concurrent load the queue is never idle at all, which used to
+    // starve every drain. The hard break below is the way out.
+    const queueIdle = this.queue.idle();
+    // Hard break (messages): a lead at/above this overrides BOTH the
+    // queue-idle gate and the anti-ping-pong hold. Without it a busy box
+    // could camp on one account until the lead grows unbounded.
+    const breakThreshold = config.balanceBreakThreshold ?? 100;
     const store = this.app.getAccountStore();
     const accounts = await store.list();
     const tracker = this.app.getQuotaTracker();
     const state = await this.app.getServingState();
     const home = accounts.find((a) => a.primary) ?? null;
-    if (accounts.length < 2 || !this.queue.idle()) return;
+    if (accounts.length < 2) return;
     // No default account: the preference rules skip cleanly — balanced
     // still drains leader-vs-holder, sequential has no failback target.
     const threshold = Math.round(
@@ -1237,8 +1159,10 @@ export class APIServer {
     // several accounts within this window of the top count as equal
     // leaders, and among those the default wins.
     const preferWindow = Math.ceil(threshold / 2);
-    const sequential = config.strategy === "sequential";
     for (const bucket of MESSAGE_BUCKETS) {
+      // Per-bucket strategy: the gate that used to be one global
+      // config.strategy check now resolves for THIS pool.
+      const sequential = bucketStrategy(config, bucket) === "sequential";
       const holder = resolveServingAccount("bucket", bucket, state);
       if (!holder) continue;
       const holderRem =
@@ -1246,6 +1170,9 @@ export class APIServer {
       if (holderRem === null) continue;
 
       if (sequential) {
+        // Sequential failback keeps the strict queue-idle gate: it
+        // commits without a lead test, so it must never fire mid-load.
+        if (!queueIdle) continue;
         // Sequential: unlock-triggered failback. The resume lock is the
         // server's verdict on the default's bucket; its automatic
         // removal (remaining climbing back to resumeTarget) IS the
@@ -1312,18 +1239,6 @@ export class APIServer {
       // without ever camping further from home than necessary.
       // Admission runs through the shared survivor pick (floors,
       // locks, write margin), so the target is always servable.
-      // Anti ping-pong: the current holder has not served the minimum
-      // turn count yet (a pointer that just moved — by a drain OR a
-      // wall — starts at 0). The threshold lead alone must not
-      // re-certify a swap every turn-end on near-equal pools.
-      const served = this.balanceServedBy.get(bucket);
-      if (
-        !served ||
-        served.id !== holder ||
-        served.served < APIServer.MIN_BALANCE_HOLD_TURNS
-      ) {
-        continue;
-      }
       const leader = this.pickBucketSurvivor(accounts, tracker ?? null, {
         excludeId: null,
         bucket,
@@ -1334,6 +1249,27 @@ export class APIServer {
       const topRem =
         tracker?.snapshot(leader.id)?.buckets[bucket]?.remaining ?? null;
       if (topRem === null) continue;
+      const lead = topRem - holderRem;
+      // Hard break: a lead this large outranks every soft gate below —
+      // the idle gate (continuous load would otherwise starve the
+      // drain forever) and the anti-ping-pong hold (a freshly moved
+      // pointer must not camp on a bucket while another account sits
+      // this far ahead).
+      const hardBreak = leader.id !== holder && lead >= breakThreshold;
+      // Queue-idle gate: a normal drain waits for a quiet moment so the
+      // binding migration does not race an in-flight resolution. The
+      // break overrides it.
+      if (!queueIdle && !hardBreak) continue;
+      // Anti ping-pong: the current holder has not served the minimum
+      // turn count yet (a pointer that just moved — by a drain OR a
+      // wall — starts at 0). The threshold lead alone must not
+      // re-certify a swap every turn-end on near-equal pools. The
+      // break overrides the hold for the same reason as the idle gate.
+      const served = this.balanceServedBy.get(bucket);
+      const holdSatisfied =
+        served?.id === holder &&
+        served.served >= APIServer.MIN_BALANCE_HOLD_TURNS;
+      if (!holdSatisfied && !hardBreak) continue;
       // Switch-worthy? A full fuzzed-threshold lead over the holder —
       // with ONE bounded exception: the DEFAULT within one window of
       // the holder (a near-tie with home) takes the pool home. The
@@ -1343,20 +1279,22 @@ export class APIServer {
       // in between where the pointer simply stays put. The old primary
       // exception (topRem >= holderRem - threshold) had NO dead band —
       // it admitted the lead-0/5/6 hops.
-      if (leader.id !== holder && topRem - holderRem < threshold) {
+      if (leader.id !== holder && lead < threshold && !hardBreak) {
         const homeNearTie =
-          leader.primary === true &&
-          Math.abs(topRem - holderRem) <= preferWindow;
+          leader.primary === true && Math.abs(lead) <= preferWindow;
         if (!homeNearTie) continue;
       }
       const target = leader.id === holder ? null : leader;
       if (!target) continue;
-      await store.activateServing(bucket, target.id);
       // Deliberate drain switch: carry bound conversations over so the
       // binding-first resolver cannot snap the pool straight back to
       // the drained holder (and the manifest catch-up with it) — one
       // hop per conversation, then it stays put until the next wall.
+      // Migrate BEFORE the pointer awaits: a hard break fires while the
+      // queue is busy, and a request resolving in between must see the
+      // new binding, not revert the pointer via the catch-up sync.
       migrateBindingsFor(bucket, holder, target.id);
+      await store.activateServing(bucket, target.id);
       getMetrics()?.accountFailoversTotal.inc({
         from: holder,
         to: target.id,
@@ -1547,8 +1485,7 @@ export class APIServer {
             nearFloorTrickle: recoveringNearFloor,
             lockedWithReserve: locked && (best ?? 0) >= MIN_LOCKED_RESERVE,
           });
-          // Balanced pick basis: max preferred, lite as fallback.
-          return { id: a.id, depleted: !admitted, remaining: best };
+          return { id: a.id, depleted: !admitted };
         });
         const nextId = decideFailover(true, {
           config,
