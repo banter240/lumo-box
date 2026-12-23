@@ -181,31 +181,21 @@ const FS_SEARCH_SCHEMA = {
   required: ["query"],
 } as const;
 
-/** Whether fs_search synthesis is on for this request: config gate
- * (customTools.desktop.fsSearch: auto|on|off, default auto) AND native
- * mode AND both OpenCode targets (glob+grep) actually advertised —
- * a promise of `mode:"content"` routing needs grep to be there. */
-function fsSearchEnabled(
+/** Whether fs_search synthesis is on for this request: native mode AND both
+ * OpenCode targets (glob+grep) actually advertised — a promise of
+ * `mode:"content"` routing needs grep to be there. No config knob: the
+ * desktop's unified search is part of the same wire translation as the four
+ * renames, and `filesystem__fs_search` is offered exactly when its targets
+ * are (auto, always). A client that already advertises a tool with that
+ * name keeps it — no duplicate is synthesized. */
+export function fsSearchEnabled(
   tools: readonly ClientToolLike[] | undefined,
 ): boolean {
   if (!isNativeToolMode()) return false;
-  let setting: string | undefined;
-  try {
-    setting = getCustomToolsConfig().desktop?.fsSearch;
-  } catch {
-    return false;
-  }
-  const effective = setting ?? "auto";
-  if (effective === "off") return false;
-  if (effective === "on") {
-    // Explicit on: trust the operator; still need the targets to route to.
-    const names = new Set(
-      (tools ?? []).map((t) => t?.function?.name ?? t?.name),
-    );
-    return names.has("glob") && names.has("grep");
-  }
-  // auto: same availability rule, less the config ceremony.
-  const names = new Set((tools ?? []).map((t) => t?.function?.name ?? t?.name));
+  const names = new Set(
+    (tools ?? []).map((t) => t?.function?.name ?? t?.name),
+  );
+  if (names.has(DESKTOP_FS_SEARCH)) return false;
   return names.has("glob") && names.has("grep");
 }
 
@@ -236,8 +226,9 @@ export function routeFsSearch(
  * Values are the PRE-desktop-alias internal names — exactly what
  * normalizeClientTools saw and what the loop/routes/persistence speak.
  * The four exact renames only enter the map when `customTools.desktop.aliases`
- * is on; the synthesized filesystem__fs_search always maps to itself (its
- * routing happens in the processor by mode).
+ * is on; filesystem__fs_search maps to itself only when it is routable
+ * (glob and grep are both part of the request) — a client-owned tool of that
+ * name stays untouched otherwise.
  */
 export function buildDesktopAliasReverseMap(
   tools: readonly ClientToolLike[] | undefined,
@@ -245,14 +236,28 @@ export function buildDesktopAliasReverseMap(
   const map = new Map<string, string>();
   if (!tools?.length) return map;
   const aliasesOn = desktopAliasesEnabled();
+  const names = new Set(
+    tools.map((t) => t?.function?.name ?? t?.name).filter(Boolean),
+  );
+  const fsSearchRoutable =
+    names.has(DESKTOP_FS_SEARCH) && names.has("glob") && names.has("grep");
   for (const tool of tools) {
     const wireName = tool?.function?.name;
     if (!wireName) continue;
     if (aliasesOn) {
+      // Only tools the alias actually renamed map back: a client tool that
+      // genuinely bears a desktop wire name (Lumo Code host sends
+      // filesystem__fs_read/bash__run itself) is client vocabulary and must
+      // never be rewritten to read/shell.
+      const origin = desktopAliasedFrom(tool);
       const internal = DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE.get(wireName);
-      if (internal) map.set(wireName, internal);
+      if (origin && internal && origin === internal) map.set(wireName, internal);
     }
-    if (wireName === DESKTOP_FS_SEARCH) map.set(wireName, wireName);
+    // fs_search is routable to glob/grep only when both targets are part of
+    // the request; a client-owned tool of that name without the targets
+    // passes through untouched.
+    if (wireName === DESKTOP_FS_SEARCH && fsSearchRoutable)
+      map.set(wireName, wireName);
   }
   return map;
 }
@@ -297,10 +302,28 @@ export function translateDesktopArgs(wireName: string, args: unknown): unknown {
   return changedAny ? out : args;
 }
 
+/** Provenance marker attached to tools whose wire name was produced by the
+ * desktop alias (a symbol so it never leaks into JSON / the wire body and
+ * survives object spreads). Value: the pre-alias internal name. Without it
+ * a client tool that genuinely bears a desktop wire name (Lumo Code's own
+ * `filesystem__fs_read`, `bash__run`) is indistinguishable from a renamed
+ * one and would be wrongly mapped back. */
+export const DESKTOP_ALIASED_FROM: unique symbol = Symbol(
+  "desktopAliasedFrom",
+);
+
+/** Internal name a tool was desktop-renamed FROM, or undefined when the tool
+ * arrived with its wire name already (not produced by the alias). */
+export function desktopAliasedFrom(tool: unknown): string | undefined {
+  const fn = (tool as { function?: Record<PropertyKey, unknown> })?.function;
+  const origin = fn?.[DESKTOP_ALIASED_FROM];
+  return typeof origin === "string" ? origin : undefined;
+}
+
 /** Config gate for the four exact renames: `customTools.desktop.aliases`
  * (`on` default, `off` disables). Read defensively because tests may call
  * this without server config initialized. */
-function desktopAliasesEnabled(): boolean {
+export function desktopAliasesEnabled(): boolean {
   try {
     const setting = getCustomToolsConfig().desktop?.aliases;
     return setting !== "off";
@@ -320,15 +343,21 @@ export function maybeApplyDesktopAlias(
   if (!tools?.length || !isNativeToolMode()) return tools;
   let changed = false;
   const aliasesOn = desktopAliasesEnabled();
+  // A desktop wire name the client itself already advertises is genuine
+  // client vocabulary (Lumo Code host): never rename the internal counterpart
+  // onto it — duplicate schema names on the wire.
+  const existingNames = new Set(
+    tools.map((t) => t?.function?.name).filter((n): n is string => !!n),
+  );
   const out = tools.map((tool) => {
     const wireName = tool?.function?.name;
     if (!wireName) return tool;
     const desktop = aliasesOn ? toDesktopWireName(wireName) : undefined;
-    if (!desktop) return tool;
+    if (!desktop || existingNames.has(desktop)) return tool;
     changed = true;
     return {
       ...tool,
-      function: { ...tool.function, name: desktop },
+      function: { ...tool.function, name: desktop, [DESKTOP_ALIASED_FROM]: wireName },
     };
   });
   // Synthesize the desktop's unified search tool when its two OpenCode

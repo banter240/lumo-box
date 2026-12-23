@@ -170,6 +170,20 @@ Note: CI pins Node 22; `package.json` has no `engines` field, so older Node vers
 
 See [upstream.md](upstream.md) for details on upstream files and shims.
 
+### Client compaction formats
+
+Every client harness compacts its history into a summary turn its own way.
+The box recognises those shapes through one registry,
+`src/lumo-client/compaction-formats.ts` (`COMPACTION_FORMATS`): per harness
+an `isSummaryTurn` predicate and the opening of its compaction-summary
+request prompt. Both the compaction classifier and the checkpoint folding
+(`hasLargeClientCheckpoint`) read from there, so supporting a new client is a
+single registry entry — no changes to the classifier, the folding or the
+store guards. Share a summary prefix upstream where one exists (the Lumo
+web/desktop app and Lumo Code both use `SUMMARY_TURN_PREFIX`); the Lumo
+prompt opening is owned upstream (`buildCompactionPrompt`), the registry only
+pins its first words in a unit test so a reword fails loudly.
+
 ## Upstream Sync
 
 ```bash

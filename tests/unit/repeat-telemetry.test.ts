@@ -23,6 +23,7 @@ vi.mock("../../src/app/config.js", async (importOriginal) => ({
     enabled: true,
     keepRecentTurns: 3,
     minToolResultChars: 1000,
+    advanced: { enabled: true },
   })),
 }));
 

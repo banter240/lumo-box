@@ -41,7 +41,10 @@ import {
   type ToolCallForPersistence,
 } from "../shared.js";
 import { respondToRouteError } from "../../error-handler.js";
-import { attachSseDiagnostics, streamDebug } from "../../../app/stream-debug.js";
+import {
+  attachSseDiagnostics,
+  streamDebug,
+} from "../../../app/stream-debug.js";
 import { getMetrics } from "../../../app/metrics.js";
 import { resolveRequestTier } from "../../request-prep.js";
 import type { FunctionTool } from "../../../proton/chat-completions-body.js";
@@ -133,15 +136,17 @@ function createCompletedResponse(
   request: OpenAIResponseRequest,
   output: OutputItem[],
   completionTokens?: number,
+  usage?: {
+    promptTokens?: number;
+    cachedTokens?: number;
+    reasoningTokens?: number;
+  },
 ): OpenAIResponse {
   const bytes = request.input
     ? Buffer.byteLength(JSON.stringify(request.input), "utf8")
     : 0;
-  const estimatedInputTokens = estimatePromptTokens(
-    bytes,
-    getServerConfig().promptTokenEstimation,
-    getServerConfig().promptTokenEstimationFactor ?? 1.0,
-  );
+  // Provider-reported prompt size when present; byte estimate only as fallback.
+  const inputTokens = usage?.promptTokens ?? estimatePromptTokens(bytes);
   return {
     id: responseId,
     object: "response",
@@ -175,11 +180,13 @@ function createCompletedResponse(
       completionTokens == null
         ? null
         : {
-            input_tokens: estimatedInputTokens,
-            input_tokens_details: { cached_tokens: 0 },
+            input_tokens: inputTokens,
+            input_tokens_details: { cached_tokens: usage?.cachedTokens ?? 0 },
             output_tokens: completionTokens,
-            output_tokens_details: { reasoning_tokens: 0 },
-            total_tokens: estimatedInputTokens + completionTokens,
+            output_tokens_details: {
+              reasoning_tokens: usage?.reasoningTokens ?? 0,
+            },
+            total_tokens: inputTokens + completionTokens,
           },
     user: request.user ?? null,
     metadata: request.metadata || {},
@@ -200,6 +207,7 @@ export async function handleRequest(
   injectInstructionsInto: "first" | "last" | "system",
   clientTools?: FunctionTool[],
   projectName?: string,
+  clientCompacted = false,
 ): Promise<void> {
   const id = generateResponseId();
   const itemId = generateItemId();
@@ -253,6 +261,9 @@ export async function handleRequest(
   let reasoningOutputIndex = 1;
   let toolCallsForPersist: ToolCallForPersistence[] | undefined;
   let completionTokens: number | undefined;
+  let promptTokens: number | undefined;
+  let cachedTokens: number | undefined;
+  let reasoningTokens: number | undefined;
 
   // Check for command before calling Lumo
   const commandResult = await tryExecuteCommand(turns, ctx.commandContext);
@@ -349,6 +360,12 @@ export async function handleRequest(
       }
     };
 
+    const clearUsage = (): void => {
+      promptTokens = undefined;
+      cachedTokens = undefined;
+      reasoningTokens = undefined;
+    };
+
     const outcome = await runWithQuotaFailover(
       deps,
       tier,
@@ -376,6 +393,7 @@ export async function handleRequest(
                 ? (t: string) => emitter?.emitOutputTextDelta(itemId, 0, 0, t)
                 : undefined,
               signal,
+              clientCompacted,
             },
           );
           // Server-side throttle: remember it for the render phase below —
@@ -412,6 +430,11 @@ export async function handleRequest(
             }
           }
           completionTokens = result.usage?.completion_tokens;
+          promptTokens =
+            result.clientPromptTokens ?? result.usage?.prompt_tokens;
+          cachedTokens = result.usage?.prompt_tokens_details?.cached_tokens;
+          reasoningTokens =
+            result.usage?.completion_tokens_details?.reasoning_tokens;
           // The skeleton inspects only the wall bit; the render phase below
           // keys off the real per-attempt state.
           return result.finishState ?? "stop";
@@ -421,6 +444,7 @@ export async function handleRequest(
         runFloor: () => {
           toolCallsForPersist = undefined;
           completionTokens = undefined;
+          clearUsage();
           return FINISH_STATE_LIMIT_REACHED;
         },
         isQuotaWall: (fs) => fs === FINISH_STATE_LIMIT_REACHED,
@@ -440,6 +464,7 @@ export async function handleRequest(
           reasoningOutputIndex = 1;
           toolCallsForPersist = undefined;
           completionTokens = undefined;
+          clearUsage();
           nextOutputIndex = 1;
           processor = newProcessor();
         },
@@ -477,6 +502,7 @@ export async function handleRequest(
       request,
       output,
       completionTokens,
+      { promptTokens, cachedTokens, reasoningTokens },
     );
 
     if (emitter) {

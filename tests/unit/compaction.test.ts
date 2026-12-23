@@ -3,7 +3,10 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { compactTurns } from "../../src/lumo-client/compaction.js";
+import {
+  compactTurns,
+  estimateTurnTokens,
+} from "../../src/lumo-client/compaction.js";
 import {
   Role,
   TOOL_RESULT_PREFIX,
@@ -16,6 +19,7 @@ vi.mock("../../src/app/config.js", async (importOriginal) => ({
     enabled: true,
     keepRecentTurns: 3,
     minToolResultChars: 1000,
+    advanced: { enabled: true },
   })),
 }));
 
@@ -103,6 +107,7 @@ describe("compactTurns", () => {
       enabled: false,
       keepRecentTurns: 3,
       minToolResultChars: 1000,
+      advanced: { enabled: true },
     });
     const turns = [
       longResult("bash", 5000),
@@ -118,12 +123,9 @@ describe("compactTurns", () => {
       enabled: true,
       keepRecentTurns: 2,
       minToolResultChars: 1000,
+      advanced: { enabled: true },
     });
-    const first = [
-      longResult("bash", 5000),
-      textTurn("a"),
-      textTurn("b"),
-    ];
+    const first = [longResult("bash", 5000), textTurn("a"), textTurn("b")];
     const once = compactTurns(first);
     expect(once[0].content!.length).toBeLessThan(first[0].content!.length);
 
@@ -136,8 +138,116 @@ describe("compactTurns", () => {
       enabled: true,
       keepRecentTurns: 2,
       minToolResultChars: 1000,
+      advanced: { enabled: true },
     });
     const twice = compactTurns(second);
     expect(twice[0]).toBe(once[0]);
+  });
+});
+
+// ── Native wire mode: Role.ToolResult turns must be stubbable too ─────
+describe("compactTurns (native wire turns)", () => {
+  const nativeResult = (chars: number): Turn => ({
+    role: Role.ToolResult,
+    content: "x".repeat(chars),
+  });
+
+  it("legacy mode: stubs native ToolResult turns beyond the recent window", () => {
+    const turns: Turn[] = [];
+    for (let i = 0; i < 10; i++) {
+      turns.push(textTurn(`question ${i}`));
+      turns.push(assistantTurn(`answer ${i}`));
+      turns.push(nativeResult(20_000));
+    }
+    const out = compactTurns(turns);
+    const stubbed = out.filter((t) =>
+      (t.content ?? "").includes("omitted by compaction"),
+    );
+    expect(stubbed.length).toBeGreaterThan(0);
+  });
+
+  it("budget mode: stubs native ToolResult turns to fit the budget", () => {
+    const turns: Turn[] = [];
+    for (let i = 0; i < 10; i++) {
+      turns.push(textTurn(`question ${i}`));
+      turns.push(nativeResult(20_000));
+    }
+    const out = compactTurns(turns, {
+      window: 100_000,
+      reservedOutput: 10_000,
+      calibration: 1.15,
+      inputBudget: 30_000,
+      keepRecentTokens: 8_000,
+      compactionTargetTokens: 15_000,
+    });
+    const stubbed = out.filter((t) =>
+      (t.content ?? "").includes("omitted by compaction"),
+    );
+    expect(stubbed.length).toBeGreaterThan(0);
+  });
+
+  const headedResult = (chars: number): Turn => ({
+    role: Role.ToolResult,
+    content: `tool output\n${"x".repeat(chars)}`,
+  });
+
+  it("budget mode: stubs down to the compaction target, not the bare wall", () => {
+    const turns: Turn[] = [];
+    for (let i = 0; i < 10; i++) {
+      turns.push(textTurn(`question ${i}`));
+      turns.push(headedResult(20_000));
+    }
+    const budget = {
+      window: 100_000,
+      reservedOutput: 10_000,
+      calibration: 1.15,
+      inputBudget: 30_000,
+      keepRecentTokens: 8_000,
+      compactionTargetTokens: 15_000,
+    };
+    const out = compactTurns(turns, budget);
+    expect(estimateTurnTokens(out)).toBeLessThanOrEqual(15_000);
+  });
+
+  it("budget mode: force stubs old tool results even while the prompt fits", () => {
+    const turns: Turn[] = [];
+    for (let i = 0; i < 4; i++) {
+      turns.push(textTurn(`question ${i}`));
+      turns.push(headedResult(20_000));
+    }
+    const budget = {
+      window: 100_000,
+      reservedOutput: 10_000,
+      calibration: 1.15,
+      inputBudget: 60_000,
+      keepRecentTokens: 8_000,
+      compactionTargetTokens: 30_000,
+    };
+    expect(compactTurns(turns, budget)).toBe(turns);
+    const forced = compactTurns(turns, budget, { force: true });
+    expect(estimateTurnTokens(forced)).toBeLessThan(estimateTurnTokens(turns));
+    // The tail inside keepRecentTokens stays verbatim.
+    expect(forced[forced.length - 1]).toBe(turns[turns.length - 1]);
+  });
+
+  it("never stubs within the keepRecentTurns tail (native)", () => {
+    const turns: Turn[] = [];
+    for (let i = 0; i < 10; i++) {
+      turns.push(textTurn(`question ${i}`));
+      turns.push(nativeResult(20_000));
+    }
+    // keepRecentTurns=3: the last three turns stay verbatim — that is the
+    // final result plus its two preceding turns.
+    const out = compactTurns(turns);
+    const tail = out.slice(-3);
+    expect(tail.every((t) => !(t.content ?? "").includes("omitted"))).toBe(
+      true,
+    );
+    // ...while an older native result WAS stubbed (guard against the
+    // regression this suite pins: native turns were invisible to compaction).
+    const stubbed = out.filter((t) =>
+      (t.content ?? "").includes("omitted by compaction"),
+    );
+    expect(stubbed.length).toBeGreaterThan(0);
   });
 });

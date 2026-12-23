@@ -163,11 +163,11 @@ describe("desktop alias: legacy mode pinned", () => {
 
 describe("desktop alias: reverse map + processor inbound", () => {
   it("buildDesktopAliasReverseMap maps only advertised desktop names", () => {
-    const merged = [
-      tool("bash__run"),
+    const merged = normalizeClientTools([
+      tool("shell"),
       tool("grep"),
-      tool("filesystem__fs_edit"),
-    ];
+      tool("edit"),
+    ]);
     const map = buildDesktopAliasReverseMap(merged);
     expect(map.get("bash__run")).toBe("shell");
     expect(map.get("filesystem__fs_edit")).toBe("edit");
@@ -176,8 +176,37 @@ describe("desktop alias: reverse map + processor inbound", () => {
     expect(buildDesktopAliasReverseMap(undefined).size).toBe(0);
   });
 
+  it("a client tool that genuinely bears a desktop wire name is not remapped", () => {
+    // Lumo Code host advertises filesystem__fs_read/bash__run itself. With
+    // aliases on, those are client vocabulary: the reverse map must stay
+    // empty so a call to them is never rewritten to read/shell.
+    const merged = normalizeClientTools([
+      tool("filesystem__fs_read"),
+      tool("bash__run"),
+      tool("filesystem__fs_edit"),
+    ]);
+    const map = buildDesktopAliasReverseMap(merged);
+    expect(map.size).toBe(0);
+  });
+
+  it("client-owned desktop name wins over the alias of the internal counterpart", () => {
+    // Both `read` and an explicit `filesystem__fs_read` advertised: the
+    // client-owned one keeps its name, the internal counterpart is not
+    // renamed onto it (no duplicate schema names on the wire).
+    const names = (
+      normalizeClientTools([tool("read"), tool("filesystem__fs_read")]) ?? []
+    ).map((t) => t.function.name);
+    expect(names).toEqual(["read", "filesystem__fs_read"]);
+    const map = buildDesktopAliasReverseMap(
+      normalizeClientTools([tool("read"), tool("filesystem__fs_read")]),
+    );
+    expect(map.has("filesystem__fs_read")).toBe(false);
+  });
+
   it("processor maps bash__run→shell incl. snake_case arg repair", () => {
-    const reverseMap = buildDesktopAliasReverseMap([tool("bash__run")]);
+    const reverseMap = buildDesktopAliasReverseMap(
+      normalizeClientTools([tool("shell")]),
+    );
     const proc = new NativeToolCallProcessor(
       false,
       new Set(["shell"]),
@@ -196,9 +225,9 @@ describe("desktop alias: reverse map + processor inbound", () => {
   });
 
   it("processor repairs fs_edit old_string/new_string/replace_all", () => {
-    const reverseMap = buildDesktopAliasReverseMap([
-      tool("filesystem__fs_edit"),
-    ]);
+    const reverseMap = buildDesktopAliasReverseMap(
+      normalizeClientTools([tool("edit")]),
+    );
     const proc = new NativeToolCallProcessor(
       false,
       new Set(["edit"]),
@@ -227,9 +256,9 @@ describe("desktop alias: reverse map + processor inbound", () => {
   });
 
   it("processor repairs fs_read start/end→offset/limit", () => {
-    const reverseMap = buildDesktopAliasReverseMap([
-      tool("filesystem__fs_read"),
-    ]);
+    const reverseMap = buildDesktopAliasReverseMap(
+      normalizeClientTools([tool("read")]),
+    );
     const proc = new NativeToolCallProcessor(
       false,
       new Set(["read"]),
@@ -261,7 +290,9 @@ describe("desktop alias: reverse map + processor inbound", () => {
   });
 
   it("unknown wire names pass through untouched", () => {
-    const reverseMap = buildDesktopAliasReverseMap([tool("bash__run")]);
+    const reverseMap = buildDesktopAliasReverseMap(
+      normalizeClientTools([tool("shell")]),
+    );
     expect(fromDesktopWireName("web_search", reverseMap)).toBe("web_search");
     expect(translateDesktopArgs("web_search", { old_string: "x" })).toEqual({
       old_string: "x",
@@ -332,12 +363,12 @@ describe("desktop alias: reverse map + processor inbound", () => {
 
 describe("desktop alias: expectedToolNames stays internal", () => {
   it("resolves advertised desktop names back to internal names", () => {
-    const mergedClientTools = [
-      tool("bash__run"),
-      tool("filesystem__fs_read"),
+    const mergedClientTools = normalizeClientTools([
+      tool("shell"),
+      tool("read"),
       tool("grep"),
-      tool("agent_skill"),
-    ];
+      tool("skill"),
+    ]);
     const reverseMap = buildDesktopAliasReverseMap(mergedClientTools);
     // Mirrors client.ts: fromDesktopWireName(fromWireToolName(t.function.name))
     const expected = new Set(
@@ -389,10 +420,7 @@ describe("desktop alias: announce skip resolves wire names (ghost-call fix)", ()
 
     // What client.ts builds per request: reverse map from the advertised
     // (wire-named) tools, and expectedToolNames speaking internal names.
-    const advertised = [
-      { type: "function" as const, function: { name: "bash__run" } },
-      { type: "function" as const, function: { name: "filesystem__fs_read" } },
-    ];
+    const advertised = normalizeClientTools([tool("shell"), tool("read")]);
     const reverseMap = buildDesktopAliasReverseMap(advertised as never);
     const expectedToolNames = new Set(["shell", "read"]);
 
@@ -417,38 +445,57 @@ describe("desktop alias: announce skip resolves wire names (ghost-call fix)", ()
 // config gates (desktop.* toggles)
 
 describe("desktop alias: config gates", () => {
-  it("aliases: off — outbound wire speaks pure OpenCode names, no fs_search, empty reverse map", () => {
+  it("aliases: off — the four renames stay out, fs_search is still synthesized (auto)", () => {
     cfgMocks.getCustomToolsConfig.mockReturnValue(
-      nativeCfg({ desktop: { aliases: "off", fsSearch: "off" } }),
+      nativeCfg({ desktop: { aliases: "off" } }),
     );
     const tools = [tool("shell"), tool("read"), tool("grep"), tool("glob")];
-    const names = (normalizeClientTools(tools) ?? []).map(
-      (t) => t.function.name,
-    );
-    expect(names).toEqual(["shell", "read", "grep", "glob"]);
-    expect(buildDesktopAliasReverseMap(normalizeClientTools(tools)).size).toBe(
-      0,
-    );
+    const normalized = normalizeClientTools(tools);
+    const names = (normalized ?? []).map((t) => t.function.name);
+    expect(names).toEqual([
+      "shell",
+      "read",
+      "grep",
+      "glob",
+      "filesystem__fs_search",
+    ]);
+    // Only the fs_search self-entry: no reverse map for the four renames.
+    expect([...buildDesktopAliasReverseMap(normalized)]).toEqual([
+      ["filesystem__fs_search", "filesystem__fs_search"],
+    ]);
   });
 
-  it("fsSearch: off — fs_search not synthesized while the four renames stay on", () => {
-    cfgMocks.getCustomToolsConfig.mockReturnValue(
-      nativeCfg({ desktop: { aliases: "on", fsSearch: "off" } }),
-    );
+  it("fs_search is synthesized whenever glob and grep are both advertised", () => {
     const names = (
       normalizeClientTools([tool("grep"), tool("glob"), tool("shell")]) ?? []
     ).map((t) => t.function.name);
-    expect(names).toEqual(["grep", "glob", "bash__run"]);
+    expect(names).toEqual(["grep", "glob", "bash__run", "filesystem__fs_search"]);
   });
 
-  it("fsSearch: auto — not synthesized when glob or grep is missing", () => {
-    cfgMocks.getCustomToolsConfig.mockReturnValue(
-      nativeCfg({ desktop: { aliases: "on", fsSearch: "auto" } }),
-    );
+  it("not synthesized when glob or grep is missing", () => {
     const names = (
       normalizeClientTools([tool("grep"), tool("shell")]) ?? []
     ).map((t) => t.function.name);
     expect(names).toEqual(["grep", "bash__run"]);
+  });
+
+  it("not synthesized when the client already brings a filesystem__fs_search", () => {
+    const names = (
+      normalizeClientTools([
+        tool("grep"),
+        tool("glob"),
+        tool("filesystem__fs_search"),
+      ]) ?? []
+    ).map((t) => t.function.name);
+    expect(names).toEqual(["grep", "glob", "filesystem__fs_search"]);
+  });
+
+  it("a client-owned filesystem__fs_search without glob/grep is not routable", () => {
+    const tools = normalizeClientTools([
+      tool("filesystem__fs_search"),
+      tool("webfetch"),
+    ]);
+    expect([...buildDesktopAliasReverseMap(tools)]).toEqual([]);
   });
 });
 

@@ -13,6 +13,7 @@ import {
   persistAssistantTurn,
   toOpenAIChatUsage,
   resolveInjectInto,
+  mapClientToolCalls,
 } from "../../src/api/routes/shared.js";
 import {
   generateCallId,
@@ -497,7 +498,49 @@ describe("persistAssistantTurn", () => {
       toolCall: '{"name":"weather","arguments":{"location":{"city":"Paris"}}}',
       toolResult: undefined,
     };
+    persistAssistantTurn(deps, "conv-123", message, undefined);
+    expect(deps.persistedMessages).toHaveLength(1);
+  });
 
+  it("mapClientToolCalls marks minted ids as synthetic", () => {
+    const [withId, withoutId] = mapClientToolCalls([
+      { name: "read", arguments: { path: "a" }, id: "call_abc" },
+      { name: "grep", arguments: { pattern: "x" } },
+    ])!;
+    expect(withId.id).toBe("call_abc");
+    expect(isSyntheticCallId(withoutId.id)).toBe(true);
+    expect(withoutId.function.name).toBe("grep");
+  });
+
+  it("persists a native-path client tool call as tool call data (skips assistant turn)", () => {
+    const deps = createMockDeps();
+    const toolCalls = mapClientToolCalls([
+      { name: "read", arguments: { path: "a" }, id: "call_xyz" },
+    ])!;
+    persistAssistantTurn(
+      deps,
+      "conv-123",
+      { content: "working" },
+      [
+        {
+          name: toolCalls[0].function.name,
+          arguments: toolCalls[0].function.arguments,
+          call_id: toolCalls[0].id,
+        },
+      ],
+    );
+    // Custom tool calls skip assistant persistence: the client replays
+    // assistant(tool_call) + tool_result itself on the next request.
+    expect(deps.persistedMessages).toHaveLength(0);
+  });
+
+  it("persists native tool call without tool result", () => {
+    const deps = createMockDeps();
+    const message = {
+      content: "Weather info...",
+      toolCall: '{"name":"weather","arguments":{"location":{"city":"Paris"}}}',
+      toolResult: undefined,
+    };
     persistAssistantTurn(deps, "conv-123", message, undefined);
 
     expect(deps.persistedMessages).toHaveLength(1);
@@ -558,6 +601,23 @@ describe("toOpenAIChatUsage", () => {
       prompt_tokens: 500,
       completion_tokens: 12,
       total_tokens: 512,
+    });
+  });
+
+  it("applies a normalized prompt_tokens override and sums the total", () => {
+    expect(
+      toOpenAIChatUsage(
+        {
+          prompt_tokens: 226_000,
+          completion_tokens: 78,
+          total_tokens: 452_078,
+        },
+        113_000,
+      ),
+    ).toEqual({
+      prompt_tokens: 113_000,
+      completion_tokens: 78,
+      total_tokens: 113_078,
     });
   });
 

@@ -20,6 +20,7 @@
       "@lumo-webview/src/*": ["packages/lumo-webview/src/*"],
       "@tauri-apps/plugin-log": ["src/webapp/log-plugin.ts"],
       "@proton/*": ["packages/proton/src/*"],
+      "react": ["src/shims/react.ts"],
       "@proton/crypto": ["packages/proton/src/crypto/index.ts"],
       "@proton/crypto/lib": ["packages/proton/src/crypto/index.ts"],
       "@proton/crypto/lib/*": ["packages/proton/src/crypto/lib/*"],

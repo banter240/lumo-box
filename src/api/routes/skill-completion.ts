@@ -58,6 +58,8 @@ export interface SkillCompletionOptions {
   /** Aborts the upstream generation when the requesting client disconnects
    * (ESC/stop). Threads to every completion round in this loop. */
   signal?: AbortSignal;
+  /** The client compacted its own history on this request (not a rewind). */
+  clientCompacted?: boolean;
 }
 
 export interface SkillCompletionResult extends ChatResult {
@@ -127,7 +129,9 @@ export async function runSkillCompletionLoop(
       conversationId,
       turns,
       roundProcessor,
-      options,
+      // Only the inbound client view carries the client-compaction signal;
+      // later skill rounds are box-built appends.
+      { ...options, clientCompacted: round === 0 && options.clientCompacted },
     );
 
     const calls = result.clientToolCalls ?? [];

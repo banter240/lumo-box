@@ -786,6 +786,18 @@ describe("fence opener gating", () => {
     expect(allText).not.toContain("user:read");
   });
 
+  it("suppresses a rejected-name tool fence without emitting any text", () => {
+    // Lumo fenced {name:"bash"} while the client advertised bash__run → name
+    // rejected; the old code followed up with a visible "[System] … invalid
+    // JSON" note to the client. Suppress it.
+    const detector = new StreamingToolDetector({ knownToolNames: ["bash__run"] });
+    const { allText, allToolCalls } = processAll(detector, [
+      '```json\n{"name": "bash", "arguments": {"command": "grep -rn \\"x\\" y"}}\n```',
+    ]);
+    expect(allToolCalls).toEqual([]);
+    expect(allText).toBe("");
+  });
+
   it("re-emits a non-tool fence verbatim with its json language tag", () => {
     const detector = new StreamingToolDetector();
     const { allText } = processAll(detector, [

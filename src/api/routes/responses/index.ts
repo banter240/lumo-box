@@ -121,7 +121,10 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         firstUserTurn?.content,
         conversationId,
       );
-      if (!conversationId && isAgentInternalTitleRequest(firstUserTurn?.content)) {
+      if (
+        !conversationId &&
+        isAgentInternalTitleRequest(firstUserTurn?.content)
+      ) {
         logger.debug(
           "Agent-internal title request detected — running stateless",
         );
@@ -163,7 +166,12 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
           : undefined,
       );
 
-      persistInboundTurns(deps, conversationId, turns, projectName);
+      const { turns: outboundTurns, clientCompacted } = persistInboundTurns(
+        deps,
+        conversationId,
+        turns,
+        projectName,
+      );
 
       // ===== STEP 6: Add to queue and process =====
       await handleRequest(
@@ -171,13 +179,14 @@ export function createResponsesRouter(deps: EndpointDependencies): Router {
         res,
         deps,
         request,
-        turns,
+        outboundTurns,
         conversationId,
         request.stream ?? false,
         instructions,
         injectInto,
         augmented.clientTools,
         projectName,
+        clientCompacted,
       );
     } catch (error) {
       respondToRouteError(res, error);

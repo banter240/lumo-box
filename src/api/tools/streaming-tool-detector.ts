@@ -41,6 +41,25 @@ import {
   stripTrailingFenceJunk,
 } from "./extract.js";
 
+/** True when content carries a fenced JSON block that looks like a tool
+ * call ("name" + "arguments") but was not executed in this turn — either
+ * because the JSON is broken or because the tool name was not in the
+ * request's tool list. The completion loop bounces such a turn back to LUMO
+ * with a corrective instruction instead of forwarding a terse system note to
+ * the CLIENT. */
+export function hasUnexecutedToolCallFence(content: string): boolean {
+  if (!content) return false;
+  const fence = /```(?:json)?[ \t]*\r?\n([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  while ((match = fence.exec(content)) !== null) {
+    const cleaned = stripFenceNoise(match[1]);
+    if (/^\s*[\[{]/.test(cleaned) && /"(?:name|arguments)"\s*:/.test(cleaned)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 type DetectorState = "normal" | "in_code_fence" | "in_raw_json";
 
 export interface ProcessResult {
@@ -436,12 +455,14 @@ export class StreamingToolDetector {
         /^\s*[\[{]/.test(this.buffer) &&
         /"(?:name|arguments)"\s*:/.test(this.buffer);
       if (looksLikeCallAttempt) {
+        // Never leak the raw broken JSON, and never emit a terse note as
+        // visible assistant content either: the completion loop bounces the
+        // turn back to Lumo (hasMalformedToolCallFence) so the model re-issues
+        // a valid call. The note used to land in the client's message stream.
         logger.warn(
           { snippet: this.buffer.replace(/\n/g, " ").substring(0, 120) },
-          "[tools] malformed JSON in tool fence — emitting terse note instead of leaking raw body",
+          "[tools] malformed JSON in tool fence — suppressed (bounced by completion loop)",
         );
-        result.textToEmit +=
-          "[System] A tool call block contained invalid JSON and was not executed. Re-issue the call with syntactically valid JSON.";
         this.buffer = "";
         return;
       }

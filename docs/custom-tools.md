@@ -75,9 +75,9 @@ server:
     prefix: "user:"
 ```
 
-### Tool Routing (`customTools.routing`) — legacy only
+### Tool Routing (`customTools.routing`)
 
-How native Proton tools and client tools coexist (legacy mode; native rides both tool families on the request):
+How native Proton tools and client tools coexist. In native mode both families ride the same request (`[...serverTools, ...clientTools]`); in legacy mode the setting is inert.
 
 ```yaml
 server:
@@ -86,9 +86,18 @@ server:
       nativeTools: "auto" # auto | always | never
 ```
 
-- **auto** (default): native tools are advertised only when the request carries **no** custom tools. This avoids the tool-mix-up confusion while keeping web search etc. available for plain chats.
-- **always**: always advertise native tools (pre-fix behavior; can confuse Lumo when both tool families are present).
-- **never**: never advertise native tools — fully deterministic custom-tool-only behavior.
+- **auto** (default): native tools are advertised alongside client tools.
+- **always**: same as auto today (kept for compatibility).
+- **never**: never advertise native tools — deterministic custom-tool-only behavior.
+
+### Desktop tool names (`customTools.desktop`)
+
+Native mode only. The Lumo Desktop advertises its connector tools namespaced as `<connector>__<tool>` (`bash__run`, `filesystem__fs_read`, `filesystem__fs_write`, `filesystem__fs_edit`, `filesystem__fs_search`). Models trained on that surface recognize those names, so the box translates its wire tools to match:
+
+- `aliases: on` (default): client tools `shell`/`read`/`write`/`edit` are advertised as `bash__run`/`filesystem__fs_read`/`filesystem__fs_write`/`filesystem__fs_edit`; inbound calls under those names map back, including snake_case argument repair (`old_string` → `oldString`, …). `off` advertises the client's own names.
+- `filesystem__fs_search` is synthesized automatically whenever the request carries both `glob` and `grep` (routing `mode: "name"` → `glob`, `"content"` → `grep`); there is no separate switch. A client that already sends a tool of that name keeps it untouched unless both targets are present.
+
+Inbound translation is unaffected by `aliases: off`: a desktop reflex name still resolves to the client tool when that tool is part of the request.
 
 ### Reply Recovery (`customTools.recovery`) — legacy only
 

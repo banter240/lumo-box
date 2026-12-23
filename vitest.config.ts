@@ -47,6 +47,7 @@ export default defineConfig({
         "proton/src/utils/mergeUint8Arrays.ts",
       ),
       // Library shims (in shims/ directory)
+      react: resolve(src, "shims/react.ts"),
       "lodash/isNil": resolve(src, "shims/lodash-isNil.ts"),
       // keytar: in-memory stub — tests must never touch the real OS
       // keychain (host-state leaks caused cross-run test failures)

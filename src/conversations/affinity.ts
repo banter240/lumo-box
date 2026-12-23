@@ -16,6 +16,7 @@ import {
   MESSAGE_BUCKETS,
   type MessageBucketName,
 } from "../auth/accounts/plans.js";
+import { BoundedMap } from "../app/bounded-map.js";
 
 /** Bound memory: mirrors RequestQueue.maxQueued — a binding older than
  * the newest AFFINITY_BINDING_LIMIT conversations is disposable
@@ -29,15 +30,9 @@ export interface ConversationBinding extends Record<MessageBucketName, string> {
 }
 
 /** Insertion-ordered LRU: a re-set binding refreshes recency. */
-const bindings = new Map<string, ConversationBinding>();
-
-function trim(): void {
-  while (bindings.size > AFFINITY_BINDING_LIMIT) {
-    const oldest = bindings.keys().next().value;
-    if (oldest === undefined) break;
-    bindings.delete(oldest);
-  }
-}
+const bindings = new BoundedMap<string, ConversationBinding>(
+  AFFINITY_BINDING_LIMIT,
+);
 
 /** First request records both pool slots. Re-binding an existing
  * conversation refreshes recency but keeps the recorded accounts. */
@@ -50,9 +45,7 @@ export function bindConversation(
   for (const b of MESSAGE_BUCKETS) {
     next[b] = existing?.[b] ?? slots[b];
   }
-  bindings.delete(conversationId);
   bindings.set(conversationId, next);
-  trim();
 }
 
 /** Bound accounts for a conversation, if any. Callers validate lazily
@@ -75,7 +68,6 @@ export function migrateBinding(
   const existing = bindings.get(conversationId);
   if (!existing) return;
   existing[bucket] = target;
-  bindings.delete(conversationId);
   bindings.set(conversationId, existing);
 }
 
@@ -99,7 +91,6 @@ export function migrateBindingsFor(
   for (const [id, binding] of bindings) {
     if (binding[bucket] === from) {
       binding[bucket] = to;
-      bindings.delete(id);
       bindings.set(id, binding);
     }
   }

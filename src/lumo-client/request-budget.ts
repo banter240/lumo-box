@@ -1,151 +1,123 @@
 /**
- * Port of the webapp's request budget model (upstream
- * applications/lumo/src/app/llm/requestBudget.ts, requestCalibration.ts and
- * contextLimits.ts — the send path's single source of truth for when to
- * compact and how far).
+ * Box adapter around the vendored upstream budget model
+ * (packages/lumo/src/llm/requestBudget.ts, requestCalibration.ts,
+ * contextLimits.ts — synced from Proton by scripts/upstream/sync.sh).
  *
- * Every size decision on the send path derives from the same RequestBudget,
- * so they cannot disagree: when to compact (usedTokens > inputBudget), how
- * much verbatim tail to keep (keepRecentTokens) and how far to compact
- * (compactionTargetTokens).
- *
- * Token figures are in local-estimate units (~4 chars/token, countTokens):
- * the real window is divided by the conversation's calibration ratio so
- * local estimates can be compared directly — same units as upstream.
+ * Upstream knows the model's window through the modelsStore; the box shim
+ * (packages/lumo/src/services/modelsStore.ts) feeds it from the live Proton
+ * table (src/api/model-windows.ts, MODELS.CONTEXT_WINDOW fallback). Everything
+ * here — reserve formula, budget arithmetic, calibration EMA, overflow
+ * handling — is upstream code, re-exported unchanged.
  */
 
-import { contextWindowFor } from "../api/model-windows.js";
-import { MODELS } from "../app/const.js";
-import { resolveChatModel } from "@lumo/lib/lumo-api-client/core/chat-completions.js";
+import { DEFAULT_CALIBRATION } from "@lumo/llm/requestCalibration.js";
+import { deriveContextLimits, type ContextLimits } from "@lumo/llm/contextLimits.js";
+import {
+  getRequestBudget as upstreamGetRequestBudget,
+  getReservedOutputTokens,
+  resolveRequestBudget as upstreamResolveRequestBudget,
+  type RequestBudget,
+} from "@lumo/llm/requestBudget.js";
+import {
+  getCalibration,
+  parseRequestedTokens,
+  recordOverflow,
+  recordPromptUsage,
+} from "@lumo/llm/requestCalibration.js";
+import { countTokens } from "@lumo/llm/tokenizer.js";
 import type { LumoModelTier } from "./model-tier.js";
+import { logger } from "../app/logger.js";
 
-// ---- Upstream requestBudget.ts constants (verbatim) -----------------------
+export type { ContextLimits, RequestBudget };
+export {
+  DEFAULT_CALIBRATION,
+  countTokens,
+  getCalibration,
+  getReservedOutputTokens,
+  parseRequestedTokens,
+  recordOverflow,
+  recordPromptUsage,
+};
 
-/** Share of the window kept free for the reply. */
-const OUTPUT_RESERVE_RATIO = 0.1;
-const MIN_OUTPUT_RESERVE_TOKENS = 8_000;
-/** Thinking replies spend tens of thousands of tokens before any visible output. */
-const MIN_REASONING_OUTPUT_RESERVE_TOKENS = 25_000;
-/** Never let the reply reservation starve the prompt on small windows. */
-const MAX_OUTPUT_RESERVE_RATIO = 0.25;
+/** A sample may differ from the current calibration by this factor at most.
+ * The backend sometimes books one prompt several times: the same prompt is
+ * seeded as cached hits, so prompt_tokens arrives as 2x or 3x the real size
+ * (observed with multi-round native tool streams). Blending such a sample in
+ * pins the calibration at its 2x clamp and halves the input budget. */
+const MAX_SAMPLE_FACTOR = 1.6;
 
-/** Verbatim recent history kept by compaction, as a share of the input budget. */
-const KEEP_RECENT_RATIO = 0.2;
-/** Size history is compacted down to (summary + recent tail), as a share of the input budget. */
-const COMPACTION_TARGET_RATIO = 0.5;
-
-// ---- Upstream requestCalibration.ts (verbatim, store adapted to Node) -----
-
-export const DEFAULT_CALIBRATION = 1.15;
-const MIN_CALIBRATION = 1;
-const MAX_CALIBRATION = 2;
-/** Weight of a new sample against the running ratio. */
-const SMOOTHING = 0.5;
-/** Applied when an overflow carries no parsable token count. */
-const OVERFLOW_STEP = 1.25;
-
-const ratios = new Map<string, number>();
-
-function clamp(ratio: number): number {
-  return Math.min(MAX_CALIBRATION, Math.max(MIN_CALIBRATION, ratio));
-}
-
-export function getCalibration(conversationId: string | undefined): number {
-  return (conversationId && ratios.get(conversationId)) || DEFAULT_CALIBRATION;
+/**
+ * Normalize a prompt_tokens sample against the conversation's calibration.
+ * When the sample is a near-exact multiple (2x, 3x) of the expected size,
+ * divide it back down: the calibration keeps learning from the real size
+ * instead of discarding the sample or being poisoned by it.
+ */
+export function normalizePromptUsageSample(
+  sample: number,
+  calibration: number,
+): number {
+  const tolerance = calibration * 0.15;
+  for (let multiple = 2; multiple <= 4; multiple++) {
+    const reduced = sample / multiple;
+    if (Math.abs(reduced - calibration) <= tolerance) return reduced;
+  }
+  return sample;
 }
 
 /**
- * Record the backend-reported prompt size of a request we estimated at
- * `estimatedTokens` (EMA like upstream — first sample wins outright, later
- * samples blend 50/50). In-memory only, nothing persisted or reported.
+ * A provider prompt_tokens count with multiplied bookings scaled back down.
+ * Clients size their own context window against this figure, so a 2x/3x
+ * report would make them compact far too early. Unchanged when the count is
+ * not a multiple of the calibrated expectation.
  */
-export function recordPromptUsage(
+export function normalizePromptTokens(
+  promptTokens: number,
+  estimatedTokens: number,
+  calibration: number,
+): number {
+  if (!(estimatedTokens > 0) || !(promptTokens > 0)) return promptTokens;
+  const ratio = promptTokens / estimatedTokens;
+  const sample = normalizePromptUsageSample(ratio, calibration);
+  return sample === ratio ? promptTokens : Math.round(sample * estimatedTokens);
+}
+
+/**
+ * Upstream recordPromptUsage (EMA + clamp) with provider-side normalization:
+ * multiplied samples are scaled back to the real size before blending; a
+ * sample that is still far above the calibration is dropped. Returns whether
+ * the sample was recorded.
+ */
+export function recordCalibratedPromptUsage(
   conversationId: string,
   estimatedTokens: number,
   promptTokens: number,
-): void {
-  if (!(estimatedTokens > 0) || !(promptTokens > 0)) return;
-  const sample = promptTokens / estimatedTokens;
-  const current = ratios.get(conversationId);
-  ratios.set(
-    conversationId,
-    clamp(
-      current === undefined
-        ? sample
-        : current * (1 - SMOOTHING) + sample * SMOOTHING,
-    ),
-  );
-}
-
-/**
- * Parse the prompt size from an upstream overflow message, e.g. vLLM's
- * "…maximum context length is 131072 tokens. However, you requested 140000
- * tokens (139000 in the messages, 1000 in the completion)". The "in the
- * messages" figure is the prompt alone; without it, "requested" is the
- * closest available.
- */
-export function parseRequestedTokens(
-  upstreamMessage: string | undefined,
-): number | undefined {
-  if (!upstreamMessage) return undefined;
-  const match =
-    /(\d+)\s+in the messages/i.exec(upstreamMessage) ??
-    /requested\s+(\d+)\s+tokens/i.exec(upstreamMessage);
-  const value = match ? Number(match[1]) : NaN;
-  return Number.isFinite(value) && value > 0 ? value : undefined;
-}
-
-/**
- * Record that a request we estimated at `estimatedTokens` overflowed. Uses the
- * real size when the upstream message carries it, otherwise steps the ratio
- * up so the retry is smaller.
- */
-export function recordOverflow(
-  conversationId: string,
-  estimatedTokens: number,
-  upstreamMessage?: string,
-): void {
-  const requested = parseRequestedTokens(upstreamMessage);
+): boolean {
+  if (!(estimatedTokens > 0) || !(promptTokens > 0)) return false;
   const current = getCalibration(conversationId);
-  if (requested && estimatedTokens > 0) {
-    ratios.set(conversationId, clamp(Math.max(current, requested / estimatedTokens)));
-    return;
+  const normalized = normalizePromptTokens(
+    promptTokens,
+    estimatedTokens,
+    current,
+  );
+  const sample = normalized / estimatedTokens;
+  if (sample > current * MAX_SAMPLE_FACTOR) {
+    logger.warn(
+      {
+        conversationId,
+        estimatedTokens,
+        promptTokens,
+        sample: Number((promptTokens / estimatedTokens).toFixed(3)),
+        calibration: Number(current.toFixed(3)),
+      },
+      "Calibration sample rejected: prompt_tokens far above the local estimate",
+    );
+    return false;
   }
-  ratios.set(conversationId, clamp(current * OVERFLOW_STEP));
+  recordPromptUsage(conversationId, estimatedTokens, normalized);
+  return true;
 }
 
-/** Test hook: reset calibration state. */
-export function __resetCalibrationForTest(): void {
-  ratios.clear();
-}
-
-// ---- Upstream requestBudget.ts (verbatim model) ---------------------------
-
-export type RequestBudget = {
-  /** Model `max_context_length`, in real tokens. */
-  window: number;
-  /** Real tokens kept free for the reply (reasoning + visible output). */
-  reservedOutput: number;
-  calibration: number;
-  /** Largest request, in estimate units, that still leaves `reservedOutput` free. */
-  inputBudget: number;
-  /** Verbatim tail compaction preserves. */
-  keepRecentTokens: number;
-  /** Summary + tail size compaction aims for, leaving room for files and growth. */
-  compactionTargetTokens: number;
-};
-
-export function getReservedOutputTokens(
-  window: number,
-  reasoning: boolean,
-): number {
-  const floor = reasoning
-    ? MIN_REASONING_OUTPUT_RESERVE_TOKENS
-    : MIN_OUTPUT_RESERVE_TOKENS;
-  const reserve = Math.max(window * OUTPUT_RESERVE_RATIO, floor);
-  return Math.round(Math.min(reserve, window * MAX_OUTPUT_RESERVE_RATIO));
-}
-
+/** Budget from a raw model window (real tokens) — box/test entry point. */
 export function getRequestBudget({
   window,
   reasoning = false,
@@ -155,25 +127,14 @@ export function getRequestBudget({
   reasoning?: boolean;
   calibration?: number;
 }): RequestBudget {
-  const reservedOutput = getReservedOutputTokens(window, reasoning);
-  const inputBudget = Math.max(1, Math.floor((window - reservedOutput) / calibration));
-  return {
-    window,
-    reservedOutput,
+  return upstreamGetRequestBudget({
+    limits: deriveContextLimits(window),
+    reasoning,
     calibration,
-    inputBudget,
-    keepRecentTokens: Math.round(inputBudget * KEEP_RECENT_RATIO),
-    compactionTargetTokens: Math.round(inputBudget * COMPACTION_TARGET_RATIO),
-  };
+  });
 }
 
-/**
- * Budget for a send, from the model tier and the conversation's calibration.
- * Upstream resolves the window through modelsStore/max_context_length; we use
- * the live Proton table (model-windows.ts) with the MODELS.CONTEXT_WINDOW
- * constant as fallback — the webapp's deriveContextLimits ratios do not apply
- * beyond the window itself.
- */
+/** Upstream parity: tier -> model id -> window (modelsStore shim) -> budget. */
 export function resolveRequestBudget({
   modelTier,
   reasoning,
@@ -183,16 +144,9 @@ export function resolveRequestBudget({
   reasoning?: boolean;
   conversationId?: string;
 }): RequestBudget {
-  const modelId = resolveChatModel(modelTier ?? "auto");
-  const window = contextWindowFor(modelId, MODELS.CONTEXT_WINDOW);
-  return getRequestBudget({
-    window,
+  return upstreamResolveRequestBudget({
+    modelTier: modelTier ?? "auto",
     reasoning: !!reasoning,
-    calibration: getCalibration(conversationId),
+    conversationId,
   });
-}
-
-/** Count text tokens the way the webapp does (countTokens, ~4 chars/token). */
-export function countTokens(text: string): number {
-  return Math.ceil(text.length / 4);
 }

@@ -9,7 +9,7 @@ import { logger } from "../../app/logger.js";
 import { contentForLog } from "../../app/log-content.js";
 import { StreamingToolDetector } from "./streaming-tool-detector.js";
 import type { ToolSignature } from "./prefix.js";
-import { generateCallId } from "./call-id.js";
+import { generateCallId, isSyntheticCallId } from "./call-id.js";
 import type { ToolWireTranslation } from "./wire-translation.js";
 import type { ParsedToolCall } from "./types.js";
 import type { OpenAIToolCall } from "../types.js";
@@ -50,9 +50,13 @@ export function createStreamingToolProcessor(
   // The detector must also execute WIRE names (desktop aliases, agent_skill)
   // with the extra wire names; the translation then maps each detected call
   // back into client space before it is emitted.
+  // knownToolNames may already include the wire aliases; dedupe so the
+  // "detector on" log does not list every tool twice.
   const mergedKnownNames = [
-    ...(knownToolNames ?? []),
-    ...(wireTranslation?.knownToolNames ?? []),
+    ...new Set([
+      ...(knownToolNames ?? []),
+      ...(wireTranslation?.knownToolNames ?? []),
+    ]),
   ];
   if (!hasCustomTools) {
     logger.info(
@@ -74,7 +78,18 @@ export function createStreamingToolProcessor(
       const tc = wireTranslation
         ? wireTranslation.resolveCall(detected)
         : detected;
-      const callId = generateCallId(tc.name, true);
+      // Preserve the model's own call id when the frame carried one (upstream
+      // parity, client-tools.ts PendingClientToolCall.id): Desktop replays
+      // {id,name,arguments} verbatim, and Proton's tool bookkeeping pairs
+      // results against that id. Minting a synthetic id here (previous
+      // behaviour) dropped the pairing key — the replayed history then
+      // described calls the server could not associate with its issued ids.
+      // Synthetic ids themselves are still excluded from the wire content
+      // (nativeToolCallContent) because Lumo never issued them.
+      const callId =
+        tc.id && !isSyntheticCallId(tc.id)
+          ? tc.id
+          : generateCallId(tc.name, true);
       toolCallsEmitted.push({
         id: callId,
         type: "function",

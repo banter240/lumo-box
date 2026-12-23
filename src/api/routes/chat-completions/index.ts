@@ -70,7 +70,11 @@ import {
   sendInvalidRequest,
   respondToRouteError,
 } from "../../error-handler.js";
-import { attachSseDiagnostics, streamDebug } from "../../../app/stream-debug.js";
+import {
+  attachSseDiagnostics,
+  streamDebug,
+} from "../../../app/stream-debug.js";
+import { errorMessage } from "../../../app/errors.js";
 
 export function createChatCompletionsRouter(
   deps: EndpointDependencies,
@@ -136,7 +140,6 @@ export function createChatCompletionsRouter(
         );
       }
 
-      // Validate request
       if (!Array.isArray(request.messages) || request.messages.length === 0) {
         return sendInvalidRequest(
           res,
@@ -148,7 +151,6 @@ export function createChatCompletionsRouter(
 
       request.messages = flattenAndTrackClientTools(request.messages);
 
-      // Get the last user message
       const lastUserMessage = [...request.messages]
         .reverse()
         .find(isUserishMessage);
@@ -175,10 +177,9 @@ export function createChatCompletionsRouter(
         );
       }
 
-      // ===== Convert messages to Lumo turns =====
       const turns = await convertOpenAIChatMessages(request.messages);
 
-      // ===== Resolve the conversation (see resolveRouteConversation) =====
+      // See resolveRouteConversation.
       const firstUserTurn = turns.find((t) => t.role === "user");
       const conversationId = resolveRouteConversation(
         typeof request.user === "string" ? request.user : undefined,
@@ -194,7 +195,7 @@ export function createChatCompletionsRouter(
         );
       }
 
-      // ===== Build instructions (injected in LumoClient, not persisted) =====
+      // Instructions are injected in LumoClient, not persisted.
       const systemContent = extractSystemMessage(request.messages);
       let jsonFormat;
       try {
@@ -202,7 +203,7 @@ export function createChatCompletionsRouter(
       } catch (error) {
         return sendInvalidRequest(
           res,
-          error instanceof Error ? error.message : "Invalid response_format",
+          errorMessage(error, "Invalid response_format"),
           "response_format",
           "invalid_response_format",
         );
@@ -229,21 +230,26 @@ export function createChatCompletionsRouter(
       );
       const { tools: effectiveTools, instructions, injectInto } = augmented;
 
-      persistInboundTurns(deps, conversationId, turns);
+      const { turns: outboundTurns, clientCompacted } = persistInboundTurns(
+        deps,
+        conversationId,
+        turns,
+      );
 
-      // Add to queue and process
       await handleChatRequest(
         req,
         res,
         deps,
         request,
-        turns,
+        outboundTurns,
         conversationId,
         request.stream ?? false,
         instructions,
         injectInto,
         effectiveTools,
         augmented.clientTools,
+        undefined,
+        clientCompacted,
       );
     } catch (error) {
       respondToRouteError(res, error, { req });
@@ -266,6 +272,7 @@ async function handleChatRequest(
   effectiveTools?: OpenAIChatRequest["tools"],
   clientTools?: FunctionTool[],
   projectName?: string,
+  clientCompacted = false,
 ): Promise<void> {
   const id = generateChatCompletionId();
   const created = nowEpoch();
@@ -343,7 +350,6 @@ async function handleChatRequest(
 
   let processor = newProcessor();
 
-  // Check for command before calling Lumo
   const commandResult = await tryExecuteCommand(turns, ctx.commandContext);
   if (commandResult) {
     accumulatedText = commandResult.response;
@@ -382,6 +388,7 @@ async function handleChatRequest(
               projectName,
               streamText: null,
               signal,
+              clientCompacted,
             },
           );
           if (surfaceThinking && !streaming && result.reasoning) {
@@ -409,7 +416,7 @@ async function handleChatRequest(
               emitter.emitToolCallDelta(tc.id, tc.function.name, parsedArgs);
             }
           }
-          usage = toOpenAIChatUsage(result.usage);
+          usage = toOpenAIChatUsage(result.usage, result.clientPromptTokens);
           finishState = result.finishState;
           return result.finishState ?? "stop";
         },

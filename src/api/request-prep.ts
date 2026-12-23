@@ -37,6 +37,10 @@ import {
 } from "./tools/tool-choice.js";
 import { normalizeClientTools } from "../proton/client-tools-normalize.js";
 import {
+  DESKTOP_ALIASED_FROM,
+  desktopAliasedFrom,
+} from "./tools/desktop-tool-alias.js";
+import {
   NEW_CONVERSATION_TITLE,
   type ConversationId,
 } from "../conversations/types.js";
@@ -44,6 +48,7 @@ import type {
   ConversationStore,
   FallbackStore,
 } from "../conversations/index.js";
+import type { MessageForStore as MessageForStoreView } from "../conversations/types.js";
 import {
   CODE_MODE_EXECUTOR_DESCRIPTION_ADDON,
   CODE_MODE_HINT_INSTRUCTION,
@@ -51,6 +56,17 @@ import {
   hasCodeModeExecutor,
 } from "./tools/code-mode-hint.js";
 import { getTerseConfig } from "../app/config.js";
+import {
+  diagnoseContinuation,
+  logContinuationDiagnosis,
+  healContinuation,
+} from "../conversations/history-heal.js";
+import {
+  classifyClientHistoryChange,
+  noteClientCompactionState,
+} from "../lumo-client/client-compaction.js";
+import { isCompactionSummaryRequest } from "../lumo-client/compaction-formats.js";
+import { dropCompactionCheckpoint } from "../lumo-client/compaction-checkpoint.js";
 import type { EndpointDependencies, OpenAITool } from "./types.js";
 import type { Turn } from "../lumo-client/index.js";
 import {
@@ -410,6 +426,12 @@ export function prepareToolsAndInstructions(
           description: tool.function.description ?? "",
           parameters: tool.function.parameters as
             Record<string, unknown> | undefined,
+          // Provenance for the desktop alias reverse map (desktop-tool-alias.ts):
+          // survives the rebuild so reverse-map building can tell a renamed
+          // tool from a client tool that genuinely bears a desktop wire name.
+          ...(desktopAliasedFrom(tool) !== undefined
+            ? { [DESKTOP_ALIASED_FROM]: desktopAliasedFrom(tool) }
+            : {}),
         },
       })),
     };
@@ -541,24 +563,88 @@ export function storeForRequest(
   return store;
 }
 
+export type PersistedInboundTurns = {
+  /** Turns to forward upstream (always the incoming client view). */
+  turns: Turn[];
+  /** True only when the client compacted its own history (rewound handles
+   * are not compaction). Drives box-side advanced compaction. */
+  clientCompacted: boolean;
+};
+
 export function persistInboundTurns(
   deps: EndpointDependencies,
   conversationId: ConversationId | undefined,
   turns: Turn[],
   projectName?: string,
-): void {
+): PersistedInboundTurns {
   const store = storeForRequest(deps, projectName);
+  // A compaction-summary request is an agent-internal helper call (like title
+  // generation): the client replaces its history afterwards and never replays
+  // this prompt or its reply. Recording either would poison the store.
+  if (conversationId && isCompactionSummaryRequest(turns)) {
+    return { turns, clientCompacted: false };
+  }
   if (conversationId && store && turns.length > 0) {
+    // Stage A (always on): classify the client history against the store.
+    // Stage B only classifies the divergence (logs/metrics) — the outbound
+    // turns stay the client view (wire continuity).
+    const outbound = turns;
+    let clientCompacted = false;
+    try {
+      const stored = store.getMessages(conversationId);
+      const messageView: MessageForStoreView[] = turns.map((t) => ({
+        role: t.role as MessageForStoreView["role"],
+        content: t.content,
+      }));
+      // Client compacted its own history (cleared tool results / summary
+      // turn) or rewound it: replace the stored view instead of appending
+      // another full copy — otherwise the store grows monotonically while
+      // the client stubs, and diagnostics keep refusing the client's valid
+      // view. A rewind is not a compaction, so it never triggers box-side
+      // summary compaction.
+      const change = classifyClientHistoryChange(conversationId, turns);
+      clientCompacted = change === "compaction";
+      if (change !== "none") {
+        // A fresh client compaction or rewind starts a new history era: the
+        // box's old summary describes turns that are gone or rewritten.
+        dropCompactionCheckpoint(conversationId);
+      }
+      if (change !== "none" && typeof store.delete === "function") {
+        store.delete(conversationId);
+        logger.info(
+          { conversationId, messageCount: turns.length, change },
+          change === "rewind"
+            ? "Client-side rewind detected — store reset to client view; client view forwarded as-is"
+            : "Client-side compaction detected — store reset to client view; client view forwarded as-is",
+        );
+      } else {
+        const diagnosis = diagnoseContinuation(messageView, stored);
+        logContinuationDiagnosis(conversationId, diagnosis);
+        if (!diagnosis.valid) healContinuation(messageView, stored);
+      }
+    } catch (error) {
+      // Diagnosis is observational — never fail the request on it.
+      logger.debug(
+        { conversationId, error },
+        "[history-heal] diagnosis skipped (store read failed)",
+      );
+    }
+
     store.appendMessages(conversationId, turns);
+    noteClientCompactionState(conversationId, turns);
     logger.debug(
       { conversationId, messageCount: turns.length, projectName },
       "Persisted conversation messages",
     );
-    return;
+    // NOTE: "stub-normalized" and "store-ahead-forwarded" only classify the
+    // divergence (logs/metrics) — the returned turns are always the incoming
+    // client view (wire continuity).
+    return { turns: outbound, clientCompacted };
   }
   if (!conversationId) {
     getMetrics()?.messagesTotal.inc({ role: "user" });
   }
+  return { turns, clientCompacted: false };
 }
 
 export function isDebugLogging(): boolean {

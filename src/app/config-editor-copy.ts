@@ -11,7 +11,6 @@ import {
   ENUMS,
   GITHUB,
   PORTS,
-  TOKEN_ESTIMATE,
   UPDATES,
 } from "./const.js";
 import { LUMO_MODEL_TIERS } from "../lumo-client/model-tier.js";
@@ -87,6 +86,73 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Prometheus /metrics endpoint and runtime counters.",
   },
   {
+    id: "pacing",
+    title: "Pacing",
+    parent: "server",
+    blurb: "Human-like request spacing: jitter, pauses, bursts, backoff.",
+  },
+  {
+    id: "pacingGeneral",
+    title: "Spacing",
+    parent: "pacing",
+    blurb: "Base interval, reply floor and random jitter around every request.",
+  },
+  {
+    id: "pacingBurst",
+    title: "Burst",
+    parent: "pacing",
+    blurb: "Active back-and-forth vs. resuming after idle.",
+  },
+  {
+    id: "pacingLongPause",
+    title: "Long pause",
+    parent: "pacing",
+    blurb: 'Rare "got distracted" pause before a request.',
+  },
+  {
+    id: "pacingReading",
+    title: "Reading pause",
+    parent: "pacing",
+    blurb: "Wait as if skimming the previous reply.",
+  },
+  {
+    id: "pacingTyping",
+    title: "Typing pause",
+    parent: "pacing",
+    blurb: "Wait as if typing the outgoing message.",
+  },
+  {
+    id: "pacingProcessing",
+    title: "Processing pause",
+    parent: "pacing",
+    blurb: "Short pause for machine-fed turns (bounces, tool results).",
+  },
+  {
+    id: "pacingIdentity",
+    title: "Identity switch",
+    parent: "pacing",
+    blurb: "Delay before the first request on a just-activated account.",
+  },
+  {
+    id: "pacingThrottle",
+    title: "Throttle & retry",
+    parent: "pacing",
+    blurb: "Reaction to upstream throttling and 429/5xx backoff.",
+  },
+  {
+    id: "pacingNoise",
+    title: "Randomness",
+    parent: "pacing",
+    blurb: "Wobble on the computed wait and the enforced interval.",
+  },
+  {
+    id: "compaction",
+    title: "Compaction",
+    parent: "server",
+    blurb:
+      "Shrink what goes up to Lumo: stub old tool results, summarize older history when needed.",
+  },
+  {
     id: "webapp",
     title: "Lumo Web App",
     blurb:
@@ -110,7 +176,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     title: "Connectors",
     blurb:
       "Tool backends (filesystem, bash, browser) for the web app AND the CLI. Off by default.",
-    group: "Setup",
+    parent: "webapp",
   },
   {
     id: "connectorsFilesystem",
@@ -141,18 +207,6 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     title: "General",
     parent: "skills",
     blurb: "Enable skills and how often they refresh.",
-  },
-  {
-    id: "pacing",
-    title: "Pacing",
-    parent: "server",
-    blurb: "Human-like request spacing: jitter, pauses, bursts, backoff.",
-  },
-  {
-    id: "compaction",
-    title: "Compaction",
-    parent: "server",
-    blurb: "Stub old tool results in re-sent histories. Off by default.",
   },
   // Daily use
   {
@@ -340,12 +394,6 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "One JSON line per Proton API call, no auth headers.",
   },
   {
-    id: "expertCompaction",
-    title: "Token Estimation",
-    parent: "expert",
-    blurb: "Compaction token estimate factor for OpenCode sessions.",
-  },
-  {
     id: "expertExecutors",
     title: "CLI Executors",
     parent: "expert",
@@ -402,12 +450,11 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Chars of a coached reply held back before streaming resumes. 0 streams everything live; bounce-worthy openings may reach the client first.",
     examples: sample("2000"),
   },
-  // repeatWarnThreshold removed with the repeat-guard (2026-12).
   "server.customTools.mode": {
     label: "Tool transport",
     hint: "legacy = tool JSON in a prompt code block (proven). native = real function calling via the request tools array.",
     more: "Legacy teaches the model the JSON-block protocol by injecting instructions and parses calls back out of the reply — works everywhere. Native sends the client tools as structured function tools on the chat request (upstream clientTools support) and receives structured tool_calls back: no protocol prompt, no heuristics. Requires the Lumo backend to accept client function tools; flip back to legacy if Proton changes the wire format.",
-    choices: ["native", "legacy"],
+    choices: ENUMS.CUSTOM_TOOL_MODES,
   },
   "server.customTools.native.toolPin": {
     label: "Native tool pin",
@@ -421,21 +468,15 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.customTools.routing.nativeTools": {
     label: "Native tool routing",
-    hint: "auto = hide native tools when custom tools are active. Leave on auto.",
-    more: `auto hides Lumo's native tools (web search etc.) whenever a client sends custom tools — mixing both confuses Lumo into announcing instead of calling. always forces native tools on (pre-fix behavior, useful for debugging). never disables them entirely.`,
-    choices: ["auto", "always", "never"],
+    hint: "auto = native tools ride along with custom tools. never = never advertise native tools.",
+    more: `auto (default) and always both advertise Lumo's native tools (web search etc.) alongside client tools on the same request. never disables them entirely. Legacy mode ignores this (routing there is decided by the legacy prompt path).`,
+    choices: ENUMS.NATIVE_TOOLS,
   },
   "server.customTools.desktop.aliases": {
     label: "Desktop tool names",
-    hint: "Advertise OpenCode tools under the Lumo Desktop wire names (bash__run, filesystem__fs_read, ...).",
-    more: "The Lumo Desktop advertises its connector tools as <connector>__<tool> (bash__run, filesystem__fs_read/fs_write/fs_edit). Models trained on the desktop surface recognize those names; OpenCode speaks shell/read/write/edit. On: rename outbound and map back inbound (native mode only). Off: the outbound advertisement speaks pure OpenCode names — flip it to measure which works better. Inbound is unchanged either way: a desktop reflex name (bash__run, …) still resolves to shell/read/write/edit when that client tool is part of the request, so a model trained on the desktop surface never produces a dead call. Legacy mode is never affected.",
-    choices: ["on", "off"],
-  },
-  "server.customTools.desktop.fsSearch": {
-    label: "Desktop fs_search tool",
-    hint: "Synthesize filesystem__fs_search (desktop's unified search) and route it to glob/grep by mode.",
-    more: "The desktop has one search tool (filesystem__fs_search: query/root/mode) while OpenCode has glob+grep. auto: advertise fs_search whenever glob and grep are both in the request, route mode 'name' to glob and 'content' to grep. off: never synthesize. Native mode only.",
-    choices: ["auto", "on", "off"],
+    hint: "Advertise client tools under the Lumo Desktop wire names (bash__run, filesystem__fs_read, ...).",
+    more: "The Lumo Desktop advertises its connector tools as <connector>__<tool> (bash__run, filesystem__fs_read/fs_write/fs_edit). Models trained on the desktop surface recognize those names; a client speaks shell/read/write/edit. On: rename outbound and map back inbound (native mode only). Off: the outbound advertisement keeps the client's own names — flip it to measure which works better. Inbound is unchanged either way: a desktop reflex name (bash__run, …) still resolves to shell/read/write/edit when that client tool is part of the request, so a model trained on the desktop surface never produces a dead call. Inbound translation of filesystem__fs_search to glob/grep happens whenever both are offered (no separate switch). Legacy mode is never affected.",
+    choices: ENUMS.ON_OFF,
   },
   "auth.method": {
     label: "Sign-in method",
@@ -470,19 +511,33 @@ const COPY: Record<string, FieldCopy> = {
     label: "Failover on quota",
     hint: "Auto-activate the next stored account when upstream says quota exhausted.",
   },
-  "auth.multiAccount.strategy": {
-    label: "Failover strategy",
-    hint: "Which account a quota failover picks. sequential = roster order; balanced = the fullest account, so the roster wears down evenly.",
-    choices: ["sequential", "balanced"],
+  "auth.multiAccount.strategies": {
+    label: "Failover strategies",
+    hint: "Strategy per model bucket (lite / max). sequential = roster order with failback home; balanced = drain all accounts together.",
+    more: "Each model pool can run its own strategy. Sequential walks the roster in manifest order and returns home once the primary recovers; balanced keeps all accounts wearing down evenly by switching on turn ends. Only active under routing: bucket — routing: account is sequential for everything.",
+  },
+  "auth.multiAccount.strategies.lite": {
+    label: "Lite pool strategy",
+    hint: "Strategy for lite models. sequential = roster order; balanced = fullest account, draining evenly.",
+    choices: ENUMS.ROUTING_STRATEGIES,
+  },
+  "auth.multiAccount.strategies.max": {
+    label: "Max pool strategy",
+    hint: "Strategy for max models. sequential = roster order; balanced = fullest account, draining evenly.",
+    choices: ENUMS.ROUTING_STRATEGIES,
   },
   "auth.multiAccount.routing": {
     label: "Account routing",
-    hint: "How the box picks the account behind a request. account (default): one active account serves everything; quota walls, rebalancing and recovery swap the whole account, exactly as before. bucket (per-tier routing): the lite and max model pools each keep their own serving account — a lite-model storm fails only lite traffic over to another account while max stays where it is. Conversations stay pinned to one account per model pool until that pool truly walls, so Proton never sees one chat continued from two accounts. Requires auth.multiAccount.enabled: per-tier pools need stored accounts.",
-    choices: ["account", "bucket"],
+    hint: "How the box picks the account behind a request. account: one active account serves everything — sequential for every tier (quota walls swap the whole account). bucket (per-tier routing): the lite and max model pools each keep their own serving account and their own strategy (strategies.lite / strategies.max) — a lite-model storm fails only lite traffic over to another account while max stays where it is. Conversations stay pinned to one account per model pool until that pool truly walls, so Proton never sees one chat continued from two accounts. Requires auth.multiAccount.enabled: per-tier pools need stored accounts.",
+    choices: ENUMS.ROUTING_MODES,
   },
   "auth.multiAccount.balanceThreshold": {
     label: "Balance threshold",
-    hint: "Under strategy = balanced: minimum remaining-quota lead (messages) another account needs before it takes over after a turn.",
+    hint: "Under strategy = balanced (either pool): minimum remaining-quota lead (messages) another account needs before it takes over after a turn.",
+  },
+  "auth.multiAccount.balanceBreakThreshold": {
+    label: "Balance break threshold",
+    hint: "Under strategy = balanced (either pool): a remaining-quota lead at/above this (messages) overrides both the queue-idle gate and the anti-ping-pong hold, so even a continuously busy box switches instead of camping on one account.",
   },
   "auth.multiAccount.refreshInactive": {
     label: "Refresh inactive accounts",
@@ -624,7 +679,7 @@ const COPY: Record<string, FieldCopy> = {
     label: "Release channel",
     hint: `stable (default) = ${GITHUB.STABLE_BRANCH} / GitHub latest + GHCR :${DOCKER_UPDATE.STABLE_TAG}. dev = prereleases + GHCR :${DOCKER_UPDATE.DEV_TAG}.`,
     more: `Each channel is its own track. stable/main = latest GitHub release (not -dev). dev = newest prerelease. Switching to an older main build is a downgrade — config and the vault may not load. After a switch, set BOX_IMAGE in .env to :${DOCKER_UPDATE.STABLE_TAG} or :${DOCKER_UPDATE.DEV_TAG} so compose does not roll back.`,
-    choices: ["stable", "dev"],
+    choices: ENUMS.UPDATE_CHANNELS,
     examples: [
       { label: "Example 1 — main / stable", value: "stable" },
       { label: "Example 2 — moving dev", value: "dev" },
@@ -688,13 +743,13 @@ const COPY: Record<string, FieldCopy> = {
     label: "Read policy",
     hint: "auto_approve runs fs_read and fs_search without asking.",
     more: "Desktop vocabulary (ToolPolicy in connector_state.rs): auto_approve / ask / disable.",
-    choices: ["auto_approve", "ask", "disable"],
+    choices: ENUMS.TOOL_POLICIES,
   },
   "connectors.filesystem.write": {
     label: "Write policy",
     hint: "auto_approve runs fs_write and fs_edit without asking.",
     more: "Defaults to disable: writing files on the host should always be an explicit decision.",
-    choices: ["auto_approve", "ask", "disable"],
+    choices: ENUMS.TOOL_POLICIES,
   },
   "connectors.bash.enabled": {
     label: "Bash connector",
@@ -705,7 +760,7 @@ const COPY: Record<string, FieldCopy> = {
     label: "Bash policy",
     hint: "auto_approve runs bash__run without asking, ask shows an approval card.",
     more: "Executes arbitrary shell commands — keep ask or disable unless you have a reason.",
-    choices: ["auto_approve", "ask", "disable"],
+    choices: ENUMS.TOOL_POLICIES,
   },
   "connectors.approvals.timeoutSec": {
     label: "Approval timeout (seconds)",
@@ -759,13 +814,13 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.apiPort": {
     label: "Plain-HTTP API port",
-    hint: "Port of the plain-HTTP listener. 3004 matches the published Docker port. 0 = off. Needs a restart.",
-    more: "The Docker compose publishes 3004 permanently; 0 keeps it dead (nothing listens). Non-Docker users pick any free port. Opened only while the main listener serves https.",
+    hint: `Port of the plain-HTTP listener. ${PORTS.PLAIN_API} matches the published Docker port. 0 = off. Needs a restart.`,
+    more: `The Docker compose publishes ${PORTS.PLAIN_API} permanently; 0 keeps it dead (nothing listens). Non-Docker users pick any free port. Opened only while the main listener serves https.`,
   },
   "server.tls.enabled": {
     label: "TLS (https)",
     hint: "auto = https when other devices can reach the box; on/off force it.",
-    choices: ["auto", "on", "off"],
+    choices: ENUMS.TLS_MODES,
     more: "The web app encrypts end-to-end in the browser with WebCrypto, which only exists in secure contexts (https or localhost): plain http on a LAN IP shows its Unsupported-browser page on every remote device. auto (default) serves https only when the listen host is not loopback, so local CLI/API clients keep using http://localhost. With no cert files configured, a self-signed certificate is generated on first start — browsers ask once to proceed. Needs a restart.",
   },
   "server.tls.certFile": {
@@ -793,7 +848,7 @@ const COPY: Record<string, FieldCopy> = {
     label: "Pacing concurrency mode",
     hint: "How SIMULTANEOUS callers share the pace budget: staggered queues them one interval apart; parallel lets each pay only its own human pause.",
     more: "parallel fits agent fan-outs (several subagents firing at once): every agent costs one pace, not its queue position times the interval. staggered spreads dispatches strictly and is the safer default against traffic-pattern detection. Not a capacity limit — see Parallel completions in Server > General.",
-    choices: ["staggered", "parallel"],
+    choices: ENUMS.CONCURRENCY,
   },
   "server.apiModelName": {
     label: "Default model name (cosmetic)",
@@ -883,23 +938,23 @@ const COPY: Record<string, FieldCopy> = {
     label: "Minimum delay after a reply (ms)",
     hint: "Hard floor between the reply/tool result arriving and the next dispatch, measured from now.",
     more: "The dispatch-to-dispatch interval is already satisfied after a long thinking phase (e.g. 30s), so an instant tool round would fire right after the reply lands. This floor never lets the next request go out sooner than this after the reply arrived. 0 = off.",
-    examples: sample("1000"),
+    examples: sample("400"),
   },
   "server.pacing.userTurnGapMs": {
     label: "User message gap (ms)",
     hint: "Minimum gap between the user's own messages (a prompt, a queued message).",
-    more: "User turns pay only this gap plus the jitter — no reading/typing/long-pause simulation, because the user drives the timing. The very first dispatch of a lane (new chat, box start) pays nothing at all. 0 = no extra gap.",
+    more: "User turns pay this gap plus jitter, the simulated reading/typing pauses and the rare long pause. The very first dispatch of a lane (new chat, box start) pays nothing at all. 0 = no extra gap.",
     examples: sample("2000"),
   },
   "server.pacing.minJitterMs": {
     label: "Jitter minimum (ms)",
-    hint: "Lower bound of the random extra delay before each request.",
+    hint: "Lower bound of the random extra delay for human and title requests. Machine turns skip jitter.",
     examples: sample("250"),
   },
   "server.pacing.maxJitterMs": {
     label: "Jitter maximum (ms)",
-    hint: "Upper bound of the random extra delay before each request.",
-    examples: sample("2000"),
+    hint: "Upper bound of the random extra delay for human and title requests.",
+    examples: sample("1500"),
   },
   "server.pacing.jitterSkew": {
     label: "Jitter skew",
@@ -910,17 +965,17 @@ const COPY: Record<string, FieldCopy> = {
     label: "Long-pause chance",
     hint: 'Probability that a request waits out a rare "got distracted" pause before going out.',
     more: "0 = never, 0.05 = roughly one in twenty requests waits between Long-pause min and max. Turn down if agent sessions feel stuck.",
-    examples: sample("0.05"),
+    examples: sample("0.02"),
   },
   "server.pacing.longPauseMinMs": {
     label: "Long-pause minimum (ms)",
     hint: "Lower bound of the rare distraction pause.",
-    examples: sample("15000"),
+    examples: sample("3000"),
   },
   "server.pacing.longPauseMaxMs": {
     label: "Long-pause maximum (ms)",
     hint: "Upper bound of the rare distraction pause.",
-    examples: sample("60000"),
+    examples: sample("8000"),
   },
   "server.pacing.readingPause.enabled": {
     label: "Simulated reading pause",
@@ -930,12 +985,12 @@ const COPY: Record<string, FieldCopy> = {
   "server.pacing.readingPause.charsPerSec": {
     label: "Reading speed (chars/sec)",
     hint: "Simulated skimming speed for the reading pause.",
-    examples: sample("120"),
+    examples: sample("150"),
   },
   "server.pacing.readingPause.maxMs": {
     label: "Reading pause cap (ms)",
     hint: "Maximum time the simulated reading pause can add.",
-    examples: sample("8000"),
+    examples: sample("1500"),
   },
   "server.pacing.typingPause.enabled": {
     label: "Simulated typing pause",
@@ -949,13 +1004,13 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.pacing.processingPause.enabled": {
     label: "Processing pause",
-    hint: "Machine-fed turns (bounces, tool-result continuations) get a short random pause instead of a typing pause.",
-    more: 'Nobody types a bounce instruction or a tool-result blob, so a typing pause would correlate wait time perfectly with tool-output size. These turns still pay a short uniform "glance and react" pause so their gaps are not unpaced.',
+    hint: "Machine-fed turns (bounces, tool-result continuations) get a short random pause instead of jitter and a typing pause.",
+    more: 'Nobody types a bounce instruction or a tool-result blob, so the human simulation is skipped for these turns. They pay only a short uniform "glance and react" pause; the interval and reply floors still apply.',
   },
   "server.pacing.processingPause.minMs": {
     label: "Processing pause min (ms)",
     hint: "Lower bound of the pause before bounce/tool-continuation requests.",
-    examples: sample("500"),
+    examples: sample("300"),
   },
   "server.pacing.identitySwitch.enabled": {
     label: "Cross-identity switch delay",
@@ -965,22 +1020,22 @@ const COPY: Record<string, FieldCopy> = {
   "server.pacing.identitySwitch.minMs": {
     label: "Identity switch delay min (ms)",
     hint: "Lower bound of the randomized first-request wait after an identity change.",
-    examples: sample("3000"),
+    examples: sample("1500"),
   },
   "server.pacing.identitySwitch.maxMs": {
     label: "Identity switch delay max (ms)",
     hint: "Upper bound of the randomized first-request wait after an identity change.",
-    examples: sample("8000"),
+    examples: sample("4000"),
   },
   "server.pacing.processingPause.maxMs": {
     label: "Processing pause max (ms)",
     hint: "Upper bound of the pause before bounce/tool-continuation requests.",
-    examples: sample("2500"),
+    examples: sample("600"),
   },
   "server.pacing.typingPause.maxMs": {
     label: "Typing pause cap (ms)",
     hint: "Maximum time the simulated typing pause can add.",
-    examples: sample("10000"),
+    examples: sample("1500"),
   },
   "server.pacing.burst.enabled": {
     label: "Burst-aware spacing",
@@ -995,13 +1050,13 @@ const COPY: Record<string, FieldCopy> = {
   "server.pacing.burst.activeIntervalMs": {
     label: "Active-burst minimum interval",
     hint: "Minimum spacing between consecutive requests inside an active burst (ms).",
-    more: "Agent tool rounds dispatch back-to-back; this floor keeps each round at least this far apart (dispatch-to-dispatch). Thinking latency is usually far longer, so the floor only bites on fast back-to-back turns. Default 1500 (raised from 400 after the 2026-12-18 upstream throttles).",
-    examples: sample("1500"),
+    more: "Agent tool rounds dispatch back-to-back; this floor keeps each round at least this far apart (dispatch-to-dispatch). Thinking latency is usually far longer, so the floor only bites on fast back-to-back turns.",
+    examples: sample("600"),
   },
   "server.pacing.burst.resumeDelayMs": {
     label: "Burst resume delay (ms)",
     hint: "Extra wait before the first request after a burst ended.",
-    examples: sample("4000"),
+    examples: sample("1500"),
   },
   "server.pacing.retry.maxAttempts": {
     label: "Retry attempts",
@@ -1065,6 +1120,11 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Tool results shorter than this are left alone; a stub saves nothing there.",
     examples: sample("1000"),
   },
+  "server.compaction.advanced.enabled": {
+    label: "Advanced compaction",
+    hint: "Summarize the older history when stubbing alone cannot keep the prompt small.",
+    more: "Runs the upstream compaction engine (clear tool results, drop tool pairs, LLM summary) on the request copy right after a client-side compaction that left more than the compaction target behind, and at the hard input-budget wall. The recent tail stays verbatim; nothing persisted or synced is touched. On by default.",
+  },
   "server.terse.enabled": {
     label: "Terse replies",
     hint: "Append a short instruction that keeps replies concise, saving tokens. On by default.",
@@ -1073,7 +1133,7 @@ const COPY: Record<string, FieldCopy> = {
   "server.terse.appliesTo": {
     label: "Apply to",
     hint: "agentic = only when the client brings its own tools (agents like OpenCode); their many turns burn the output cap. no-system = only when the client sends no system prompt (voice assistants, scripts, our CLI). always = every request (may conflict with client verbosity rules).",
-    choices: ["agentic", "no-system", "always"],
+    choices: ENUMS.TERSE_APPLIES_TO,
   },
   "server.terse.prompt": {
     label: "Terse instruction",
@@ -1104,22 +1164,11 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Honor tools from HA, OpenCode, etc. Off ignores client tools.",
     more: "On: tools from the client are forwarded (OpenCode, HA, etc.) and Lumo can trigger those actions. Off: client tools are stripped. Native Proton tools are separate toggles above.",
   },
-  "server.promptTokenEstimation": {
-    label: "Token estimation (Beta)",
-    hint: "Falls back to an estimate for OpenCode compaction when a usage chunk carries no real prompt_tokens. Proton usually reports them now.",
-    more: `auto is ${TOKEN_ESTIMATE.NAIVE_BYTES_PER_TOKEN} bytes/token scaled by ${TOKEN_ESTIMATE.AUTO_CALIBRATION} (the calibrated Lumo baseline; 1.0 here equals the previously recommended 0.3 on the old scale). Factor 1.0 is that value. off: prompt_tokens=0 when no real value exists. A number is a raw chars-per-token divisor without ${TOKEN_ESTIMATE.AUTO_CALIBRATION}.`,
-    choices: ["auto", "off"],
-  },
-  "server.promptTokenEstimationFactor": {
-    label: "Token estimation factor (Beta)",
-    hint: "Multiplier on the auto estimate. 1.0 = the calibrated default, below 1 counts fewer tokens, above 1 counts more.",
-    more: "Only used when Token estimation is auto. 0.9 = 90% of the estimate (compaction later). 1.1 = 110% (compaction sooner). 1.0 matches the compaction timing previously achieved with 0.3 on the old (x1.45) scale.",
-  },
   "server.clientType": {
     label: "Lumo client type",
     hint: "Identity sent as lumo.client_type on chat completions. lumo_desktop mirrors the desktop shell, frontend a plain browser.",
     more: "The upstream builder reports lumo_desktop inside the desktop shell and frontend in a browser; headers stay web-lumo either way. Switch to frontend if server-side treatment of desktop clients (quota category, prompt expectations) looks different in logs.",
-    choices: ["frontend", "lumo_desktop", "lumo_mail"],
+    choices: ENUMS.CLIENT_TYPES,
   },
   "server.customTools.prefix": {
     label: "Custom tool prefix",
@@ -1312,384 +1361,10 @@ const PREFIX_COPY: Array<[string, FieldCopy]> = [
   ],
 ];
 
-/** Child path → parent + values that make the child visible. Serializable for the browser. */
-export interface FieldDependency {
-  parent: string;
-  showValues: unknown[];
-}
-
-export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
-  // Multi-account: the knobs only make sense with the feature on —
-  // collapsed away in the (default) single-account world.
-  "auth.multiAccount.maxAccounts": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.failoverOnQuota": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.strategy": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.routing": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.balanceThreshold": {
-    parent: "auth.multiAccount.strategy",
-    showValues: ["balanced"],
-  },
-  "auth.multiAccount.refreshInactive": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.resumeLitePercent": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.resumeMaxPercent": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.resumeImagesPercent": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.reprobe.intervalMs": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.reprobe.idleMinutesMin": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.reprobe.idleMinutesMax": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-  "auth.multiAccount.reprobe.idlePollMinutes": {
-    parent: "auth.multiAccount.enabled",
-    showValues: [true],
-  },
-
-  "conversations.enableSync": {
-    parent: "auth.method",
-    showValues: ["login"],
-  },
-  "conversations.projectName": {
-    parent: "conversations.enableSync",
-    showValues: [true],
-  },
-  "server.apiHttp.enabled": {
-    parent: "server.tls.enabled",
-    showValues: ["auto", "on"],
-  },
-  "server.apiPort": {
-    parent: "server.apiHttp.enabled",
-    showValues: [true],
-  },
-  // Cert files are read only when TLS is actually on; "auto" counts —
-  // the typical Docker host is non-loopback, where auto serves https.
-  "server.tls.certFile": {
-    parent: "server.tls.enabled",
-    showValues: ["auto", "on"],
-  },
-  "server.tls.keyFile": {
-    parent: "server.tls.enabled",
-    showValues: ["auto", "on"],
-  },
-  "server.customTools.prefix": {
-    parent: "server.customTools.enabled",
-    showValues: [true],
-  },
-  // Tool-transport worlds: the mode toggle gates each world's fields.
-  // Legacy settings appear only in legacy mode, native only in native mode.
-  // injectInto is legacy-only: native always injects as a system message
-  // (resolveInjectInto in request-prep.ts) — hiding the toggle avoids
-  // suggesting a knob that does nothing in the default (native) world.
-  "server.instructions.injectInto": {
-    parent: "server.customTools.mode",
-    showValues: ["legacy"],
-  },
-  "server.customTools.modules.homeAssistant.enabled": {
-    parent: "server.customTools.mode",
-    showValues: ["legacy"],
-  },
-  "server.customTools.modules.homeAssistant.prompt": {
-    parent: "server.customTools.modules.homeAssistant.enabled",
-    showValues: [true],
-  },
-  "server.customTools.recovery.bounceDanglingColon": {
-    parent: "server.customTools.mode",
-    showValues: ["legacy"],
-  },
-  "server.customTools.recovery.bounceNarration": {
-    parent: "server.customTools.mode",
-    showValues: ["legacy"],
-  },
-  "server.customTools.recovery.bounceBlankReply": {
-    parent: "server.customTools.mode",
-    showValues: ["legacy"],
-  },
-  "server.customTools.recovery.danglingColonMaxLength": {
-    parent: "server.customTools.mode",
-    showValues: ["legacy"],
-  },
-  "server.customTools.recovery.danglingColonLastLineMaxLength": {
-    parent: "server.customTools.mode",
-    showValues: ["legacy"],
-  },
-  "server.customTools.recovery.holdWindowChars": {
-    parent: "server.customTools.mode",
-    showValues: ["legacy"],
-  },
-  "server.customTools.routing.nativeTools": {
-    parent: "server.customTools.mode",
-    showValues: ["legacy"],
-  },
-  "server.customTools.native.toolPin": {
-    parent: "server.customTools.mode",
-    showValues: ["native"],
-  },
-  "server.customTools.native.instructions.modules.homeAssistant.enabled": {
-    parent: "server.customTools.mode",
-    showValues: ["native"],
-  },
-  "server.customTools.native.instructions.modules.homeAssistant.prompt": {
-    parent:
-      "server.customTools.native.instructions.modules.homeAssistant.enabled",
-    showValues: [true],
-  },
-
-  "connectors.filesystem.roots": {
-    parent: "connectors.filesystem.enabled",
-    showValues: [true],
-  },
-  "connectors.filesystem.read": {
-    parent: "connectors.filesystem.enabled",
-    showValues: [true],
-  },
-  "connectors.filesystem.write": {
-    parent: "connectors.filesystem.enabled",
-    showValues: [true],
-  },
-
-  "connectors.bash.policy": {
-    parent: "connectors.bash.enabled",
-    showValues: [true],
-  },
-  // No single-parent gate fits: approvals also fire for the CLI tool loop
-  // and skill scripts, not just the web app (registry.ts consumers).
-  // "connectors.approvals.timeoutSec": { parent: "webapp.enabled", showValues: [true] },
-  "skills.syncIntervalSec": {
-    parent: "skills.enabled",
-    showValues: [true],
-  },
-  "webapp.schedules.enabled": {
-    parent: "webapp.enabled",
-    showValues: [true],
-  },
-  "webapp.upstream": { parent: "webapp.enabled", showValues: [true] },
-  "webapp.hostRewrite": { parent: "webapp.enabled", showValues: [true] },
-  "webapp.schedules.maxConcurrency": {
-    parent: "webapp.schedules.enabled",
-    showValues: [true],
-  },
-  "server.compaction.keepRecentTurns": {
-    parent: "server.compaction.enabled",
-    showValues: [true],
-  },
-  "server.compaction.minToolResultChars": {
-    parent: "server.compaction.enabled",
-    showValues: [true],
-  },
-  "server.metrics.collectDefaultMetrics": {
-    parent: "server.metrics.enabled",
-    showValues: [true],
-  },
-  "server.metrics.prefix": {
-    parent: "server.metrics.enabled",
-    showValues: [true],
-  },
-  "server.promptTokenEstimationFactor": {
-    parent: "server.promptTokenEstimation",
-    showValues: ["auto"],
-  },
-  "commands.wakeword": { parent: "commands.enabled", showValues: [true] },
-  "test.mock.scenario": { parent: "test.mock.enabled", showValues: [true] },
-  "auth.autoRefresh.intervalHours": {
-    parent: "auth.autoRefresh.enabled",
-    showValues: [true],
-  },
-  "auth.autoRefresh.onError": {
-    parent: "auth.autoRefresh.enabled",
-    showValues: [true],
-  },
-  "server.pacing.minIntervalMs": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.minJitterMs": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.maxJitterMs": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.jitterSkew": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.longPauseChance": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.longPauseMinMs": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.longPauseMaxMs": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.readingPause.charsPerSec": {
-    parent: "server.pacing.readingPause.enabled",
-    showValues: [true],
-  },
-  "server.pacing.readingPause.maxMs": {
-    parent: "server.pacing.readingPause.enabled",
-    showValues: [true],
-  },
-  "server.pacing.typingPause.charsPerSec": {
-    parent: "server.pacing.typingPause.enabled",
-    showValues: [true],
-  },
-  "server.pacing.typingPause.maxMs": {
-    parent: "server.pacing.typingPause.enabled",
-    showValues: [true],
-  },
-  "server.pacing.processingPause.minMs": {
-    parent: "server.pacing.processingPause.enabled",
-    showValues: [true],
-  },
-  "server.pacing.processingPause.maxMs": {
-    parent: "server.pacing.processingPause.enabled",
-    showValues: [true],
-  },
-  "server.pacing.burst.gapMs": {
-    parent: "server.pacing.burst.enabled",
-    showValues: [true],
-  },
-  "server.pacing.burst.activeIntervalMs": {
-    parent: "server.pacing.burst.enabled",
-    showValues: [true],
-  },
-  "server.pacing.burst.resumeDelayMs": {
-    parent: "server.pacing.burst.enabled",
-    showValues: [true],
-  },
-  // Retry backoff runs unconditionally (pacer.ts computeRetryDelay has no
-  // enabled check; postWithRetry reads it regardless of pacing.enabled).
-  "server.pacing.noise.speedJitterFraction": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.noise.skipReadingChance": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.noise.skipTypingChance": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.noise.sigma": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.noise.intervalJitterFraction": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.readingPause.enabled": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.typingPause.enabled": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.processingPause.enabled": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.burst.enabled": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.pacing.concurrency": {
-    parent: "server.pacing.enabled",
-    showValues: [true],
-  },
-  "server.terse.appliesTo": {
-    parent: "server.terse.enabled",
-    showValues: [true],
-  },
-  "server.terse.prompt": {
-    parent: "server.terse.enabled",
-    showValues: [true],
-  },
-  "server.imageToolsLoopCap": {
-    parent: "server.enableImageTools",
-    showValues: [true],
-  },
-  "server.imagesDelivery": {
-    parent: "server.enableImageTools",
-    showValues: [true],
-  },
-  // No cli.imageToolsLoopCap exists — the CLI has no runaway-loop guard
-  // knob; the server cap covers stateless lanes.
-  "cli.localActions.executors.bash": {
-    parent: "cli.localActions.enabled",
-    showValues: [true],
-  },
-  "cli.localActions.executors.python": {
-    parent: "cli.localActions.enabled",
-    showValues: [true],
-  },
-  "cli.localActions.executors.sh": {
-    parent: "cli.localActions.enabled",
-    showValues: [true],
-  },
-  // filePath only on the file-target branch (logger.ts getTransport).
-  "log.filePath": { parent: "log.target", showValues: ["file"] },
-  "cli.log.filePath": { parent: "cli.log.target", showValues: ["file"] },
-  // databasePath feeds the primary store only; with the fallback store on
-  // (default) the polyfill never loads (conversations/init.ts).
-  "conversations.databasePath": {
-    parent: "conversations.useFallbackStore",
-    showValues: [false],
-  },
-  "cli.localActions.fileReads.enabled": {
-    parent: "cli.localActions.enabled",
-    showValues: [true],
-  },
-  "cli.localActions.fileReads.maxFileSize": {
-    parent: "cli.localActions.fileReads.enabled",
-    showValues: [true],
-  },
-  "updates.channel": { parent: "updates.enabled", showValues: [true] },
-  "updates.repository": { parent: "updates.enabled", showValues: [true] },
-  "updates.checkIntervalHours": {
-    parent: "updates.enabled",
-    showValues: [true],
-  },
-  "updates.autoApply": { parent: "updates.enabled", showValues: [true] },
-  "updates.dockerSocket": { parent: "updates.enabled", showValues: [true] },
-  "updates.githubToken": { parent: "updates.enabled", showValues: [true] },
-};
+export {
+  FIELD_DEPENDENCIES,
+  type FieldDependency,
+} from "./config-editor-deps.js";
 
 const DEFAULT_HINT = "See config.defaults.yaml and docs/config.md.";
 
@@ -1840,7 +1515,27 @@ export function fieldCategory(path: string): string {
   if (path.startsWith("conversations.")) return "chatStorage";
   if (path.startsWith("auth.multiAccount.")) return "authGeneral";
   if (path.startsWith("auth.autoRefresh.")) return "refresh";
-  if (path.startsWith("server.pacing.")) return "pacing";
+  if (path.startsWith("server.pacing.burst.")) return "pacingBurst";
+  if (path.startsWith("server.pacing.identitySwitch.")) return "pacingIdentity";
+  if (path.startsWith("server.pacing.readingPause.")) return "pacingReading";
+  if (path.startsWith("server.pacing.typingPause.")) return "pacingTyping";
+  if (path.startsWith("server.pacing.processingPause."))
+    return "pacingProcessing";
+  if (
+    path.startsWith("server.pacing.retry.") ||
+    path === "server.pacing.throttleCooldownMs"
+  )
+    return "pacingThrottle";
+  if (
+    path === "server.pacing.longPauseChance" ||
+    path === "server.pacing.longPauseMinMs" ||
+    path === "server.pacing.longPauseMaxMs"
+  )
+    return "pacingLongPause";
+  if (path === "server.pacing.noise.skipReadingChance") return "pacingReading";
+  if (path === "server.pacing.noise.skipTypingChance") return "pacingTyping";
+  if (path.startsWith("server.pacing.noise.")) return "pacingNoise";
+  if (path.startsWith("server.pacing.")) return "pacingGeneral";
 
   // Expert internals — things a normal user should never need to touch.
   if (path.startsWith("auth.vault.")) return "expertVault";
@@ -1852,8 +1547,6 @@ export function fieldCategory(path: string): string {
     return "expertTemplates";
   if (path === "server.instructions.replacePatterns") return "promptsGeneral";
   if (path === "log.dumpApiPath") return "expertDump";
-  if (path.startsWith("server.promptTokenEstimation"))
-    return "expertCompaction";
 
   if (path.startsWith("cli.instructions.")) return "cliPrompts";
   if (path.startsWith("cli.localActions.executors.")) return "expertExecutors";

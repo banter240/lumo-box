@@ -142,11 +142,7 @@ export type { LumoModelTier };
 
 /** Terminal states of a completion; maps to OpenAI finish_reason. */
 export type FinishState =
-  | "stop"
-  | "length"
-  | "content_filter"
-  | "limit_reached"
-  | "server_throttled";
+  "stop" | "length" | "content_filter" | "limit_reached" | "server_throttled";
 
 /**
  * Usage/limit info from the chat/completions `usage` SSE chunk.
@@ -230,6 +226,12 @@ export interface LumoClientOptions {
    * account is paced as its own human identity. Undefined = default
    * lane (classic single-active behavior). */
   pacerLane?: string;
+  /** The client compacted its own history on this request (not a rewind).
+   * Lets advanced compaction run earlier when the client's result is still
+   * heavier than the compaction target. */
+  clientCompacted?: boolean;
+  /** Internal: set on the single retry after a context-length overflow. */
+  overflowRetried?: boolean;
 }
 
 /** Result from a chat request. */
@@ -240,6 +242,9 @@ export interface ChatResult {
   reasoning?: string;
   /** Usage/limit metadata from the final `usage` chunk */
   usage?: LumoUsage;
+  /** prompt_tokens for clients, multiplied provider bookings scaled back
+   * (normalizePromptTokens); falls back to usage.prompt_tokens when absent. */
+  clientPromptTokens?: number;
   /** Generated conversation title (for new conversations) */
   title?: string;
   /** Whether the native tool call failed server-side (tool_result contained error) */

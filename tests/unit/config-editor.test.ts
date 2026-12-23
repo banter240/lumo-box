@@ -93,9 +93,6 @@ describe("walkConfigFields", () => {
     expect(fieldCategory("cli.localActions.executors.python")).toBe(
       "expertExecutors",
     );
-    expect(fieldCategory("server.promptTokenEstimationFactor")).toBe(
-      "expertCompaction",
-    );
   });
 
   it("renders base prompts above drop-in modules regardless of YAML position", () => {

@@ -254,8 +254,9 @@ persistence (`persistInboundTurns`), project-space routing, and title-request de
    shim also maps delete-space 2501 responses to 404 and triggers space reconciliation
    (`src/conversations/space-reconcile.ts`).
 6. The SSE stream is parsed and re-emitted as OpenAI chunks; the final `usage` chunk feeds
-   the request-budget calibration (`request-budget.ts`, EMA/div-1.15 model) that drives
-   compaction and advertised context windows.
+   the request-budget calibration (upstream llm/requestCalibration.ts: EMA
+   over the real/estimate ratio, clamped 1–2) that drives compaction and
+   advertised context windows.
 
 ### 3.3 Identity mapping — every wire element
 
@@ -305,7 +306,9 @@ sync failure must never kill the bridge process (see commit `27a5820`).
 
 - Upstream `stream_options.include_usage` yields a final usage chunk; lumo-box uses
   `prompt_tokens` to calibrate the per-conversation request budget (reserve 10%, floor 8k,
-  reasoning 25k, cap 25%; EMA 0.5, divide-by-1.15 calibration — `request-budget.ts`),
+  every request through `src/lumo-client/request-budget.ts` (thin adapter over the
+  vendored upstream `llm/requestBudget.ts` / `requestCalibration.ts`; the old
+  box-local EMA-0.5/div-1.15 formula is gone);
   which in turn drives cache-stable monotone compaction and the advertised window
   (`/v1/models` reports `inputBudget - 1k` so agents compact roughly where the web app
   would).

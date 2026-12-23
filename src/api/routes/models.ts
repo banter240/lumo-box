@@ -29,6 +29,12 @@ function modelCard(id: string) {
     // would compact at, minus a small margin for interop (OpenCode keeps
     // its own reserve on top).
     context_window: Math.max(1_000, budget.inputBudget - 1_000),
+    // The RAW window under the key OpenAI-style clients (and Lumo Code's
+    // parse_models) actually read. Without it the CLI falls back to its
+    // DEFAULT_WINDOW (128k) and triggers compaction at 85% of that — far
+    // below the real 262k window, which is what drives the compaction
+    // ping-pong loop.
+    max_context_length: rawWindow,
     max_tokens: MODELS.MAX_OUTPUT_TOKENS,
   };
 }

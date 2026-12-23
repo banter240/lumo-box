@@ -10,18 +10,36 @@ import {
   getCalibration,
   getRequestBudget,
   getReservedOutputTokens,
+  normalizePromptTokens,
   parseRequestedTokens,
+  recordCalibratedPromptUsage,
   recordOverflow,
   recordPromptUsage,
   resolveRequestBudget,
-  __resetCalibrationForTest,
 } from "../../src/lumo-client/request-budget.js";
-import { compactTurns } from "../../src/lumo-client/compaction.js";
+import {
+  compactTurns,
+  shouldRunSummaryCompaction,
+} from "../../src/lumo-client/compaction.js";
+import {
+  buildCheckpointCandidate,
+  dropCompactionCheckpoint,
+  getReusableCompaction,
+  storeCompactionCheckpoint,
+  __resetCompactionCheckpointsForTest,
+} from "../../src/lumo-client/compaction-checkpoint.js";
+import { getCompactionConfig } from "../../src/app/config.js";
 import {
   Role,
   TOOL_RESULT_PREFIX,
   type Turn,
 } from "../../src/lumo-client/types.js";
+
+const user = (content: string): Turn => ({ role: Role.User, content });
+const assistant = (content: string): Turn => ({
+  role: Role.Assistant,
+  content,
+});
 
 vi.mock("../../src/app/config.js", async (importOriginal) => ({
   ...(await importOriginal()),
@@ -29,6 +47,7 @@ vi.mock("../../src/app/config.js", async (importOriginal) => ({
     enabled: true,
     keepRecentTurns: 3,
     minToolResultChars: 1000,
+    advanced: { enabled: true },
   })),
 }));
 
@@ -78,10 +97,10 @@ describe("request budget model (upstream requestBudget.ts parity)", () => {
 });
 
 describe("calibration (upstream requestCalibration.ts parity)", () => {
-  beforeEach(() => __resetCalibrationForTest());
-
+  // Calibration is upstream module state without a reset hook; each test uses
+  // its own conversation ids.
   it("starts at the default and blends samples EMA-style", () => {
-    expect(getCalibration("c1")).toBe(DEFAULT_CALIBRATION);
+    expect(getCalibration("fresh")).toBe(DEFAULT_CALIBRATION);
     recordPromptUsage("c1", 100, 150);
     // First sample wins outright
     expect(getCalibration("c1")).toBeCloseTo(1.5);
@@ -91,10 +110,10 @@ describe("calibration (upstream requestCalibration.ts parity)", () => {
   });
 
   it("clamps to [1, 2]", () => {
-    recordPromptUsage("c1", 100, 1_000);
-    expect(getCalibration("c1")).toBe(2);
-    recordPromptUsage("c2", 1_000, 100);
-    expect(getCalibration("c2")).toBe(1);
+    recordPromptUsage("clamp-high", 100, 1_000);
+    expect(getCalibration("clamp-high")).toBe(2);
+    recordPromptUsage("clamp-low", 1_000, 100);
+    expect(getCalibration("clamp-low")).toBe(1);
   });
 
   it("parses vLLM overflow messages", () => {
@@ -103,30 +122,239 @@ describe("calibration (upstream requestCalibration.ts parity)", () => {
         "maximum context length is 131072 tokens. However, you requested 140000 tokens (139000 in the messages, 1000 in the completion)",
       ),
     ).toBe(139_000);
-    expect(
-      parseRequestedTokens("you requested 500 tokens somewhere"),
-    ).toBe(500);
+    expect(parseRequestedTokens("you requested 500 tokens somewhere")).toBe(
+      500,
+    );
     expect(parseRequestedTokens("no numbers here")).toBeUndefined();
   });
 
   it("records overflow with the real figure when present, else steps ×1.25", () => {
-    recordOverflow("c1", 100, "requested 140000 tokens (139000 in the messages)");
-    expect(getCalibration("c1")).toBe(2); // clamped from 1390
-    recordOverflow("c2", 100);
-    expect(getCalibration("c2")).toBeCloseTo(DEFAULT_CALIBRATION * 1.25);
+    recordOverflow(
+      "ov-real",
+      100,
+      "requested 140000 tokens (139000 in the messages)",
+    );
+    expect(getCalibration("ov-real")).toBe(2); // clamped from 1390
+    recordOverflow("ov-step", 100);
+    expect(getCalibration("ov-step")).toBeCloseTo(DEFAULT_CALIBRATION * 1.25);
   });
 
   it("raises the calibration across overflow samples monotonically", () => {
-    const before = getCalibration("c1");
-    recordOverflow("c1", 100, undefined);
-    const after = getCalibration("c1");
+    recordOverflow("ov-mono", 100, undefined);
+    const before = getCalibration("ov-mono");
+    recordOverflow("ov-mono", 100, undefined);
+    const after = getCalibration("ov-mono");
     expect(after).toBeGreaterThanOrEqual(before);
   });
 });
 
-describe("budget-driven compaction", () => {
-  beforeEach(() => __resetCalibrationForTest());
+describe("calibration outlier guard", () => {
+  it("scales multiplied prompt_tokens back down and keeps learning", () => {
+    expect(recordCalibratedPromptUsage("guard-ok", 100_000, 113_000)).toBe(
+      true,
+    );
+    expect(getCalibration("guard-ok")).toBeCloseTo(1.13);
+    // Backend books the same prompt 3x: normalized to 1.13, not blended at 3.39.
+    expect(recordCalibratedPromptUsage("guard-ok", 100_000, 339_000)).toBe(
+      true,
+    );
+    expect(getCalibration("guard-ok")).toBeCloseTo(1.13);
+    // A 2x sample with slight growth still moves the calibration a little.
+    expect(recordCalibratedPromptUsage("guard-ok", 100_000, 240_000)).toBe(
+      true,
+    );
+    expect(getCalibration("guard-ok")).toBeGreaterThan(1.13);
+    expect(getCalibration("guard-ok")).toBeLessThan(1.4);
+  });
 
+  it("scales multiplied prompt_tokens for clients, leaves real ones alone", () => {
+    expect(normalizePromptTokens(339_000, 100_000, 1.13)).toBe(113_000);
+    expect(normalizePromptTokens(226_000, 100_000, 1.13)).toBe(113_000);
+    expect(normalizePromptTokens(113_000, 100_000, 1.13)).toBe(113_000);
+    // Not a near-exact multiple: untouched, including the original number.
+    expect(normalizePromptTokens(150_000, 100_000, 1.13)).toBe(150_000);
+    expect(normalizePromptTokens(0, 100_000, 1.13)).toBe(0);
+  });
+
+  it("drops a sample that stays implausible after normalization", () => {
+    expect(recordCalibratedPromptUsage("guard-drop", 100_000, 115_000)).toBe(
+      true,
+    );
+    expect(recordCalibratedPromptUsage("guard-drop", 100_000, 280_000)).toBe(
+      false,
+    );
+    expect(getCalibration("guard-drop")).toBeCloseTo(1.15);
+  });
+});
+
+describe("summary compaction trigger (advanced compaction)", () => {
+  const budget = getRequestBudget({ window: 200_000 });
+
+  it("runs at the hard wall even with advanced compaction off", () => {
+    vi.mocked(getCompactionConfig).mockReturnValueOnce({
+      enabled: true,
+      keepRecentTurns: 3,
+      minToolResultChars: 1000,
+      advanced: { enabled: false },
+    });
+    expect(shouldRunSummaryCompaction(budget.inputBudget - 1, budget)).toBe(
+      false,
+    );
+    expect(shouldRunSummaryCompaction(budget.inputBudget + 1, budget)).toBe(
+      true,
+    );
+  });
+
+  it("never compacts ahead of the client below the hard wall", () => {
+    // Only two triggers exist: the hard wall and a fresh client compaction
+    // that left more than the target behind. A nearly full prompt without
+    // either stays untouched — the client owns its own trigger.
+    vi.mocked(getCompactionConfig).mockReturnValueOnce({
+      enabled: true,
+      keepRecentTurns: 3,
+      minToolResultChars: 1000,
+      advanced: { enabled: true },
+    });
+    expect(shouldRunSummaryCompaction(budget.inputBudget - 1, budget)).toBe(
+      false,
+    );
+    expect(
+      shouldRunSummaryCompaction(budget.inputBudget - 1, budget, {
+        clientCompacted: false,
+      }),
+    ).toBe(false);
+    expect(shouldRunSummaryCompaction(budget.inputBudget + 1, budget)).toBe(
+      true,
+    );
+  });
+
+  it("triggers right after a client compaction left more than the target", () => {
+    vi.mocked(getCompactionConfig).mockReturnValueOnce({
+      enabled: true,
+      keepRecentTurns: 3,
+      minToolResultChars: 1000,
+      advanced: { enabled: true },
+    });
+    expect(
+      shouldRunSummaryCompaction(budget.compactionTargetTokens + 1, budget, {
+        clientCompacted: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRunSummaryCompaction(budget.compactionTargetTokens + 1, budget, {
+        clientCompacted: true,
+      }),
+    ).toBe(true);
+    // Not worth summarizing when the client result already fits the target.
+    expect(
+      shouldRunSummaryCompaction(budget.compactionTargetTokens - 1, budget, {
+        clientCompacted: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("does not re-trigger below the hard wall while a checkpoint is reused", () => {
+    vi.mocked(getCompactionConfig).mockReturnValueOnce({
+      enabled: true,
+      keepRecentTurns: 3,
+      minToolResultChars: 1000,
+      advanced: { enabled: true },
+    });
+    // A reused checkpoint is already compacted; without a fresh client
+    // compaction only the hard wall may trigger again.
+    expect(
+      shouldRunSummaryCompaction(budget.inputBudget - 1, budget, {
+        clientCompacted: false,
+      }),
+    ).toBe(false);
+    expect(shouldRunSummaryCompaction(budget.inputBudget + 1, budget)).toBe(
+      true,
+    );
+    expect(
+      shouldRunSummaryCompaction(budget.compactionTargetTokens + 1, budget, {
+        clientCompacted: true,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("compaction checkpoint", () => {
+  it("reuses the summary while the client keeps appending", () => {
+    __resetCompactionCheckpointsForTest();
+    const history: Turn[] = [user("a"), assistant("b"), user("c")];
+    const summary: Turn = { role: Role.System, content: "SUMMARY" };
+    storeCompactionCheckpoint("cp1", history, summary, 2);
+    expect(getReusableCompaction("cp1", history)).toEqual({
+      summaryTurn: summary,
+      keptStart: 2,
+    });
+    const grown = [...history, assistant("d"), user("e")];
+    expect(getReusableCompaction("cp1", grown)).toEqual({
+      summaryTurn: summary,
+      keptStart: 2,
+    });
+  });
+
+  it("drops the checkpoint when the client rewrites its history", () => {
+    __resetCompactionCheckpointsForTest();
+    const history: Turn[] = [user("a"), assistant("b"), user("c")];
+    storeCompactionCheckpoint(
+      "cp2",
+      history,
+      { role: Role.System, content: "S" },
+      2,
+    );
+    const rewritten: Turn[] = [user("a"), assistant("changed"), user("c")];
+    expect(getReusableCompaction("cp2", rewritten)).toBeUndefined();
+  });
+
+  it("forgets the checkpoint explicitly on a client compaction or rewind", () => {
+    __resetCompactionCheckpointsForTest();
+    const history: Turn[] = [user("a"), assistant("b"), user("c")];
+    storeCompactionCheckpoint(
+      "cp3",
+      history,
+      { role: Role.System, content: "S" },
+      2,
+    );
+    dropCompactionCheckpoint("cp3");
+    expect(getReusableCompaction("cp3", history)).toBeUndefined();
+  });
+
+  it("builds the reused candidate from the stubbed tail, not the raw turns", () => {
+    const summary: Turn = { role: Role.System, content: "SUMMARY" };
+    const raw: Turn[] = [
+      longResult("old", 40_000),
+      assistant("done"),
+      textTurn("go on"),
+      textTurn("now"),
+    ];
+    const compressed: Turn[] = [
+      {
+        ...raw[0],
+        content: `${raw[0].content.split("\n")[0]}\n[output of 40030 chars omitted by compaction]`,
+      },
+      raw[1],
+      raw[2],
+      raw[3],
+    ];
+    const candidate = buildCheckpointCandidate(summary, 2, compressed, raw);
+    expect(candidate[0]).toBe(summary);
+    // Tail starts at keptStart=2 and keeps the stubbed view's indices.
+    expect(candidate[1]).toBe(raw[2]);
+    expect(candidate[2]).toBe(raw[3]);
+    // A shorter compressed copy (boundary cut applied) falls back to raw.
+    const fallback = buildCheckpointCandidate(
+      summary,
+      2,
+      compressed.slice(1),
+      raw,
+    );
+    expect(fallback[1]).toBe(raw[2]);
+  });
+});
+
+describe("budget-driven compaction", () => {
   it("returns turns untouched when under the input budget", () => {
     const turns = [longResult("bash", 5_000), textTurn("next please")];
     const budget = getRequestBudget({ window: 200_000 });

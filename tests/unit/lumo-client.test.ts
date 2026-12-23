@@ -183,11 +183,7 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
       completion_tokens: 2,
       applied_limit_category: "max",
       model: "lumo-max",
-      prompt_tokens: estimatePromptTokens(
-        bytes,
-        getServerConfig().promptTokenEstimation,
-        getServerConfig().promptTokenEstimationFactor ?? 1.0,
-      ),
+      prompt_tokens: estimatePromptTokens(bytes),
     });
   });
 
@@ -380,6 +376,80 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     });
   });
 
+  describe("reactive overflow retry", () => {
+    const overflow = {
+      object: "CompletionChunk",
+      model: "lumo-max",
+      choices: [{ index: 0, delta: {} }],
+      error: {
+        message: "This model's maximum context length is 131072 tokens.",
+        code: "context_length_exceeded",
+      },
+    };
+
+    it("compacts and retries once when overflow hits before any output", async () => {
+      let calls = 0;
+      const { client, api } = makeClient(() => {
+        calls++;
+        return calls === 1 ? [overflow] : [cc({ content: "recovered" })];
+      });
+      const res = await client.chatWithHistory(
+        [{ role: Role.User, content: "hi" }],
+        undefined,
+        { conversationId: "conv-reactive-1" },
+      );
+      expect(api).toHaveBeenCalledTimes(2);
+      expect(res.finishState).toBe("stop");
+      expect(res.message.content).toBe("recovered");
+    });
+
+    it("retries once when the overflow arrives as HTTP 400 before the stream", async () => {
+      let calls = 0;
+      const api = vi.fn(async () => {
+        calls++;
+        if (calls === 1) {
+          throw Object.assign(
+            new Error("This model's maximum context length is 131072 tokens."),
+            {
+              status: 400,
+              data: {
+                object: "error",
+                type: "BadRequestError",
+                code: 400,
+                message:
+                  "This model's maximum context length is 131072 tokens. However, you requested 140000 tokens (139000 in the messages, 1000 in the completion).",
+              },
+            },
+          );
+        }
+        return sseStream([cc({ content: "recovered" })]);
+      });
+      const client = new LumoClient(api as never, { enableEncryption: false });
+      const res = await client.chatWithHistory(
+        [{ role: Role.User, content: "hi" }],
+        undefined,
+        { conversationId: "conv-reactive-400" },
+      );
+      expect(api).toHaveBeenCalledTimes(2);
+      expect(res.finishState).toBe("stop");
+      expect(res.message.content).toBe("recovered");
+    });
+
+    it("does not retry after output already streamed", async () => {
+      const { client, api } = makeClient(() => [
+        cc({ content: "partial" }),
+        overflow,
+      ]);
+      const res = await client.chatWithHistory(
+        [{ role: Role.User, content: "hi" }],
+        () => {},
+        { conversationId: "conv-reactive-2" },
+      );
+      expect(api).toHaveBeenCalledTimes(1);
+      expect(res.finishState).toBe("length");
+    });
+  });
+
   it("backs off and retries on 429, then succeeds", async () => {
     let calls = 0;
     const { client, api } = makeClient(() => {
@@ -500,6 +570,143 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     expect(api).toHaveBeenCalledTimes(2);
     expect(res.message.content).toBe("body");
     expect(res.title).toBe("A Good Title");
+  });
+
+  it("bounces a malformed tool-call fence back to Lumo instead of emitting the terse note", async () => {
+    let calls = 0;
+    const { client } = makeClient(() => {
+      calls++;
+      return calls === 1
+        ? [
+            cc({
+              content:
+                '```json\n{"name": "bash", "arguments": {"command": "grep -rn "x" y"}}\n```',
+            }),
+          ]
+        : [cc({ content: "recovered" })];
+    });
+    const emitted: string[] = [];
+    const res = await client.chatWithHistory(
+      [{ role: Role.User, content: "hi" }],
+      (c) => emitted.push(c),
+    );
+    expect(calls).toBe(2);
+    expect(res.message.content).toBe("recovered");
+    expect(emitted.join("")).not.toContain("invalid JSON");
+  });
+
+  it("gives up on a persistently malformed fence without emitting or persisting a [System] footer", async () => {
+    const bad = cc({
+      content:
+        '```json\n{"name": "bash", "arguments": {"command": "grep -rn "x" y"}}\n```',
+    });
+    const { client, api } = makeClient(() => [bad]);
+    const emitted: string[] = [];
+    const res = await client.chatWithHistory(
+      [{ role: Role.User, content: "hi" }],
+      (c) => emitted.push(c),
+    );
+    // 1 initial + 2 corrective bounces (TOOL_BOUNCE.MAX_DEPTH), then give up.
+    expect(api).toHaveBeenCalledTimes(3);
+    expect(emitted.join("")).not.toContain("[System]");
+    expect(res.message.content).not.toContain("[System]");
+  });
+
+  it("gives up on a persistently misrouted custom tool without a [System] footer", async () => {
+    const misrouted = cc({
+      tool_calls: [
+        {
+          index: 0,
+          function: { name: "my_custom_tool", arguments: '{"a":1}' },
+        },
+      ],
+    });
+    const { client, api } = makeClient(() => [misrouted]);
+    client.defaultOptions = {
+      enableEncryption: false,
+      clientTools: [
+        {
+          type: "function",
+          function: { name: "other_tool", parameters: { type: "object" } },
+        },
+      ],
+    };
+    const emitted: string[] = [];
+    const res = await client.chatWithHistory(
+      [{ role: Role.User, content: "hi" }],
+      (c) => emitted.push(c),
+    );
+    // Misroute bounce suppression triggers on the first bounced reply; the
+    // invariant under test is simply that no [System] footer is ever emitted
+    // or persisted.
+    expect(api.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(emitted.join("")).not.toContain("[System]");
+    expect(res.message.content).not.toContain("[System]");
+  });
+
+  it("never sends caller-facing box-voice footers back upstream as history", async () => {
+    const { client, api } = makeClient(() => [cc({ content: "ok" })]);
+    const footer =
+      "\n\n[System] The tool call above still contained invalid JSON after the correction request; giving up on this turn so the caller can see what happened.";
+    await client.chatWithHistory([
+      { role: Role.User, content: "hi" },
+      { role: Role.Assistant, content: `Partial answer${footer}` },
+      { role: Role.User, content: "continue" },
+    ]);
+    const payload = (api.mock.calls[0]?.[0] as { data?: unknown }).data as {
+      messages?: { role: string; content: string }[];
+    };
+    const assistant = payload.messages?.find((m) => m.role === "assistant");
+    expect(assistant?.content).toBe("Partial answer");
+    expect(JSON.stringify(payload)).not.toContain("giving up on this turn");
+  });
+
+  it("drops a box-voice-only assistant turn from outgoing history entirely", async () => {
+    const { client, api } = makeClient(() => [cc({ content: "ok" })]);
+    await client.chatWithHistory([
+      { role: Role.User, content: "hi" },
+      {
+        role: Role.Assistant,
+        content:
+          "[System] A tool call block contained invalid JSON and was not executed. Re-issue the call with syntactically valid JSON.",
+      },
+      { role: Role.User, content: "continue" },
+    ]);
+    const payload = (api.mock.calls[0]?.[0] as { data?: unknown }).data as {
+      messages?: { role: string; content: string }[];
+    };
+    expect(payload.messages?.some((m) => m.role === "assistant")).toBe(false);
+    expect(JSON.stringify(payload)).not.toContain("[System]");
+  });
+
+  it("bounces a malformed tool-call fence in legacy mode too", async () => {
+    const cfg = getServerConfig().customTools as unknown as { mode: string };
+    const prevMode = cfg.mode;
+    cfg.mode = "legacy";
+    try {
+      let calls = 0;
+      const { client } = makeClient(() => {
+        calls++;
+        return calls === 1
+          ? [
+              cc({
+                content:
+                  '```json\n{"name": "bash", "arguments": {"command": "grep -rn "x" y"}}\n```',
+              }),
+            ]
+          : [cc({ content: "recovered" })];
+      });
+      const emitted: string[] = [];
+      const res = await client.chatWithHistory(
+        [{ role: Role.User, content: "hi" }],
+        (c) => emitted.push(c),
+      );
+      expect(calls).toBe(2);
+      expect(res.message.content).toBe("recovered");
+      expect(emitted.join("")).not.toContain("invalid JSON");
+    } finally {
+      cfg.mode = prevMode;
+    }
   });
 
   it("bounces a misrouted custom tool and requests the title only once", async () => {

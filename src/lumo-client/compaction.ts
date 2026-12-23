@@ -20,10 +20,24 @@
 import { getCompactionConfig } from "../app/config.js";
 import { logger } from "../app/logger.js";
 import { getMetrics } from "../app/metrics.js";
-import { countTokens, type RequestBudget } from "./request-budget.js";
-import { isToolResultContent, type Turn } from "./types.js";
+import { type RequestBudget } from "@lumo/llm/requestBudget.js";
+import { countTokens } from "@lumo/llm/tokenizer.js";
+import { IMAGE_TOKEN_ESTIMATE } from "@lumo/llm/compaction/constants.js";
+import { SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE } from "@lumo/llm/requestContextUsage.js";
+import { isToolResultContent, Role, type Turn } from "./types.js";
+import { isClientSummaryTurn } from "./compaction-formats.js";
 
-const isToolResult = isToolResultContent;
+/**
+ * A tool-result turn we may stub. Two wire generations exist:
+ *  - legacy: a user turn carrying the "[Tool Result:" prefix
+ *  - native: a Role.ToolResult wire turn (what the agent client actually
+ *    sends since native mode became the default)
+ * Only the legacy shape used to be matched, so budget-driven compaction
+ * never found a single candidate in native mode (the default) and the
+ * prompt grew unbounded until the backend intervened.
+ */
+const isToolResult = (turn: Turn): boolean =>
+  turn.role === Role.ToolResult || isToolResultContent(turn);
 
 /** Bucket label for the compaction metric: saved chars in <4k/<16k/<64k/more. */
 function charsBucket(charsSaved: number): string {
@@ -66,17 +80,79 @@ const stubToolResult = (turn: Turn): Turn => {
   };
 };
 
-/** Token cost of one turn, webapp estimate basis: text ÷ 4, images flat. */
+/**
+ * Per-turn wire overhead the chars/4 estimate misses: Proton counts each
+ * turn's encrypted envelope (~69 tokens measured: prompt ≈ 1.17·chars/4
+ * + 69·messages + 7.2k). Without it old *stubbed* turns still cost ~70
+ * tokens each, so a history with hundreds of turns never gets small enough
+ * to leave the CLI's compaction trigger.
+ */
+const TURN_OVERHEAD_TOKENS = 60;
+
+/** Token cost of one turn, webapp estimate basis: text ÷ 4, images flat,
+ * plus the measured per-turn wire envelope (box layer). */
 const turnTokens = (turn: Turn): number => {
-  const images = turn.images?.length ?? 0;
+  const images = (turn.images?.length ?? 0) + (turn.toolImages?.length ?? 0);
   return (
-    countTokens(turn.content ?? "") + images * /* IMAGE_TOKEN_ESTIMATE */ 2_000
+    countTokens(turn.content ?? "") +
+    images * IMAGE_TOKEN_ESTIMATE +
+    TURN_OVERHEAD_TOKENS
   );
 };
 
-/** Sum over the turns we would actually send (all of them, upload-only view). */
-const estimateTurnTokens = (turns: Turn[]): number =>
+/** Sum over the turns we would actually send (all of them, upload-only view).
+ * Upstream basis (SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE included, as the webapp
+ * indicator does) plus the box envelope layer the webapp does not have. */
+export const estimateTurnTokens = (turns: Turn[]): number =>
+  SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE +
   turns.reduce((total, turn) => total + turnTokens(turn), 0);
+
+/** A client checkpoint at least this large is folded into a real LLM summary
+ * during box compaction instead of being forwarded verbatim. Smaller
+ * checkpoints stay untouched: copying them is lossless and cheaper. */
+export const CHECKPOINT_FOLD_THRESHOLD_TOKENS = 8_000;
+
+/**
+ * True when the chain carries a client compaction summary (any harness — the
+ * shapes live in compaction-formats.ts) that dominates the prompt. Clients keep
+ * growing that summary across their own compactions (OpenCode re-feeds it
+ * into its next summary), so forwarding it verbatim makes every later
+ * compaction heavier than the first. The box cannot change how the client
+ * compacts — this is the signal to fold the summary into the box's own
+ * summary instead.
+ */
+export function hasLargeClientCheckpoint(turns: Turn[]): boolean {
+  return turns.some(
+    (turn) =>
+      isClientSummaryTurn(turn) &&
+      countTokens(turn.content ?? "") >= CHECKPOINT_FOLD_THRESHOLD_TOKENS,
+  );
+}
+
+/**
+ * Whether the summary-based compaction (upstream engine) should run for
+ * this request. Always at the hard budget wall. With advanced compaction
+ * on, additionally right after a client-side compaction that still left
+ * more than the compaction target behind (reactive — client compaction is
+ * SSOT). The box never compacts ahead of the client: it cannot know
+ * beforehand whether a client compacts itself, and a client that never
+ * compacted is indistinguishable from one that will.
+ */
+export function shouldRunSummaryCompaction(
+  estimate: number,
+  budget: RequestBudget,
+  options: {
+    clientCompacted?: boolean;
+  } = {},
+): boolean {
+  const config = getCompactionConfig();
+  if (!config.enabled) return false;
+  if (estimate > budget.inputBudget) return true;
+  if (!config.advanced?.enabled) return false;
+  return (
+    Boolean(options.clientCompacted) && estimate > budget.compactionTargetTokens
+  );
+}
 
 /**
  * Compact old oversized tool results; returns a new array, input untouched.
@@ -86,7 +162,19 @@ const estimateTurnTokens = (turns: Turn[]): number =>
  * never stubbed (webapp: the verbatim recent tail). Stubbed-by-earlier-request
  * turns always stay stubbed regardless of the window (monotone).
  */
-export function compactTurns(turns: Turn[], budget?: RequestBudget): Turn[] {
+export function compactTurns(
+  turns: Turn[],
+  budget?: RequestBudget,
+  options?: {
+    /** When false the hard boundary cut is skipped; the caller then runs the
+     * upstream summary engine instead (keeps history lossless until that fails). */
+    allowBoundaryCut?: boolean;
+    /** Run the budget-driven stubbing even while the prompt still fits the
+     * budget — used when the prompt cache is already cold (idle gap), where
+     * shrinking the head costs nothing extra. */
+    force?: boolean;
+  },
+): Turn[] {
   const config = getCompactionConfig();
   if (!config.enabled) {
     return turns;
@@ -123,7 +211,8 @@ export function compactTurns(turns: Turn[], budget?: RequestBudget): Turn[] {
   }
 
   const usedTokens = estimateTurnTokens(turns);
-  if (usedTokens <= budget.inputBudget) {
+  const overBudget = usedTokens > budget.inputBudget;
+  if (!overBudget && !options?.force) {
     return turns;
   }
 
@@ -155,11 +244,17 @@ export function compactTurns(turns: Turn[], budget?: RequestBudget): Turn[] {
     }
   }
 
-  // Stub oldest-first until the post-stub estimate fits.
+  // Stub oldest-first down to the compaction target, not the bare wall: the
+  // first new stub breaks the prompt cache anyway, so reclaim headroom while
+  // it costs the same instead of re-stubbing on the next request. With
+  // `force` (cache already cold) stub every candidate outside the tail.
+  const stubTarget = options?.force
+    ? 0
+    : Math.min(budget.inputBudget, budget.compactionTargetTokens);
   const stubbedIdx = new Set<number>();
   let estimate = usedTokens;
   for (const idx of candidates) {
-    if (estimate <= budget.inputBudget) {
+    if (estimate <= stubTarget) {
       break;
     }
     const turn = turns[idx];
@@ -168,12 +263,12 @@ export function compactTurns(turns: Turn[], budget?: RequestBudget): Turn[] {
     stubbedIdx.add(idx);
   }
 
-  if (stubbedIdx.size === 0) {
+  if (stubbedIdx.size === 0 && estimate <= budget.inputBudget) {
     return turns;
   }
 
   let charsSaved = 0;
-  const compacted = turns.map((turn, i) => {
+  let compacted = turns.map((turn, i) => {
     if (!stubbedIdx.has(i)) {
       return turn;
     }
@@ -182,9 +277,62 @@ export function compactTurns(turns: Turn[], budget?: RequestBudget): Turn[] {
     return stub;
   });
 
+  // Stubbing alone cannot shrink what is left when the history is mostly
+  // stubs: every turn still costs its envelope, and tool-call turns keep
+  // their full arguments. Boundary cut: drop the oldest whole turn groups
+  // until the estimate fits the budget, always keeping the verbatim tail.
+  let dropped = 0;
+  if (estimate > budget.inputBudget && options?.allowBoundaryCut !== false) {
+    const kept: Turn[] = [];
+    let keptEstimate = 0;
+    // Tail-first rebuild: walk from the end, stop once we would exceed.
+    let i = compacted.length - 1;
+    for (; i >= 0; i--) {
+      const t = compacted[i];
+      const cost = turnTokens(t);
+      if (keptEstimate + cost > budget.inputBudget) break;
+      keptEstimate += cost;
+      kept.push(t);
+    }
+    // Do not start the kept suffix on an orphaned tool result: advance past
+    // it so the first kept turn is a user/assistant turn (or the system
+    // prompt). Also keep any leading system turns.
+    let start = i + 1;
+    while (start < compacted.length && isToolResult(compacted[start])) {
+      kept.pop();
+      keptEstimate -= turnTokens(compacted[start]);
+      start++;
+    }
+    const systemTurns = compacted.filter(
+      (t) => t.role === Role.System && !isToolResult(t),
+    );
+    // count any system turns already inside the kept suffix to avoid doubles
+    const keptSet = new Set(kept);
+    const extraSystem = systemTurns.filter((t) => !keptSet.has(t));
+    const droppedTurns = compacted
+      .slice(0, start)
+      .filter((t) => t.role !== Role.System || isToolResult(t));
+    dropped = droppedTurns.length;
+    // Only apply the cut when it actually helps and the tail still has real
+    // content (never throw away everything).
+    const tailHasContent = kept.some((t) => !isToolResult(t));
+    if (kept.length > 0 && tailHasContent) {
+      compacted = [...extraSystem, ...kept.reverse()];
+      estimate =
+        keptEstimate + extraSystem.reduce((n, t) => n + turnTokens(t), 0);
+    } else {
+      dropped = 0;
+    }
+  }
+
+  if (stubbedIdx.size === 0 && dropped === 0) {
+    return turns;
+  }
+
   logger.info(
     {
       stubbed: stubbedIdx.size,
+      dropped,
       charsSaved,
       usedTokens,
       inputBudget: budget.inputBudget,

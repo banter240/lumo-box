@@ -22,6 +22,7 @@ vi.mock("../../src/app/config.js", async (importOriginal) => {
 import {
   createToolWireTranslation,
   resolveWireToolCall,
+  translateToolCallContentToWire,
 } from "../../src/api/tools/wire-translation.js";
 import { createStreamingToolProcessor } from "../../src/api/tools/streaming-processor.js";
 import { normalizeClientTools } from "../../src/proton/client-tools-normalize.js";
@@ -127,6 +128,47 @@ describe("wire translation: createToolWireTranslation", () => {
       name: "grep",
       arguments: { pattern: "TODO", path: "src" },
     });
+  });
+});
+
+describe("wire translation: outbound history rewrite", () => {
+  it("rewrites a replayed client tool_call name to the advertised wire name", () => {
+    const wireNames = new Set(["bash__run", "filesystem__fs_read", "agent_skill"]);
+    expect(
+      translateToolCallContentToWire(
+        JSON.stringify({ id: "c1", name: "shell", arguments: { command: "ls" } }),
+        wireNames,
+      ),
+    ).toBe(
+      JSON.stringify({
+        id: "c1",
+        name: "bash__run",
+        arguments: { command: "ls" },
+      }),
+    );
+    expect(
+      JSON.parse(translateToolCallContentToWire('{"name":"skill"}', wireNames)).name,
+    ).toBe("agent_skill");
+  });
+
+  it("leaves frames alone when the wire name is not advertised or already matches", () => {
+    const wireNames = new Set(["bash__run"]);
+    // Already a matching wire name
+    expect(
+      translateToolCallContentToWire('{"name":"bash__run"}', wireNames),
+    ).toBe('{"name":"bash__run"}');
+    // Client tool without a wire alias passes through
+    expect(translateToolCallContentToWire('{"name":"webfetch"}', wireNames)).toBe(
+      '{"name":"webfetch"}',
+    );
+    // Alias target not advertised → untouched
+    expect(translateToolCallContentToWire('{"name":"read"}', wireNames)).toBe(
+      '{"name":"read"}',
+    );
+    // Non-JSON content passes through
+    expect(translateToolCallContentToWire("not json", wireNames)).toBe(
+      "not json",
+    );
   });
 });
 

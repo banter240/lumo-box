@@ -8,6 +8,7 @@
 import { createHash } from 'crypto';
 import { Role } from '@lumo/types.js';
 import type { Message, MessageForStore } from './types.js';
+import { persistableRole } from './role-mapping.js';
 
 /**
  * Compute hash for a message (role + content)
@@ -83,21 +84,25 @@ export function findNewMessages(
         return [];
     }
 
-    // Build set of stored semantic IDs (already cached on messages)
+    // Build set of stored semantic IDs (already cached on messages), keyed
+    // the same rollenpräfixierte way as the incoming loop below.
     const storedIds = new Set<string>();
     for (const msg of stored) {
-        if (msg.semanticId) storedIds.add(msg.semanticId);
+        if (msg.semanticId) {
+            storedIds.add(`${persistableRole(msg.role)}:${msg.semanticId}`);
+        }
     }
 
-    // Find where incoming messages diverge from stored
+    // Find where incoming messages diverge from stored (same rollenpräfixierte
+    // key format the storedIds set uses)
     let matchedCount = 0;
     for (let i = 0; i < Math.min(stored.length, incoming.length); i++) {
         const incomingMsg = incoming[i];
 
         // Compute semantic ID for incoming message
-        const incomingSemanticId = semanticIdOf(incomingMsg);
+        const incomingKey = `${persistableRole(incomingMsg.role)}:${semanticIdOf(incomingMsg)}`;
 
-        if (storedIds.has(incomingSemanticId)) {
+        if (storedIds.has(incomingKey)) {
             matchedCount++;
         } else {
             // Divergence found - stop matching
@@ -118,8 +123,36 @@ export function findNewMessages(
         }
     }
 
-    // Return messages after the matched prefix
-    return incoming.slice(matchedCount);
+    // Everything after the positional match is filtered by SET membership,
+    // not position: once a single mid-history mismatch exists (e.g. the store
+    // kept a malformed tool fence while the client replay carries the
+    // "[System] …" stub the box actually emitted), the positional walk stops
+    // there and would re-append the entire post-divergence span every round,
+    // growing the store faster than the client view. The set filter keeps genuinely-new messages (whose ids
+    // are absent from the store) in order and drops client replays of
+    // messages the store already has elsewhere.
+    //
+    // Guard rails:
+    //  - Only active when a shared prefix exists (matchedCount > 0): a
+    //    zero-prefix incoming list is a branch/restart — positional context
+    //    is all we have, set-filtering would wrongly swallow legitimate
+    //    repeats of same-hash messages.
+    //  - Keys carry the ROLE: tool result and tool call may legitimately
+    //    share a call_id (MessageForStore.id) with opposite roles; a plain
+    //    id key would drop the result.
+    if (matchedCount === 0) {
+        return incoming.slice(matchedCount);
+    }
+    const appendable: MessageForStore[] = [];
+    const batchSeen = new Set<string>();
+    for (let i = matchedCount; i < incoming.length; i++) {
+        const msg = incoming[i];
+        const key = `${persistableRole(msg.role)}:${semanticIdOf(msg)}`;
+        if (storedIds.has(key) || batchSeen.has(key)) continue;
+        batchSeen.add(key);
+        appendable.push(msg);
+    }
+    return appendable;
 }
 
 /**

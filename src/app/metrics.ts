@@ -41,6 +41,10 @@ export class MetricsService {
 
   // Continuation metrics
   readonly invalidContinuationsTotal: Counter;
+  /** Stage-B repairs applied: continuation failed, store-authoritative
+   * history was substituted instead of trusting the incoming (client)
+   * history. Labelled by the repair strategy used. */
+  readonly historyRepairsTotal: Counter;
 
   // Queue metrics
   readonly requestQueueSize: Gauge;
@@ -149,7 +153,7 @@ export class MetricsService {
     // be invisible — a second misroute ended the turn silently.
     this.toolBouncesTotal = new Counter({
       name: `${prefix}tool_bounces_total`,
-      help: "Legacy-mode corrective bounces by kind and outcome",
+      help: "Corrective bounces by kind and outcome",
       labelNames: ["kind", "result"],
       registers: [this.registry],
     });
@@ -173,6 +177,12 @@ export class MetricsService {
     this.invalidContinuationsTotal = new Counter({
       name: `${prefix}invalid_continuations_total`,
       help: "Invalid conversation continuations",
+      registers: [this.registry],
+    });
+    this.historyRepairsTotal = new Counter({
+      name: `${prefix}history_repairs_total`,
+      help: "Store-authoritative history repairs applied (by strategy)",
+      labelNames: ["strategy"],
       registers: [this.registry],
     });
 

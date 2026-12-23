@@ -15,13 +15,13 @@ function mergeConfigLayers(...sources: unknown[]): Record<string, unknown> {
 }
 import bytes from "bytes";
 import { fatalExit, loadConfigYaml, loadDefaultsYaml } from "./config-file.js";
+import { pruneUnknownConfig } from "./config-editor.js";
 import {
   isDefaultTierAllowed,
   LUMO_MODEL_TIERS,
 } from "../lumo-client/model-tier.js";
 import { AUTH, ENUMS, UPDATES } from "./const.js";
 
-// Load defaults from YAML (single source of truth)
 const configDefaults = loadDefaultsYaml();
 
 // Config loading
@@ -86,9 +86,7 @@ const migrateConnectorsPolicies = (merged: Record<string, unknown>): void => {
   }
 };
 
-// ============================================
 // Schemas (validation only, no defaults)
-// ============================================
 
 const logConfigSchema = z.object({
   level: z.enum(ENUMS.LOG_LEVELS),
@@ -133,7 +131,7 @@ const customToolsConfigSchema = z.object({
   // reply. native: tools ride the request `tools` array as
   // full function tools and the model answers with structured tool_calls
   // (upstream clientTools support, WebClients chat-completions.ts).
-  mode: z.enum(["legacy", "native"]).default("native"),
+  mode: z.enum(ENUMS.CUSTOM_TOOL_MODES).default("native"),
   modules: z.record(z.string(), customToolsModuleSchema).optional(),
   // Inject the code-mode discovery hint when the request carries a
   // code-mode executor tool (OpenCode). Costs ~60 tokens only for those
@@ -155,18 +153,18 @@ const customToolsConfigSchema = z.object({
       toolPin: z.boolean().optional().default(true),
     })
     .optional(),
-  // Desktop surface emulation (native mode only): rename OpenCode tools to
-  // the wire names the Lumo Desktop advertises and optionally synthesize its
-  // unified search tool. Both are measurable switches — set off and the
-  // outbound advertisement speaks pure OpenCode names (inbound reflex-name
-  // resolution is unaffected). See src/api/tools/desktop-tool-alias.ts.
+  // Desktop surface emulation (native mode only): rename client tools to
+  // the wire names the Lumo Desktop advertises (and synthesize its unified
+  // search tool when its targets are present — always auto, no knob). Set
+  // off and the outbound advertisement speaks the client's own names
+  // (inbound reflex-name resolution is unaffected). See
+  // src/api/tools/desktop-tool-alias.ts.
   desktop: z
     .object({
-      aliases: z.enum(["on", "off"]).optional().default("on"),
-      fsSearch: z.enum(["auto", "on", "off"]).optional().default("auto"),
+      aliases: z.enum(ENUMS.ON_OFF).optional().default("on"),
     })
     .optional()
-    .default({ aliases: "on", fsSearch: "auto" }),
+    .default({ aliases: "on" }),
   recovery: z.object({
     bounceDanglingColon: z.boolean(),
     bounceNarration: z.boolean(),
@@ -183,7 +181,7 @@ const customToolsConfigSchema = z.object({
     repeatWarnThreshold: z.number().int().nonnegative().default(3),
   }),
   routing: z.object({
-    nativeTools: z.enum(["auto", "always", "never"]),
+    nativeTools: z.enum(ENUMS.NATIVE_TOOLS),
   }),
 });
 
@@ -200,7 +198,7 @@ const metricsConfigSchema = z.object({
 const tlsConfigSchema = z.object({
   // Legacy boolean from before the auto/on/off enum; coerced, not rejected.
   enabled: z
-    .union([z.enum(["auto", "on", "off"]), z.boolean()])
+    .union([z.enum(ENUMS.TLS_MODES), z.boolean()])
     .transform((v) => (typeof v === "boolean" ? (v ? "on" : "off") : v)),
   /** Operator-provided PEM cert; empty = generate a self-signed one. */
   certFile: z.string(),
@@ -208,23 +206,12 @@ const tlsConfigSchema = z.object({
   keyFile: z.string(),
 });
 
-// Prompt token estimation — fallback for usage chunks without real
-// prompt_tokens (clients like OpenCode use them for compaction).
-const promptTokenEstimationSchema = z.union([
-  z.literal("auto"),
-  z.literal("off"),
-  z.number().positive(),
-]);
-const promptTokenEstimationFactorSchema = z.number().positive().max(10);
-
 // Which Lumo client we claim to be in lumo.client_type (upstream
 // types-api.ts LumoClientType). The desktop shell runs the webapp with the
 // desktop bridge present, so the upstream builder reports 'lumo_desktop';
 // a plain browser reports 'frontend'. Both share the web-lumo wire
 // (headers unchanged); this only flips the identity field in the body.
-const clientTypeSchema = z
-  .enum(["frontend", "lumo_desktop", "lumo_mail"])
-  .default("lumo_desktop");
+const clientTypeSchema = z.enum(ENUMS.CLIENT_TYPES).default("lumo_desktop");
 export type ConfigClientType = z.infer<typeof clientTypeSchema>;
 
 // Validates size strings using the bytes library (same parser Express uses)
@@ -274,7 +261,7 @@ const localActionsConfigSchema = z.object({
 
 export const authMethodSchema = z.enum(ENUMS.AUTH_METHODS);
 
-export const multiAccountConfigSchema = z.object({
+const multiAccountObjectSchema = z.object({
   // false = legacy single-vault behavior; every multi-account code path
   // is guarded on this flag.
   enabled: z.boolean().default(false),
@@ -285,15 +272,31 @@ export const multiAccountConfigSchema = z.object({
   // Off by default: a surprise account switch mid-conversation changes the
   // user's Lumo identity — opting in is the safer default.
   failoverOnQuota: z.boolean().default(false),
-  // Failover target selection. "sequential" walks the roster in manifest
-  // order; "balanced" aims for the account with the most remaining
-  // quota, so the roster drains together instead of one account at a
-  // time.
-  strategy: z.enum(["sequential", "balanced"]).default("sequential"),
+  // Legacy global strategy key (old configs: `strategy: balanced`).
+  // Folded into per-bucket `strategies` by the schema transform below;
+  // never present on the parsed config.
+  strategy: z.enum(ENUMS.ROUTING_STRATEGIES).optional(),
+  // Per-bucket strategy (model pools lite/max): "sequential" walks the
+  // roster (home failback once the primary recovers); "balanced" drains
+  // all accounts together (turn-end leader switch). Only active under
+  // routing: "bucket" — routing "account" collapses to sequential.
+  // strategies.lite / strategies.max only matter under bucket routing;
+  // account routing is sequential everywhere (see bucketStrategy).
+  strategies: z
+    .object({
+      lite: z.enum(ENUMS.ROUTING_STRATEGIES).default("sequential"),
+      max: z.enum(ENUMS.ROUTING_STRATEGIES).default("sequential"),
+    })
+    .default({ lite: "sequential", max: "sequential" }),
   // Minimum remaining-quota lead (messages) that lets a non-active
   // account take over under "balanced". A switch costs a session reboot,
   // so micro-flapping is priced out.
   balanceThreshold: z.number().int().min(1).max(1000).default(50),
+  // Hard break (messages): a remaining-quota lead at/above this overrides
+  // BOTH the queue-idle gate and the anti-ping-pong hold under balanced.
+  // Without it a continuously busy queue (never idle between turns) can
+  // starve every drain while one account camps on the lead.
+  balanceBreakThreshold: z.number().int().min(1).max(10_000).default(100),
   // Background token refresh for ALL stored accounts (rotating refresh
   // tokens die otherwise).
   refreshInactive: z.boolean().default(true),
@@ -309,13 +312,13 @@ export const multiAccountConfigSchema = z.object({
   resumeImagesPercent: z.number().int().min(1).max(100).default(10),
   // How a request's account is chosen. "account" (default): one active
   // account serves every tier — walls, rebalance and recovery swap the
-  // whole account (the original multi-account behavior). "bucket":
-  // per-tier routing — the lite and max quota pools each keep their own
-  // serving account, so a lite-model storm fails only lite traffic over
-  // while the max pool stays where it is. Conversations stay pinned to
-  // one account per pool until that pool truly walls (Proton never sees
-  // one chat continued from two accounts).
-  routing: z.enum(["account", "bucket"]).default("account"),
+  // whole account (the original multi-account behavior); sequential
+  // everywhere, regardless of strategies. "bucket": per-tier routing —
+  // the lite and max quota pools each keep their own serving account and
+  // their own strategy (strategies.lite / strategies.max). Conversations
+  // stay pinned to one account per pool until that pool truly walls
+  // (Proton never sees one chat continued from two accounts).
+  routing: z.enum(ENUMS.ROUTING_MODES).default("account"),
   // Probe rotation after every stored account hit its quota wall: the box
   // walks the roster on human-like cadence (roughly a minute apart, jittered)
   // and returns to normal once an account serves again. A full rotation
@@ -344,7 +347,42 @@ export const multiAccountConfigSchema = z.object({
       idlePollMinutes: 10,
     }),
 });
-export type MultiAccountConfig = z.infer<typeof multiAccountConfigSchema>;
+
+/** Parsed multi-account config: the object schema output without the
+ * legacy `strategy` key (the transform folds it into `strategies`). */
+export type MultiAccountConfig = Omit<
+  z.infer<typeof multiAccountObjectSchema>,
+  "strategy"
+>;
+export type BucketStrategy = "sequential" | "balanced";
+
+export const multiAccountConfigSchema = multiAccountObjectSchema.transform(
+  // Legacy normalization, ONE place. An old config's global `strategy`
+  // becomes the per-bucket value for both pools — only under bucket
+  // routing: account routing is sequential everywhere (bucketStrategy),
+  // so an old `strategy: balanced` next to `routing: account` must NOT
+  // resurrect as balanced when the user later flips to bucket routing.
+  (cfg) => {
+    const { strategy, ...rest } = cfg;
+    if (!strategy || cfg.routing === "account") return rest;
+    return { ...rest, strategies: { lite: strategy, max: strategy } };
+  },
+);
+
+/** Strategy for one message bucket — the ONE read point. routing
+ * "account" collapses every bucket to the classic single pointer, so it
+ * is sequential by definition; routing "bucket" reads the per-bucket
+ * value (default sequential for hand-built config objects). */
+export function bucketStrategy(
+  config: {
+    routing?: "account" | "bucket";
+    strategies?: Partial<Record<"lite" | "max", BucketStrategy>>;
+  },
+  bucket: "lite" | "max",
+): BucketStrategy {
+  if (config.routing === "account") return "sequential";
+  return config.strategies?.[bucket] ?? "sequential";
+}
 
 const authConfigSchema = z.object({
   method: authMethodSchema,
@@ -368,8 +406,9 @@ const authConfigSchema = z.object({
     enabled: false,
     maxAccounts: 3,
     failoverOnQuota: false,
-    strategy: "sequential",
+    strategies: { lite: "sequential", max: "sequential" },
     balanceThreshold: 50,
+    balanceBreakThreshold: 100,
     refreshInactive: true,
     resumeLitePercent: 40,
     resumeMaxPercent: 40,
@@ -394,7 +433,7 @@ const commandsConfigSchema = z.object({
  * Tool policy vocabulary, matching the desktop's ToolPolicy
  * (src-tauri/tools/connector_state.rs, serde snake_case).
  */
-export const toolPolicySchema = z.enum(["auto_approve", "ask", "disable"]);
+export const toolPolicySchema = z.enum(ENUMS.TOOL_POLICIES);
 export type ToolPolicy = z.infer<typeof toolPolicySchema>;
 
 /** Legacy spellings ("auto", "deny") are migrated during config load so
@@ -476,7 +515,7 @@ const pacingConfigSchema = z
     // anchors a batch of near-simultaneous arrivals at one slot and lets
     // each pay only its own human pause, offset by a small epsilon so
     // dispatches never collide on the same millisecond.
-    concurrency: z.enum(["staggered", "parallel"]),
+    concurrency: z.enum(ENUMS.CONCURRENCY),
     minIntervalMs: z.number().int().min(0),
     // Hard floor from "reply/tool result arrived" to the next dispatch (ms),
     // measured from now — applies even when the dispatch-to-dispatch
@@ -561,6 +600,11 @@ const compactionConfigSchema = z.object({
   enabled: z.boolean(),
   keepRecentTurns: z.number().int().min(1).max(200),
   minToolResultChars: z.number().int().min(0),
+  // Advanced compaction: run the summary-based reduction at the hard budget
+  // wall and right after a client-side compaction left a heavy history behind.
+  advanced: z.object({
+    enabled: z.boolean(),
+  }),
 });
 
 // Terse mode, shared between server and CLI: a short standing
@@ -574,13 +618,13 @@ const terseConfigSchema = z.object({
   // agentic = only when the client brings its own tools[] (agents like
   //   OpenCode/Lumo Code); human-facing clients (voice, chat integrations,
   //   scripts) never see it — their reply IS the product.
-  appliesTo: z.enum(["no-system", "always", "agentic"]),
+  appliesTo: z.enum(ENUMS.TERSE_APPLIES_TO),
   prompt: z.string(),
 });
 
 const updatesConfigSchema = z.object({
   enabled: z.boolean(),
-  channel: z.enum(["stable", "dev"]),
+  channel: z.enum(ENUMS.UPDATE_CHANNELS),
   repository: z.string().min(1),
   checkIntervalHours: z
     .number()
@@ -617,8 +661,6 @@ const serverMergedConfigSchema = z
   .object({
     ...sharedMergedFields,
     customTools: customToolsConfigSchema,
-    promptTokenEstimation: promptTokenEstimationSchema,
-    promptTokenEstimationFactor: promptTokenEstimationFactorSchema,
     clientType: clientTypeSchema,
     instructions: serverInstructionsConfigSchema,
     metrics: metricsConfigSchema,
@@ -630,7 +672,7 @@ const serverMergedConfigSchema = z
      * Self-signed cert autogenerated on first start unless certFile/keyFile
      * point at operator-provided ones. */
     tls: tlsConfigSchema,
-    /** Trust X-Forwarded-For for rate-limit identity (audit F4). Off = the
+    /** Trust X-Forwarded-For for rate-limit identity. Off = the
      * socket address defines the client; on = the operator runs the box
      * behind THEIR OWN reverse proxy that appends the real client. */
     behindProxy: z.boolean(),
@@ -705,9 +747,7 @@ type ServerMergedConfig = z.infer<typeof serverMergedConfigSchema>;
 type CliMergedConfig = z.infer<typeof cliMergedConfigSchema>;
 type MergedConfig = ServerMergedConfig | CliMergedConfig;
 
-// ============================================
 // Config Loading
-// ============================================
 
 // Cache user config (loaded once)
 let userConfigCache: Record<string, unknown> | null = null;
@@ -806,9 +846,7 @@ export function parseServerUserConfig(
   serverMergedConfigSchema.parse(merged);
 }
 
-// ============================================
 // State
-// ============================================
 
 let config: MergedConfig | null = null;
 let configMode: ConfigMode | null = null;
@@ -822,6 +860,15 @@ function catchZodErrors(error: unknown, path = "") {
       .join("\n");
     fatalExit(`Configuration validation for config.yaml failed:\n${errors}`);
   }
+}
+
+/** Boot-time report: user-config keys that are no longer part of
+ * config.defaults.yaml (retired options). No file is modified — the
+ * schema already ignores them; this only makes it visible in the log.
+ * Legacy lifted sections are not reported (their values still apply). */
+export function obsoleteUserConfigKeys(): string[] {
+  const user = loadConfigYaml();
+  return pruneUnknownConfig(user, configDefaults).removed;
 }
 
 export function initConfig(mode: ConfigMode): void {
@@ -850,9 +897,7 @@ function getConfig(): MergedConfig {
   return config;
 }
 
-// ============================================
 // Getters
-// ============================================
 
 export const getLogConfig = () => getConfig().log;
 export const getConversationsConfig = () => getConfig().conversations;
@@ -949,9 +994,7 @@ export function getInstructionsConfig() {
   return getConfig().instructions;
 }
 
-// ============================================
 // Legacy/Eager Configs
-// ============================================
 
 // Legacy export (for scripts before initConfig, e.g. auth)
 export const authConfig = ((): z.infer<typeof authConfigSchema> => {
@@ -979,9 +1022,7 @@ export const mockConfig = ((): z.infer<typeof mockConfigSchema> => {
   return mockConfigSchema.parse(merged);
 })();
 
-// ============================================
 // Types (only export those used externally)
-// ============================================
 
 export const getMultiAccountConfig = (): MultiAccountConfig =>
   getConfig().auth.multiAccount;

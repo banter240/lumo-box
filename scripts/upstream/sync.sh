@@ -107,6 +107,30 @@ LUMO_FILES=(
 
     lib/toolCall/types.ts
 
+    # LLM layer: upstream request context estimation + compaction (Desktop
+    # parity). Adapter/consumer lives in src/lumo-client (box-side).
+    llm/tokenizer.ts
+    llm/utils.ts
+    llm/config.ts
+    llm/requestBudget.ts
+    llm/requestCalibration.ts
+    llm/requestContextUsage.ts
+    llm/contextLimits.ts
+    llm/excerpt.ts
+    llm/modelContextLimits.ts
+    llm/compaction/audit.ts
+    llm/compaction/collapse.ts
+    llm/compaction/constants.ts
+    llm/compaction/engine.ts
+    llm/compaction/index.ts
+    llm/compaction/partition.ts
+    llm/compaction/prompt.ts
+    llm/compaction/strategies.ts
+    llm/compaction/summarizedMessages.ts
+    llm/compaction/summarize.ts
+    llm/compaction/tokens.ts
+    llm/compaction/transcript.ts
+
     # Crypto (crypto/index.ts is a local shim - upstream switched to
     # '@protontech/crypto' imports and a separate crypto/encryptedData module;
     # tracked as a shim in LUMO_SHIMS. crypto/types.ts upstream lacks local
@@ -192,6 +216,14 @@ LUMO_SHIMS=(
     services/search/searchService.ts
     serialization.ts
     messageHelpers.ts
+    # Shims for upstream llm/ files synced verbatim (LUMO_FILES above): the
+    # upstream originals pull in browser/React-only modules. Keep these in
+    # step if upstream changes their counterpart.
+    llm/requestContextFiles.ts
+    util/resolveProjectFiles.ts
+    services/modelsStore.ts
+    features/client-tools/retrievalTool/exclusions.ts
+    features/client-tools/retrievalTool/knowledgeReads.ts
 )
 
 declare -A SHIM_MOVE_MAP=(
@@ -496,6 +528,50 @@ done
 
 # Download and compare upstream files
 echo -e "\n${BLUE}Checking upstream files...${NC}"
+# Upstream unit tests vendored under tests/upstream/ as drift guards: they exercise
+# the synced packages/lumo/src/llm/* engine directly, so a Proton change that
+# breaks our adapters (or the engine itself) fails `npm test` locally.
+# Key: path relative to applications/lumo/src/app/llm/ (upstream).
+declare -A UPSTREAM_TESTS=(
+    ["compaction/compaction.test.ts"]="tests/upstream/llm/compaction/compaction.test.ts"
+    ["contextLimits.test.ts"]="tests/upstream/llm/contextLimits.test.ts"
+    ["requestBudget.test.ts"]="tests/upstream/llm/requestBudget.test.ts"
+    ["requestContextUsage.overhead.test.ts"]="tests/upstream/llm/requestContextUsage.overhead.test.ts"
+    ["tokenizer.test.ts"]="tests/upstream/llm/tokenizer.test.ts"
+    ["utils.test.ts"]="tests/upstream/llm/utils.test.ts"
+)
+
+# Rewrite a vendored upstream test: relative imports -> @lumo alias tree, and
+# prepend the vitest import (upstream relies on globals=true via its shared config).
+transform_upstream_test() {
+    local up_rel="$1" local_file="$2"
+    if [[ "$up_rel" == compaction/* ]]; then
+        sed -i -E \
+            -e "s|from '\.\./\.\./types'|from '@lumo/types'|g" \
+            -e "s|from '\.\./types'|from '@lumo/types'|g" \
+            -e "s|from '\.\./types-api'|from '@lumo/types-api'|g" \
+            -e "s|from '\./([a-zA-Z0-9_]+)'|from '@lumo/llm/compaction/\\1'|g" \
+            -e "s|from '\.\./([a-zA-Z0-9_]+)'|from '@lumo/llm/\\1'|g" \
+            "$local_file"
+    else
+        sed -i -E \
+            -e "s|from '\.\./types'|from '@lumo/types'|g" \
+            -e "s|from '\.\./types-api'|from '@lumo/types-api'|g" \
+            -e "s|from '\.\./services/([a-zA-Z0-9_]+)'|from '@lumo/services/\1'|g" \
+            -e "s|from '\./([a-zA-Z0-9_]+)'|from '@lumo/llm/\\1'|g" \
+            "$local_file"
+    fi
+    {
+        printf '%s\n' \
+            "// Vendored from proton-webclients applications/lumo/src/app/llm/${up_rel}" \
+            "// (relative imports rewritten to @lumo; synced by scripts/upstream/sync.sh — do not edit)." \
+            "import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';" \
+            ""
+        cat "$local_file"
+    } > "$local_file.tmp"
+    mv "$local_file.tmp" "$local_file"
+}
+
 declare -a CHANGED_FILES=()
 declare -a FAILED_FILES=()
 
@@ -568,6 +644,39 @@ done
 
 if [ ${#CHANGED_FILES[@]} -eq 0 ] && [ ${#FAILED_FILES[@]} -eq 0 ]; then
     echo -e "  ${GREEN}All ${#LUMO_FILES[@]} files up to date${NC}"
+fi
+
+# Download, rewrite and compare vendored upstream unit tests
+echo -e "\n${BLUE}Checking upstream test files (tests/upstream/)...${NC}"
+declare -a CHANGED_TEST_FILES=()
+declare -a FAILED_TEST_FILES=()
+
+for up_rel in "${!UPSTREAM_TESTS[@]}"; do
+    local_file="${UPSTREAM_TESTS[$up_rel]}"
+    temp_file="${TEMP_DIR}/utest_${up_rel//\//_}"
+    mkdir -p "$(dirname "$temp_file")"
+
+    if ! download_file "llm/${up_rel}" "$temp_file"; then
+        echo -e "  ${RED}✗${NC} llm/$up_rel (download failed)"
+        FAILED_TEST_FILES+=("$up_rel")
+        continue
+    fi
+
+    transform_upstream_test "$up_rel" "$temp_file"
+
+    if [ -f "$local_file" ]; then
+        if ! diff -q "$temp_file" "$local_file" >/dev/null 2>&1; then
+            echo -e "  ${YELLOW}~${NC} llm/$up_rel -> $local_file"
+            CHANGED_TEST_FILES+=("$up_rel")
+        fi
+    else
+        echo -e "  ${RED}+${NC} llm/$up_rel -> $local_file (missing locally)"
+        CHANGED_TEST_FILES+=("$up_rel")
+    fi
+done
+
+if [ ${#CHANGED_TEST_FILES[@]} -eq 0 ] && [ ${#FAILED_TEST_FILES[@]} -eq 0 ]; then
+    echo -e "  ${GREEN}All ${#UPSTREAM_TESTS[@]} upstream test files up to date${NC}"
 fi
 
 # Download, rewrite and compare moved lumo-api-client package files
@@ -888,6 +997,18 @@ sync_files() {
         fi
     done
 
+    # Sync vendored upstream tests
+    echo -e "\n${BLUE}Syncing ${#UPSTREAM_TESTS[@]} upstream test files...${NC}"
+    for up_rel in "${!UPSTREAM_TESTS[@]}"; do
+        local local_file="${UPSTREAM_TESTS[$up_rel]}"
+        local temp_file="${TEMP_DIR}/utest_${up_rel//\//_}"
+
+        if [ -f "$temp_file" ]; then
+            mkdir -p "$(dirname "$local_file")"
+            cp "$temp_file" "$local_file"
+        fi
+    done
+
     # Sync moved lumo-api-client package files (temp files are already
     # import-rewritten by transform_pkg_file during the check phase)
     echo -e "\n${BLUE}Syncing ${#PKG_FILE_MAP[@]} lumo-api-client package files...${NC}"
@@ -929,7 +1050,7 @@ sync_files() {
 
 # Summary and prompt
 echo ""
-total_changes=$((${#CHANGED_FILES[@]} + ${#FAILED_FILES[@]} + ${#CHANGED_PKG_FILES[@]} + ${#FAILED_PKG_FILES[@]} + ${#CHANGED_SOURCE_FILES[@]} + ${#CHANGED_SHIMS_FILES[@]} + ${#FAILED_SHIMS_FILES[@]}))
+total_changes=$((${#CHANGED_FILES[@]} + ${#FAILED_FILES[@]} + ${#CHANGED_PKG_FILES[@]} + ${#FAILED_PKG_FILES[@]} + ${#CHANGED_SHIMS_FILES[@]} + ${#FAILED_SHIMS_FILES[@]} + ${#CHANGED_TEST_FILES[@]} + ${#FAILED_TEST_FILES[@]}))
 
 if [ $total_changes -eq 0 ]; then
     echo -e "${GREEN}Everything up to date.${NC}"
@@ -940,12 +1061,14 @@ echo -e "${YELLOW}Summary:${NC}"
 [ ${#CHANGED_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_FILES[@]} upstream file(s) changed"
 [ ${#CHANGED_PKG_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_PKG_FILES[@]} lumo-api-client package file(s) changed"
 [ ${#CHANGED_SHIMS_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_SHIMS_FILES[@]} proton-packages file(s) changed"
+[ ${#CHANGED_TEST_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_TEST_FILES[@]} upstream test file(s) changed"
+[ ${#FAILED_TEST_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_TEST_FILES[@]} upstream test download failure(s)"
 [ ${#FAILED_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_FILES[@]} download failure(s)"
 [ ${#FAILED_PKG_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_PKG_FILES[@]} lumo-api-client download failure(s)"
 [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ] && echo -e "  ${#FAILED_SHIMS_FILES[@]} proton-packages download failure(s)"
 [ ${#CHANGED_SOURCE_FILES[@]} -gt 0 ] && echo -e "  ${#CHANGED_SOURCE_FILES[@]} shim/adapted source(s) changed"
 
-if [ ${#FAILED_FILES[@]} -gt 0 ] || [ ${#FAILED_PKG_FILES[@]} -gt 0 ] || [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ]; then
+if [ ${#FAILED_FILES[@]} -gt 0 ] || [ ${#FAILED_PKG_FILES[@]} -gt 0 ] || [ ${#FAILED_SHIMS_FILES[@]} -gt 0 ] || [ ${#FAILED_TEST_FILES[@]} -gt 0 ]; then
     echo -e "\n${RED}Cannot sync: file(s) failed to download.${NC}"
     echo "Fix the issue (check network, remove stale entries) and retry."
     exit 1

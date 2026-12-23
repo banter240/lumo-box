@@ -1,36 +1,24 @@
 import { describe, it, expect } from "vitest";
-import {
-  AUTO_BYTES_PER_TOKEN,
-  AUTO_TOKEN_CALIBRATION,
-  estimatePromptTokens,
-} from "../../src/app/token-estimate.js";
+import { estimatePromptTokens } from "../../src/app/token-estimate.js";
+import { TOKEN_ESTIMATE } from "../../src/app/const.js";
+import { SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE } from "@lumo/llm/requestContextUsage.js";
 
 describe("estimatePromptTokens", () => {
-  it("returns 0 when off", () => {
-    expect(estimatePromptTokens(1000, "off")).toBe(0);
-  });
-
-  it("uses 4/0.79 as the auto divisor so factor 1.0 is the calibrated baseline", () => {
-    // Calibration datapoint 2026-12-03 (see const.ts): estimate 143.8k vs
-    // Proton's real "at least 262145 input tokens" — factor 1.82 applied to
-    // the old 0.435 plaintext-era baseline (U2L base64 inflation unseen by
-    // client-side self-counts).
-    expect(AUTO_TOKEN_CALIBRATION).toBe(0.79);
-    expect(AUTO_BYTES_PER_TOKEN).toBeCloseTo(4 / 0.79);
-    expect(estimatePromptTokens(400, "auto", 1)).toBe(
-      Math.ceil(400 / (4 / 0.79)),
+  it("divides UTF-8 bytes by the fitted bytes-per-token and adds the server prompt floor", () => {
+    expect(TOKEN_ESTIMATE.BYTES_PER_TOKEN).toBeCloseTo(4.68, 2);
+    expect(estimatePromptTokens(46_840)).toBe(
+      Math.ceil(46_840 / TOKEN_ESTIMATE.BYTES_PER_TOKEN) +
+        SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE,
     );
   });
 
-  it("applies factor on top of the auto calibration, not on top of naive /4", () => {
-    const auto = estimatePromptTokens(400, "auto", 1);
-    const tuned = estimatePromptTokens(400, "auto", 0.9);
-    expect(auto).toBe(Math.ceil(400 / (4 / 0.79)));
-    expect(tuned).toBe(Math.ceil(auto * 0.9));
-    expect(tuned).not.toBe(Math.ceil((400 / 4) * 0.9));
+  it("rounds partial tokens up", () => {
+    expect(estimatePromptTokens(1)).toBe(
+      1 + SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE,
+    );
   });
 
-  it("does not bake the calibration into a manual divisor", () => {
-    expect(estimatePromptTokens(400, 4, 1)).toBe(100);
+  it("never returns less than the server prompt floor", () => {
+    expect(estimatePromptTokens(0)).toBe(SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE);
   });
 });

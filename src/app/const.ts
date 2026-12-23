@@ -30,19 +30,11 @@ export const PORTS = {
 /** Prompt token estimate — fallback only (real prompt_tokens pass through
  * when Proton's usage chunk reports them). */
 export const TOKEN_ESTIMATE = {
-  /** Naive ASCII-ish guess. */
-  NAIVE_BYTES_PER_TOKEN: 4,
-  /** Fallback calibration for the byte-based estimate, used only when a
-   * usage chunk carries no prompt_tokens. Derived from Proton's real count
-   * on 2026-12-03: an estimated 143.8k-token request was rejected with
-   * "at least 262145 input tokens" — factor 1.82. Cause: with U2L on,
-   * turns travel as base64 ciphertext (4/3 byte inflation and ~2-3 bytes
-   * per base64 token), plus tool schemas/instructions the client-side
-   * self-count never sees. 0.435 x 1.82 = 0.79 (bytes/token 4/0.79 = 5.06).
-   * Single-datapoint derivation; the primary signal is now the real
-   * prompt_tokens Proton sends per request ("prompt token calibration
-   * sample" log lines). */
-  AUTO_CALIBRATION: 0.79,
+  /** UTF-8 bytes per token of the serialized request body (encrypted wire
+   * is base64 ciphertext, denser than naive /4). Least-squares fit over
+   * real prompt_tokens samples; the fixed server system-prompt floor lives
+   * in SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE (upstream). */
+  BYTES_PER_TOKEN: 4.68,
 } as const;
 
 export const AUTH = {

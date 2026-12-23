@@ -74,6 +74,26 @@ describe('findNewMessages', () => {
         expect(result).toHaveLength(0);
     });
 
+    it('should append a repeated user message instead of swallowing it', () => {
+        const stored: Message[] = [
+            createStoredMessage('user', 'Hello', 0),
+            createStoredMessage('assistant', 'Hi!', 1),
+            createStoredMessage('user', '.', 2),
+            createStoredMessage('assistant', 'Weiter.', 3),
+        ];
+        const incoming: MessageForStore[] = [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: 'Hi!' },
+            { role: 'user', content: '.' },
+            { role: 'assistant', content: 'Weiter.' },
+            { role: 'user', content: '.' },
+        ];
+
+        const result = findNewMessages(incoming, stored);
+        expect(result).toHaveLength(1);
+        expect(result[0].content).toBe('.');
+    });
+
     it('should return only new messages at the end', () => {
         const incoming: MessageForStore[] = [
             { role: 'user', content: 'Hello' },

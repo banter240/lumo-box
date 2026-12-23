@@ -4,6 +4,7 @@ import { getCustomToolsConfig } from "../../app/config.js";
 import type { FunctionTool } from "../../proton/chat-completions-body.js";
 import { generateCallId } from "../tools/call-id.js";
 import { shouldRequestTitle, storeForRequest } from "../request-prep.js";
+import { isCompactionSummaryRequest } from "../../lumo-client/compaction-formats.js";
 import { getMetrics } from "../../app/metrics";
 import { logger } from "../../app/logger.js";
 import type { CommandContext } from "../../app/commands.js";
@@ -215,12 +216,14 @@ export function mapToolCallsForPersistence(
  * back on function_call_output, recognized by Lumo); only mint a fresh
  * one when the stream gave us none. */
 export function mapClientToolCalls(
-  calls:
-    Array<{ name: string; arguments: unknown; id?: string }> | undefined,
+  calls: Array<{ name: string; arguments: unknown; id?: string }> | undefined,
 ): OpenAIToolCall[] | undefined {
   if (!calls?.length) return undefined;
   return calls.map((tc) => ({
-    id: typeof tc.id === "string" && tc.id.length > 0 ? tc.id : generateCallId(tc.name),
+    id:
+      typeof tc.id === "string" && tc.id.length > 0
+        ? tc.id
+        : generateCallId(tc.name, true),
     type: "function" as const,
     function: {
       name: tc.name,
@@ -237,22 +240,30 @@ export interface RequestContext {
   requestTitle: boolean;
 }
 /** OpenAI-style usage passthrough; prompt_tokens is the estimate fallback
- * when Proton's usage chunk carried none. */
+ * when Proton's usage chunk carried none. `promptTokens` overrides the
+ * provider value (normalized against multiplied bookings) and then also
+ * fixes total_tokens, which the provider total would otherwise keep at the
+ * multiplied figure. */
 export function toOpenAIChatUsage(
   usage?: LumoUsage,
+  promptTokens?: number,
 ): OpenAIChatResponse["usage"] | undefined {
   if (usage?.completion_tokens == null) return undefined;
 
-  const promptTokens = usage.prompt_tokens ?? 0;
-  // Prefer Proton's own total when present: with a real prompt_tokens it is
-  // authoritative; the sum is only a fallback for estimated values.
+  const providerPromptTokens = usage.prompt_tokens ?? 0;
+  const prompt = promptTokens ?? providerPromptTokens;
+  // Prefer Proton's own total when present and the prompt is the provider's
+  // own figure; otherwise sum, so an overridden prompt is not paired with
+  // a total that still includes the multiplied count.
   return {
-    prompt_tokens: promptTokens,
+    prompt_tokens: prompt,
     completion_tokens: usage.completion_tokens,
     total_tokens:
-      typeof usage.total_tokens === "number" && promptTokens > 0
+      promptTokens === undefined &&
+      typeof usage.total_tokens === "number" &&
+      providerPromptTokens > 0
         ? usage.total_tokens
-        : promptTokens + usage.completion_tokens,
+        : prompt + usage.completion_tokens,
   };
 }
 
@@ -305,6 +316,8 @@ export async function runCompletionAndPersist(
     /** Aborts the upstream generation when the requesting client
      * disconnects (ESC/stop). Threads to the queued fetch. */
     signal?: AbortSignal;
+    /** The client compacted its own history on this request (not a rewind). */
+    clientCompacted?: boolean;
   },
 ): Promise<ChatResult> {
   const result = await deps.queue.add(
@@ -331,6 +344,7 @@ export async function runCompletionAndPersist(
         clientTools: options.clientTools,
         conversationId: options.conversationId ?? conversationId ?? undefined,
         signal: options.signal,
+        clientCompacted: options.clientCompacted,
         // Per-identity pacing: a bucket-routed request paces on ITS
         // account's lane so two concurrent serving accounts never
         // interleave each other's burst state.
@@ -346,12 +360,27 @@ export async function runCompletionAndPersist(
   processor.finalize();
   const store = storeForRequest(deps, options.projectName);
   persistTitle(result, store, conversationId);
-  persistAssistantTurn(
-    store,
-    conversationId,
-    result.message,
-    mapToolCallsForPersistence(processor.toolCallsEmitted),
-  );
+  // Native-path client tool calls bypass the processor's emitToolCall
+  // callback and only exist in result.clientToolCalls. They must count as
+  // custom tool calls here too: the client replays assistant(tool_call) +
+  // tool_result on the next request, and persisting our own assistant turn
+  // alongside it caused the "Message conflict at index 1" divergence.
+  const persistedToolCalls =
+    processor.toolCallsEmitted.length > 0
+      ? processor.toolCallsEmitted
+      : (mapClientToolCalls(result.clientToolCalls) ?? []);
+  // The reply to an agent's compaction-summary request is the client's next
+  // checkpoint; the client never replays it as a chat turn (it wraps the
+  // summary in a checkpoint user message instead). Persisting it would put
+  // a turn in the store that the client's next request lacks.
+  if (!isCompactionSummaryRequest(turns)) {
+    persistAssistantTurn(
+      store,
+      conversationId,
+      result.message,
+      mapToolCallsForPersistence(persistedToolCalls),
+    );
+  }
   getMetrics()?.lumoCompletionsTotal.inc({
     tier: options.modelTier,
     reasoning: options.enableReasoning ? "true" : "false",

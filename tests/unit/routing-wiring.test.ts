@@ -508,13 +508,14 @@ describe("bucketRebalanceAfterTurn (via maybeRebalanceAfterTurn, queue idle)", (
   });
 
   it("balanced: a sub-threshold lead does not switch, not even for the primary (no flap guard exceptions)", async () => {
-    // Holder 100, primary 130: a 30-lead is below EVERY fuzzed
-    // threshold draw (40–60), so the pointer must stay — the old
-    // primary exception (topRem >= holderRem - threshold) admitted
-    // lead-0/5/6 hops and caused the observed flapping. Gone.
+    // Holder 100, primary 135: a 35-lead is below EVERY fuzzed
+    // threshold draw (40–60) AND above the widest home tiebreak window
+    // (30), so the pointer must stay — the old primary exception
+    // (topRem >= holderRem - threshold) admitted lead-0/5/6 hops and
+    // caused the observed flapping. Gone.
     const tracker = makeTracker({
       [ACC_HOLDER]: { snap: snap(100) },
-      [ACC_PRIMARY]: { snap: snap(130) },
+      [ACC_PRIMARY]: { snap: snap(135) },
     });
     const accounts = [
       account(ACC_HOLDER),

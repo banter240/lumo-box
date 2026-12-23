@@ -23,7 +23,7 @@ import {
 // *** Turn aliases ***
 // Turn types are defined in types-api as WireTurn (matching backend schema)
 // We export them here as Turn for convenience throughout the codebase
-export type Turn = WireTurn;
+export type Turn = WireTurn & { toolImages?: ToolImage[] };
 export type EncryptedTurn = EncryptedWireTurn;
 export type UnencryptedTurn = UnencryptedWireTurn;
 export const isTurn = isWireTurn;

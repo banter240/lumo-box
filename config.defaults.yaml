@@ -451,6 +451,14 @@ server:
     keepRecentTurns: 30
     # Tool results shorter than this are left alone (a stub saves nothing)
     minToolResultChars: 1000
+    # Advanced compaction: fold the older history into a summary (upstream
+    # compaction engine, recent tail stays verbatim) when stubbing alone
+    # cannot keep the prompt small — right after a client-side compaction
+    # that left more than the compaction target behind, and before the
+    # hard budget wall is reached. Purely on the request copy; nothing
+    # persisted or synced is touched. On by default.
+    advanced:
+      enabled: true
 
   # Prometheus metrics endpoint
   metrics:
@@ -520,21 +528,18 @@ server:
     # inactive world's fields when this toggle changes.
     mode: native
 
-    # Desktop surface emulation. lumo-box renames OpenCode tools to the wire
+    # Desktop surface emulation. lumo-box renames client tools to the wire
     # names the Lumo Desktop advertises (shell→bash__run, read→filesystem__fs_read, ...)
-    # so models trained on the desktop surface recognize them. Both knobs are
-    # measurable switches: set them off and the outbound wire speaks pure OpenCode
-    # names. Inbound is unaffected: desktop reflex names still resolve to the
-    # internal tool when that client tool is offered in the request.
+    # so models trained on the desktop surface recognize them, and synthesizes
+    # its unified search tool (filesystem__fs_search) whenever both of its
+    # targets (glob+grep) are in the request — always auto, no separate knob.
+    # Set aliases off and the outbound wire speaks the client's own names.
+    # Inbound is unaffected: desktop reflex names still resolve to the internal
+    # tool when that client tool is offered in the request.
     desktop:
       # The four exact renames (bash__run, filesystem__fs_read/fs_write/fs_edit)
       # including inbound reverse mapping and snake_case arg repair.
       aliases: on
-      # Synthesize the desktop's unified search tool (filesystem__fs_search,
-      # routed to glob/grep by `mode`) when both targets are advertised.
-      # auto = on whenever glob+grep ride the request; on = same (explicit);
-      # off = never synthesize.
-      fsSearch: auto
 
     # Instruction modules: optional blocks appended to forTools when enabled.
     # Use this to add/remove instruction packs (e.g., Home Assistant, MCP servers)
@@ -602,16 +607,6 @@ server:
       # "auto"    - always advertise native tools alongside client tools (default)
       # "never"   - never advertise native tools (client tools only)
       nativeTools: "auto"
-
-  # Prompt token estimation — FALLBACK only: Proton reports real
-  # prompt_tokens in the usage chunk and the proxy passes them through;
-  # the estimate below fires only when a usage chunk carries none.
-  #   "auto" - UTF-8 bytes / (4/0.79) ≈ 5.06 bytes/token. Factor 1.0 = that baseline.
-  #   "off"  - prompt_tokens = 0 when no real value exists (compaction will not trigger)
-  #   number - raw chars-per-token divisor (no calibration baked in)
-  promptTokenEstimation: "auto"
-  # Fine-tune relative to auto (x0.79 calibration). 1.0 = auto, 0.9 = 90% of auto, 1.1 = 110%.
-  promptTokenEstimationFactor: 1.0
 
   # Identity we report in lumo.client_type on chat completions
   # (upstream LumoClientType). The desktop shell runs the webapp with the

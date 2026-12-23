@@ -12,13 +12,15 @@
  * emit path so the two can never drift apart again.
  */
 
-import { fromWireToolName } from "./agent-skill-alias.js";
+import { fromWireToolName, toWireToolName } from "./agent-skill-alias.js";
 import {
   DESKTOP_FS_SEARCH,
   buildDesktopAliasReverseMap,
+  desktopAliasesEnabled,
   fromDesktopWireName,
   resolveFsSearchCall,
   staticDesktopWireNames,
+  toDesktopWireName,
   translateDesktopArgs,
 } from "./desktop-tool-alias.js";
 import type { ParsedToolCall } from "./types.js";
@@ -100,6 +102,35 @@ export function resolveWireToolCall(
       unknown
     >,
   };
+}
+
+/** Outbound history translation (client → wire): a replayed tool_call
+ * frame carries the CLIENT's tool name, but the model is shown the WIRE
+ * tool list. Rewrite the frame's `name` to the advertised wire name so
+ * history and schemas agree (otherwise the model imitates history and emits
+ * an unadvertised name). Only names whose wire form is actually advertised
+ * are rewritten; everything else (results, unknown names, non-JSON frames)
+ * passes through untouched. */
+export function translateToolCallContentToWire(
+  content: string,
+  wireNames: ReadonlySet<string>,
+): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return content;
+  }
+  if (typeof parsed !== "object" || parsed === null) return content;
+  const frame = parsed as Record<string, unknown>;
+  if (typeof frame.name !== "string") return content;
+  const base = toWireToolName(frame.name);
+  const desktop = desktopAliasesEnabled()
+    ? toDesktopWireName(base)
+    : undefined;
+  const wireName = desktop ?? base;
+  if (wireName === frame.name || !wireNames.has(wireName)) return content;
+  return JSON.stringify({ ...frame, name: wireName });
 }
 
 /** Per-request inbound translator bound to the wire tool list actually
