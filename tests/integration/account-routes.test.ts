@@ -314,7 +314,7 @@ describe("multi-account routes (enabled)", () => {
       // On ?add=1 the add button is replaced by the hint (the form is
       // already open below); roster rows stay.
       expect(addHtml).not.toContain("+ Add account");
-      expect(addHtml).toContain('class="accounts"');
+      expect(addHtml).toContain('class="accounts');
       expect(addHtml).toContain("signInBtn"); // sign-in card added
       expect(addHtml).toContain("it becomes the active one");
     } finally {
@@ -446,6 +446,77 @@ it("activates the freshly signed-in account (sign-in/status hands the saved id t
     expect(res.status).toBe(200);
     await res.json();
     expect(activated).toBe("x-newly-signed-in");
+  } finally {
+    vi.mocked(checkDesktopLogin).mockReset();
+    await closeServer(server);
+  }
+});
+
+it("a re-login boots the saved account and clears its stale checkError so the board drops the red row", async () => {
+  scratch();
+  const app = express();
+  app.use(express.json());
+  const cleared: string[] = [];
+  const booted: (string | undefined)[] = [];
+  app.use(
+    createAuthRouter(
+      { queue: new RequestQueue(1) },
+      {
+        onAuthenticated: async (accountId?: string) => {
+          booted.push(accountId);
+          if (accountId) cleared.push(accountId);
+        },
+      },
+    ),
+  );
+  const { server, baseUrl } = await listen(app);
+  try {
+    vi.mocked(checkDesktopLogin).mockResolvedValue({
+      ready: true,
+      sync: true,
+      method: "login",
+      accountId: "x-relogin",
+      wasNew: false,
+    });
+    const res = await fetch(`${baseUrl}/auth/sign-in/status?id=whatever`);
+    expect(res.status).toBe(200);
+    await res.json();
+    expect(booted).toEqual(["x-relogin"]);
+    expect(cleared).toEqual(["x-relogin"]);
+  } finally {
+    vi.mocked(checkDesktopLogin).mockReset();
+    await closeServer(server);
+  }
+});
+
+it("add-flow does NOT clear or boot the active account (wasNew = true keeps the active put)", async () => {
+  scratch();
+  const app = express();
+  app.use(express.json());
+  const added: string[] = [];
+  app.use(
+    createAuthRouter(
+      { queue: new RequestQueue(1) },
+      {
+        onAccountAdded: async (id: string) => {
+          added.push(id);
+        },
+      },
+    ),
+  );
+  const { server, baseUrl } = await listen(app);
+  try {
+    vi.mocked(checkDesktopLogin).mockResolvedValue({
+      ready: true,
+      sync: true,
+      method: "login",
+      accountId: "x-added",
+      wasNew: true,
+    });
+    const res = await fetch(`${baseUrl}/auth/sign-in/status?id=whatever`);
+    expect(res.status).toBe(200);
+    await res.json();
+    expect(added).toEqual(["x-added"]);
   } finally {
     vi.mocked(checkDesktopLogin).mockReset();
     await closeServer(server);

@@ -179,6 +179,12 @@ describe("GET /v1/stats", () => {
       walled: false,
       locked: false,
       officialTotal: 500,
+      updatedAt: 1_000,
+      percent: null,
+      denominator: 500,
+      resumeTarget: null,
+      refreshing: false,
+      unlimited: false,
     });
     expect(acc1.serving).toEqual(["max", "images"]);
 
@@ -277,7 +283,7 @@ describe("GET /v1/stats", () => {
     expect(payload.accounts[0]).toMatchObject({
       id: "single-x",
       label: "Active account",
-      serving: ["lite", "max", "images"],
+      serving: ["max", "lite", "images"],
     });
     expect(payload.activeId).toBe("single-x");
     expect(payload.routingHints.rosterSize).toBe(1);
@@ -330,15 +336,87 @@ describe("GET /v1/stats", () => {
     const { body } = await getStats(h.baseUrl);
     const payload = body as {
       accounts: {
+        checkedAt: number;
         checkError: string | null;
         checkErrorAt: number;
         quota: Record<string, { walled: boolean }>;
       }[];
     };
+    expect(payload.accounts[0].checkedAt).toBe(1_000);
     expect(payload.accounts[0].checkError).toBe("401 Invalid access token");
     expect(payload.accounts[0].checkErrorAt).toBe(9_000);
     // Null remaining (probe failed) must not fabricate walls: no finite
     // value, so the bucket is neither walled nor counted into sums.
     expect(payload.accounts[0].quota.max.walled).toBe(false);
+  });
+
+  it("exposes per-bucket detail, stale flag, routing/strategies and generatedAt", async () => {
+    const accounts = [account("acc1", { failover: true })];
+    const h = await harness({
+      roster: async () => ({ accounts, activeId: "acc1" }),
+      singleAccount: () => {
+        throw new Error("must not be called");
+      },
+      quota: () =>
+        snap(
+          {
+            max: bucketSnap(300, {
+              lockedAt: 5_000,
+              officialTotal: 500,
+            }),
+            lite: bucketSnap(null, { unlimited: true }),
+            images: bucketSnap(0),
+          },
+          { checkedAt: 1_000 },
+        ),
+      serving: async () => ({
+        serving: { max: "acc1", lite: "acc1", images: "acc1" },
+        activeId: "acc1",
+      }),
+      routing: () => ({
+        routing: "bucket",
+        strategies: { max: "balanced", lite: "sequential" },
+      }),
+    });
+    created.push(h.server);
+
+    const { body } = await getStats(h.baseUrl);
+    const payload = body as {
+      generatedAt: number;
+      routing: string;
+      strategies: Record<string, string>;
+      serving: Record<string, string | null>;
+      accounts: {
+        stale: boolean;
+        quota: Record<
+          string,
+          {
+            locked: boolean;
+            unlimited: boolean;
+            updatedAt: number;
+            officialTotal: number | null;
+            denominator: number | null;
+          }
+        >;
+      }[];
+    };
+    expect(payload.generatedAt).toBeGreaterThan(0);
+    expect(payload.routing).toBe("bucket");
+    expect(payload.strategies).toEqual({
+      max: "balanced",
+      lite: "sequential",
+    });
+    expect(payload.serving.max).toBe("acc1");
+    const q = payload.accounts[0].quota;
+    expect(q.max).toMatchObject({
+      locked: true,
+      unlimited: false,
+      updatedAt: 1_000,
+      officialTotal: 500,
+      denominator: 500,
+    });
+    expect(q.lite.unlimited).toBe(true);
+    // checkedAt 1_000 is far older than 30 min → stale quota.
+    expect(payload.accounts[0].stale).toBe(true);
   });
 });

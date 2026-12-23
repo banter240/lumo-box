@@ -28,60 +28,48 @@ import type { StoredTokens } from "../types.js";
 import type { PlanName, QuotaBucketName } from "./plans.js";
 import { QUOTA_BUCKETS } from "./plans.js";
 import { isPermanentRefreshFailure } from "../token-refresh.js";
-/** Consecutive background refresh failures that trip the dead-vault
- * circuit breaker. Two strikes: one can be a blip, two in a row while
- * rotating tokens mean the refresh token is rotting. */
-export const DEAD_VAULT_TRIP_THRESHOLD = 2;
-/** Cooldown after a trip: the account gets ONE half-open retry after
- * this window, then the breaker re-arms (or resets on success). */
-export const DEAD_VAULT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Dead-vault circuit breaker predicates (ONE definition — the refresh
- * loop and the scanner roster compose these instead of re-spelling the
- * manifest semantics).
- */
-export function isBreakerTripped(meta: {
-  refreshFailures?: number;
-  breakerTrippedAt?: string;
-}): boolean {
-  // The timestamp IS the trip state: recordRefresh sets it when the
-  // counter crosses the threshold OR a permanent failure strikes early
-  // (count 1). Reset paths (success, re-login) delete it. Testing the
-  // counter too would miss the permanent-failure early trip, where the
-  // count legitimately sits below the threshold.
-  return !!meta.breakerTrippedAt;
-}
-
-export function isBreakerCooldownElapsed(
-  meta: {
-    breakerTrippedAt?: string;
-  },
-  now: number = Date.now(),
-): boolean {
-  if (!meta.breakerTrippedAt) return false;
-  const at = Date.parse(meta.breakerTrippedAt);
-  if (Number.isNaN(at)) return false;
-  return now - at >= DEAD_VAULT_COOLDOWN_MS;
-}
-
-export function isHalfOpenRetryInFlight(meta: {
-  breakerRetryAt?: string;
-}): boolean {
-  return !!meta.breakerRetryAt;
-}
 import {
   moveServingPointer,
   resolveServingMap,
   type ServingMap,
 } from "./serving.js";
 import {
+  readJsonFile,
+  writeJsonFileAtomic,
+} from "../../app/json-file.js";
+import {
+  emptyPrefsFile,
+  prefsKeysFor,
+  sanitizePrefs,
+  type AccountPrefs,
+  type AccountPrefsFile,
+} from "./prefs.js";
+import {
   readManifest,
   writeManifest,
   emptyManifest,
+  dropDanglingServingPointers,
   type AccountMeta,
   type AccountsManifest,
 } from "./manifest.js";
+
+import {
+  DEAD_VAULT_TRIP_THRESHOLD,
+  aliveAccounts,
+  deadAccountError,
+  isDeadAccount,
+} from "./dead-vault-breaker.js";
+
+export {
+  DEAD_VAULT_TRIP_THRESHOLD,
+  DEAD_VAULT_COOLDOWN_MS,
+  isBreakerTripped,
+  isBreakerCooldownElapsed,
+  isHalfOpenRetryInFlight,
+  isDeadAccount,
+  aliveAccounts,
+  deadAccountError,
+} from "./dead-vault-breaker.js";
 
 export class MaxAccountsError extends Error {
   readonly code = "MAX_ACCOUNTS_REACHED";
@@ -230,6 +218,8 @@ export async function persistExtractedTokens(
 
 export interface AccountStorePaths {
   manifestPath: string;
+  /** Hashed-identity preference store (account-prefs.json). */
+  prefsPath?: string;
   accountsDir: string;
   legacyVaultPath: string;
 }
@@ -240,6 +230,7 @@ export function accountStorePaths(): AccountStorePaths {
   const accountsDir = join(dirname(legacyVaultPath), "accounts");
   return {
     manifestPath: join(dirname(legacyVaultPath), "accounts.json"),
+    prefsPath: join(dirname(legacyVaultPath), "account-prefs.json"),
     accountsDir,
     legacyVaultPath,
   };
@@ -276,6 +267,76 @@ export class AccountStore {
 
   private keyConfig(): VaultKeyConfig {
     return this.keyConfigOverride ?? configuredVault().keyConfig;
+  }
+
+  /** Per-identity preferences (hashed identity key). Deleted accounts
+   * lose their entry in deleteAccount — delete means delete. */
+  private readPrefsFile(): AccountPrefsFile {
+    const prefsPath = this.paths.prefsPath;
+    if (!prefsPath) return emptyPrefsFile();
+    const raw = readJsonFile<AccountPrefsFile | null>(prefsPath, null);
+    if (!raw || raw.version !== 1 || typeof raw.entries !== "object") {
+      return emptyPrefsFile();
+    }
+    return raw;
+  }
+
+  private writePrefsFile(file: AccountPrefsFile): void {
+    if (this.paths.prefsPath) {
+      writeJsonFileAtomic(this.paths.prefsPath, file, 0o600);
+    }
+  }
+
+  /** Persist an account's current prefs under every hashed identity it
+   * carries, so a later re-add (or re-login after a tombstone) restores
+   * them even when only one identity is known at that point. */
+  private rememberPrefs(entry: AccountMeta & { uid?: string; userKeys?: { ID?: string }[] }): void {
+    const keys = prefsKeysFor(entry);
+    if (!keys.length) return;
+    const file = this.readPrefsFile();
+    for (const key of keys) {
+      const merged = sanitizePrefs({
+        ...file.entries[key],
+        ...(entry.label ? { label: entry.label } : {}),
+        ...(entry.floors ? { floors: entry.floors } : {}),
+        ...(entry.failover === false ? { failover: false } : {}),
+      });
+      // An enabled failover is the default: never store `true` (keeps the
+      // file minimal and lets a default always win).
+      if (entry.failover !== false) delete merged.failover;
+      if (!Object.keys(merged).length) {
+        delete file.entries[key];
+      } else {
+        file.entries[key] = merged;
+      }
+    }
+    this.writePrefsFile(file);
+  }
+
+  /** First stored prefs matching any of the account's hashed identities. */
+  private savedPrefsFor(
+    source: AccountMeta & { uid?: string; userKeys?: { ID?: string }[] },
+  ): AccountPrefs | undefined {
+    const file = this.readPrefsFile();
+    for (const key of prefsKeysFor(source)) {
+      const hit = file.entries[key];
+      if (hit) return sanitizePrefs(hit);
+    }
+    return undefined;
+  }
+
+  private forgetPrefs(
+    entry: AccountMeta & { uid?: string; userKeys?: { ID?: string }[] },
+  ): void {
+    const file = this.readPrefsFile();
+    let changed = false;
+    for (const key of prefsKeysFor(entry)) {
+      if (key in file.entries) {
+        delete file.entries[key];
+        changed = true;
+      }
+    }
+    if (changed) this.writePrefsFile(file);
   }
 
   vaultPathFor(id: string): string {
@@ -377,18 +438,96 @@ export class AccountStore {
     return manifest.accounts;
   }
 
+  /** Alive (non-dead) accounts only — the roster view every routing,
+   * failover, balance and polling path consumes. Dead tombstones stay
+   * out of it; the account board reads list() to show them. */
+  async listAlive(): Promise<AccountMeta[]> {
+    return aliveAccounts(await this.list());
+  }
+
+  /** Mark one manifest entry dead in place and hand the active/serving
+   * pointers to the next alive account. Shared by markDead and the
+   * missing-vault sweep. Returns true when the entry was not dead yet. */
+  private tombstoneEntry(
+    manifest: AccountsManifest,
+    entry: AccountMeta,
+    reason?: string,
+  ): boolean {
+    const wasDead = isDeadAccount(entry);
+    entry.dead = true;
+    entry.deadAt = entry.deadAt ?? new Date().toISOString();
+    if (reason) entry.deadReason = reason.slice(0, 200);
+    const isAlive = (candidate: string) =>
+      candidate !== entry.id &&
+      manifest.accounts.some((a) => a.id === candidate && !isDeadAccount(a));
+    const nextAlive =
+      manifest.accounts.find((a) => a.id !== entry.id && !isDeadAccount(a))?.id ??
+      null;
+    if (manifest.activeId === entry.id) manifest.activeId = nextAlive;
+    if (manifest.activeId && !isAlive(manifest.activeId)) {
+      manifest.activeId = nextAlive;
+    }
+    dropDanglingServingPointers(manifest, (holder) => isAlive(holder));
+    return !wasDead;
+  }
+
+  /** Mark an account dead (vault/session unusable). The tombstone stays
+   * in the manifest so the account board can offer Relogin; re-login of
+   * the same account id (saveAccount upsert) clears it. */
+  async markDead(id: string, reason?: string): Promise<void> {
+    await this.enqueue(async () => {
+      await this.ensureMigrated();
+      const manifest = readManifest(this.paths.manifestPath);
+      const entry = manifest?.accounts.find((a) => a.id === id);
+      if (!manifest || !entry) return;
+      this.tombstoneEntry(manifest, entry, reason);
+      writeManifest(this.paths.manifestPath, manifest);
+      logger.warn({ accountId: id, activeId: manifest.activeId }, "Account marked dead");
+    });
+  }
+
+  /** Clear the dead tombstone (re-login / successful heal). */
+  async clearDead(id: string): Promise<void> {
+    await this.withManifestEntry(
+      id,
+      (entry) => {
+        delete entry.dead;
+        delete entry.deadAt;
+        delete entry.deadReason;
+      },
+      undefined,
+      { missingOk: true, skipMigration: true },
+    );
+  }
+
   async getActiveAccountId(): Promise<string | null> {
     await this.ensureMigrated();
     const manifest = readManifest(this.paths.manifestPath) ?? emptyManifest();
-    return manifest.activeId;
+    const active = manifest.accounts.find((a) => a.id === manifest.activeId);
+    if (active && !isDeadAccount(active)) return active.id;
+    // Dead or dangling active pointer: the first alive account is the
+    // active one (a dead account never holds the home pointer).
+    return (
+      manifest.accounts.find((a) => !isDeadAccount(a))?.id ?? null
+    );
   }
 
   /** Fully derived serving map (absent/partial keys collapse to activeId —
-   * account semantics). One read point for pointer resolution. */
+   * account semantics). One read point for pointer resolution.
+   * Dead holders are replaced by the first alive account — a dead
+   * account never serves any bucket. */
   async getServingMap(): Promise<ServingMap> {
     await this.ensureMigrated();
     const manifest = readManifest(this.paths.manifestPath) ?? emptyManifest();
-    return resolveServingMap(manifest.serving, manifest.activeId);
+    const map = resolveServingMap(manifest.serving, manifest.activeId);
+    const aliveId =
+      manifest.accounts.find((a) => !isDeadAccount(a))?.id ?? null;
+    for (const bucket of QUOTA_BUCKETS) {
+      const holder = map[bucket];
+      const meta = manifest.accounts.find((a) => a.id === holder);
+      if (!meta || isDeadAccount(meta)) map[bucket] = aliveId;
+    }
+    return map;
   }
 
   /**
@@ -423,7 +562,20 @@ export class AccountStore {
       }
 
       if (!existing) {
-        manifest.accounts.push(this.manifestEntryFromTokens(id, tokens));
+        const entry = this.manifestEntryFromTokens(id, tokens);
+        // Re-adding a previously removed account (same Proton identity):
+        // restore label / floors / failover from the hashed prefs file.
+        const saved = this.savedPrefsFor({
+          ...entry,
+          uid: tokens.uid,
+          userKeys: tokens.userKeys,
+        });
+        if (saved) {
+          if (saved.label) entry.label = saved.label;
+          if (saved.floors) entry.floors = saved.floors;
+          if (saved.failover === false) entry.failover = false;
+        }
+        manifest.accounts.push(entry);
         if (!manifest.activeId) {
           manifest.activeId = id;
         }
@@ -432,9 +584,11 @@ export class AccountStore {
         existing.lastRefreshAt = tokens.extractedAt;
         if (tokens.protonUserId) existing.protonUserId = tokens.protonUserId;
         delete existing.lastRefreshFailure;
-        // Re-login (upsert path): fresh tokens prove the vault is alive.
-        // The dead-vault breaker resets IMMEDIATELY — the counter must
-        // never outlive its evidence.
+        // Re-login (upsert path): fresh tokens revive the account — the
+        // dead tombstone and the dead-vault breaker reset IMMEDIATELY.
+        delete existing.dead;
+        delete existing.deadAt;
+        delete existing.deadReason;
         delete existing.refreshFailures;
         delete existing.breakerTrippedAt;
         delete existing.breakerRetryAt;
@@ -456,8 +610,11 @@ export class AccountStore {
       await this.ensureMigrated();
       const manifest = readManifest(this.paths.manifestPath);
       if (!manifest) return;
+      const removed = manifest.accounts.find((a) => a.id === id);
       const remaining = manifest.accounts.filter((a) => a.id !== id);
       if (remaining.length === manifest.accounts.length) return;
+      // Delete means delete: the account's remembered prefs go too.
+      if (removed) this.forgetPrefs(removed);
 
       await deleteVault(this.vaultPathFor(id));
       const slotDir = join(this.paths.accountsDir, id);
@@ -472,12 +629,7 @@ export class AccountStore {
       }
       // Per-tier pointers must never dangle on a removed account; a
       // removed holder falls back to the (possibly reassigned) home.
-      if (manifest.serving) {
-        for (const bucket of QUOTA_BUCKETS) {
-          if (manifest.serving[bucket] === id) delete manifest.serving[bucket];
-        }
-        if (Object.keys(manifest.serving).length === 0) delete manifest.serving;
-      }
+      dropDanglingServingPointers(manifest, (holder) => holder !== id);
       writeManifest(this.paths.manifestPath, manifest);
       logger.info({ accountId: id }, "Account deleted");
     });
@@ -487,8 +639,12 @@ export class AccountStore {
     await this.enqueue(async () => {
       await this.ensureMigrated();
       const manifest = readManifest(this.paths.manifestPath);
-      if (!manifest || !manifest.accounts.some((a) => a.id === id)) {
+      const entry = manifest?.accounts.find((a) => a.id === id);
+      if (!manifest || !entry) {
         throw new Error(`Unknown account: ${id}`);
+      }
+      if (isDeadAccount(entry)) {
+        throw deadAccountError(id);
       }
       manifest.activeId = id;
       writeManifest(this.paths.manifestPath, manifest);
@@ -505,8 +661,12 @@ export class AccountStore {
     await this.enqueue(async () => {
       await this.ensureMigrated();
       const manifest = readManifest(this.paths.manifestPath);
-      if (!manifest || !manifest.accounts.some((a) => a.id === id)) {
+      const entry = manifest?.accounts.find((a) => a.id === id);
+      if (!manifest || !entry) {
         throw new Error(`Unknown account: ${id}`);
+      }
+      if (isDeadAccount(entry)) {
+        throw deadAccountError(id);
       }
       const next = moveServingPointer("bucket", bucket, id, {
         serving: resolveServingMap(manifest.serving, manifest.activeId),
@@ -564,6 +724,7 @@ export class AccountStore {
         const label = rawLabel.trim().slice(0, 60);
         if (!label) throw new Error("Account label must not be empty");
         entry.label = label;
+        this.rememberPrefs(entry);
         return label;
       },
       (label) => ({ message: "Account renamed", fields: { label } }),
@@ -612,6 +773,7 @@ export class AccountStore {
       id,
       (entry) => {
         entry.floors = clean;
+        this.rememberPrefs(entry);
       },
       () => ({ message: "Account floors set", fields: { floors: clean } }),
     );
@@ -627,6 +789,7 @@ export class AccountStore {
         // Drop the key when (re-)enabled so the manifest stays minimal.
         if (flag) delete entry.failover;
         else entry.failover = false;
+        this.rememberPrefs(entry);
       },
       () => ({
         message: "Account failover participation set",
@@ -660,6 +823,10 @@ export class AccountStore {
    * and the balanced drain's endpoint. Exactly one account may carry
    * the flag — setting it clears the previous holder. */
   async setAccountPrimary(id: string): Promise<void> {
+    const target = (await this.list()).find((a) => a.id === id);
+    if (target && isDeadAccount(target)) {
+      throw deadAccountError(id);
+    }
     await this.withManifestEntry(
       id,
       (entry, manifest) => {
@@ -701,42 +868,32 @@ export class AccountStore {
   }
 
   /**
-   * Drop manifest entries whose vault slot file is gone (e.g. the active
-   * account's vault was deleted by invalidateSession, or a slot dir was
-   * removed by hand). Keeps activeId on a remaining account and clears
-   * per-tier serving pointers that would dangle. Returns removed ids.
+   * Tombstone manifest entries whose vault slot file is gone (e.g. the
+   * active account's vault was deleted by invalidateSession, or a slot dir
+   * was removed by hand). They stay in the roster as dead so the account
+   * board shows them with Relogin (the fix needs no restart); re-login of
+   * the same account revives them. Hands the active/serving pointers to a
+   * live account. Returns newly marked ids.
    */
   async pruneDeadAccounts(): Promise<string[]> {
     return this.enqueue(async () => {
       await this.ensureMigrated();
       const manifest = readManifest(this.paths.manifestPath);
       if (!manifest) return [];
-      const alive = manifest.accounts.filter((a) =>
-        existsSync(this.vaultPathFor(a.id)),
-      );
-      const dead = manifest.accounts.filter(
-        (a) => !existsSync(this.vaultPathFor(a.id)),
-      );
-      if (dead.length === 0) return [];
-      manifest.accounts = alive;
-      if (manifest.activeId && !alive.some((a) => a.id === manifest.activeId)) {
-        manifest.activeId = alive[0]?.id ?? null;
-      }
-      if (manifest.serving) {
-        for (const bucket of QUOTA_BUCKETS) {
-          const holder = manifest.serving[bucket];
-          if (holder && !alive.some((a) => a.id === holder)) {
-            delete manifest.serving[bucket];
-          }
+      const newlyDead: string[] = [];
+      for (const entry of manifest.accounts) {
+        if (existsSync(this.vaultPathFor(entry.id))) continue;
+        if (this.tombstoneEntry(manifest, entry, "vault missing")) {
+          newlyDead.push(entry.id);
         }
-        if (Object.keys(manifest.serving).length === 0) delete manifest.serving;
       }
+      if (newlyDead.length === 0) return [];
       writeManifest(this.paths.manifestPath, manifest);
       logger.warn(
-        { removed: dead.map((a) => a.id), activeId: manifest.activeId },
-        "Pruned accounts with missing vault slots",
+        { markedDead: newlyDead, activeId: manifest.activeId },
+        "Accounts with missing vault slots marked dead",
       );
-      return dead.map((a) => a.id);
+      return newlyDead;
     });
   }
 

@@ -64,3 +64,41 @@ describe('createProtonApi error handling', () => {
         expect(err?.message).toContain('502');
     });
 });
+
+describe('createProtonApi 401 retry', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('hands the rejected credentials to onAuthError and retries with the returned pair', async () => {
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce(new Response('', { status: 401, statusText: 'Unauthorized' }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+        vi.stubGlobal('fetch', fetchMock);
+        const onAuthError = vi.fn(async () => ({ uid: 'u', accessToken: 'fresh' }));
+        const api = createProtonApi({ uid: 'u', accessToken: 'stale', onAuthError });
+
+        await expect(api({ url: 'ai/v1/limits', method: 'get' })).resolves.toEqual({ ok: true });
+        expect(onAuthError).toHaveBeenCalledWith({ uid: 'u', accessToken: 'stale' });
+        const secondInit = fetchMock.mock.calls[1][1] as RequestInit;
+        expect((secondInit.headers as Record<string, string>)['Authorization']).toBe('Bearer fresh');
+    });
+
+    it('leaves the 401 to surface when onAuthError returns null', async () => {
+        const fetchMock = vi.fn(async () =>
+            new Response(JSON.stringify({ Code: 10013, Error: 'Invalid refresh token' }), {
+                status: 401,
+                statusText: 'Unauthorized',
+            }));
+        vi.stubGlobal('fetch', fetchMock);
+        const api = createProtonApi({
+            uid: 'u',
+            accessToken: 'stale',
+            onAuthError: async () => null,
+        });
+
+        await expect(api({ url: 'ai/v1/limits', method: 'get' })).rejects.toMatchObject({
+            status: 401,
+            Code: 10013,
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+});

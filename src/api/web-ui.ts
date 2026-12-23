@@ -173,7 +173,10 @@ button.update-chip:disabled, button.auth-chip:disabled { opacity: 0.55; cursor: 
 const NAV_HOST_CSS = `
 body { padding-left: 52px; }
 body.box-nav-expanded { padding-left: 200px; }
-@media (max-width: 640px) { #box-nav-host { display: none; } body { padding-left: 0; } }
+@media (max-width: 640px) {
+  body { padding-left: 0; padding-bottom: 56px; }
+  body.box-nav-expanded { padding-left: 0; padding-bottom: 56px; }
+}
 `;
 
 /** SSOT HTML escaper for every box-rendered page fragment (attribute or

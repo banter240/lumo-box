@@ -66,6 +66,18 @@ describe("quota tracker checkError contract (dead-vault visibility)", () => {
     expect(snap?.checkedAt).toBeGreaterThan(0);
   });
 
+  it("clearCheckFailed drops the error and its timestamp, reporting whether anything changed", () => {
+    const dir = scratch();
+    const tracker = makeTracker(dir);
+    tracker.markCheckFailed("acc1", "401 Invalid access token");
+    expect(tracker.clearCheckFailed("acc1")).toBe(true);
+    const snap = tracker.snapshot("acc1");
+    expect(snap?.checkError).toBeNull();
+    expect(snap?.checkErrorAt).toBe(0);
+    expect(tracker.clearCheckFailed("acc1")).toBe(false);
+    expect(tracker.clearCheckFailed("never-seen")).toBe(false);
+  });
+
   it("values survive the failure (last-known remaining stays for diagnosis)", () => {
     const dir = scratch();
     const tracker = makeTracker(dir);

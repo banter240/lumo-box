@@ -15,6 +15,9 @@ export {
   isBreakerTripped,
   isBreakerCooldownElapsed,
   isHalfOpenRetryInFlight,
+  isDeadAccount,
+  aliveAccounts,
+  deadAccountError,
 } from "./store.js";
 export type { AccountStorePaths, SaveAccountResult } from "./store.js";
 export {

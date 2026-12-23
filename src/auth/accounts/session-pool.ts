@@ -32,10 +32,12 @@ interface PooledSession {
 export interface SessionPoolDeps {
   store: AccountStore;
   /** Builds an authenticated SessionApi with 401 self-heal for stored
-   * tokens; persisting rotated pairs back into the vault. */
+   * tokens; persisting rotated pairs back into the vault. The account id
+   * lets the heal re-read the vault's freshest pair before refreshing. */
   sessionApiFor: (
     tokens: StoredTokens,
     onStaleCredentials?: (fresh: StoredTokens) => Promise<void>,
+    accountId?: string,
   ) => Promise<SessionApi>;
   /** Quota sensors wired per pooled client (observe/depleted under the
    * FROZEN account id — the pool passes its own frozen id, never the
@@ -76,7 +78,7 @@ export class AccountSessionPool {
     }
     const persistFresh = (fresh: StoredTokens): Promise<void> =>
       this.deps.persistFreshVault(accountId, fresh, tokens);
-    const api = await this.deps.sessionApiFor(tokens, persistFresh);
+    const api = await this.deps.sessionApiFor(tokens, persistFresh, accountId);
     // Frozen at construction: crediting usage to whatever account
     // happens to be active at observation time would corrupt ledgers.
     const frozenAccountId = accountId;

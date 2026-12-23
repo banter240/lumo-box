@@ -31,7 +31,9 @@ export {
   canRefreshWithToken,
   isPermanentRefreshFailure,
   isRefreshDeadMessage,
+  planStoredHeal,
   refreshWithRefreshToken,
+  type StoredHealPlan,
   SESSION_EXPIRED_NOTICE,
 } from "./token-refresh.js";
 

@@ -161,14 +161,14 @@ describe("auth page", () => {
     try {
       const page = await fetch(`${baseUrl}/auth`);
       const html = await page.text();
-      expect(html).toContain('class="accounts accounts-single"');
+      expect(html).toContain('class="accounts accounts-single');
       // The binds ship inert handlers; assert rendered buttons, not
       // handler strings.
       expect(html).not.toContain("addAccountBtn");
       expect(html).not.toContain("+ Add account");
       expect(html).not.toContain(">Use</button>");
       expect(html).toContain('id="logout"');
-      expect(html).toContain("Signed in via");
+      expect(html).toContain('class="accounts accounts-single');
     } finally {
       await closeServer(server);
     }

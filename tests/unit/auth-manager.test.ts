@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 describe('AuthManager.refreshNow', () => {
-  it('deletes the vault and notifies on a permanent refresh failure', async () => {
+  it('keeps the vault as a dead tombstone and notifies on a permanent refresh failure', async () => {
     const onSessionInvalid = vi.fn();
     const manager = new AuthManager({
       provider: fakeProvider(async () => {
@@ -54,7 +54,9 @@ describe('AuthManager.refreshNow', () => {
     });
 
     await expect(manager.refreshNow()).rejects.toThrow(/401/);
-    expect(existsSync(vaultPath)).toBe(false);
+    // The vault stays on disk so the account survives as a dead tombstone
+    // (re-login of the same account id revives it instead of losing it).
+    expect(existsSync(vaultPath)).toBe(true);
     expect(onSessionInvalid).toHaveBeenCalledWith(SESSION_EXPIRED_NOTICE);
     expect(manager.getHealth().valid).toBe(false);
   });
@@ -95,6 +97,6 @@ describe('AuthManager.refreshNow', () => {
 
     await expect(manager.refreshNow()).rejects.toThrow(/503/);
     expect(onSessionInvalid).toHaveBeenCalledTimes(1);
-    expect(existsSync(vaultPath)).toBe(false);
+    expect(existsSync(vaultPath)).toBe(true);
   });
 });

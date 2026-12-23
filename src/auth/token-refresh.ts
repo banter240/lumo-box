@@ -123,6 +123,35 @@ export async function refreshStoredTokens(
 export const SESSION_EXPIRED_NOTICE =
   "Proton session expired. Tokens could not be refreshed. Log in again.";
 
+export type StoredHealPlan =
+  | { kind: "adopt"; uid: string; accessToken: string }
+  | { kind: "refresh"; tokens: StoredTokens }
+  | { kind: "none" };
+
+/**
+ * How a stored-token 401 heals, given the credentials the rejected
+ * request carried and the vault's current pair. A vault pair with a
+ * different access token was written by another rotation (probe,
+ * background refresh, re-login): adopt it instead of refreshing with
+ * the superseded refresh token, which Proton answers with 10013.
+ */
+export function planStoredHeal(
+  used: { uid: string; accessToken: string },
+  fallback: StoredTokens,
+  current: StoredTokens | null,
+): StoredHealPlan {
+  if (current?.accessToken && current.accessToken !== used.accessToken) {
+    return {
+      kind: "adopt",
+      uid: current.uid ?? used.uid,
+      accessToken: current.accessToken,
+    };
+  }
+  const source = current ?? fallback;
+  if (!source.refreshToken) return { kind: "none" };
+  return { kind: "refresh", tokens: source };
+}
+
 const PERMANENT_REFRESH_STATUS = new Set([400, 401, 403, 422]);
 
 /**

@@ -255,6 +255,7 @@ export function createApiServerHarness(
     resolveActiveAccountId: async () => activeId,
     getAccountStore: () => ({
       list: async () => accounts,
+      listAlive: async () => accounts.filter((a: { dead?: boolean }) => !a.dead),
       activate,
       activateServing,
       getActiveAccountId: async () => activeId,
@@ -270,6 +271,7 @@ export function createApiServerHarness(
     getAuthManager: () => undefined,
     getSessionNotice: () => null,
     setOnSessionInvalid: () => {},
+    setOnAccountDead: () => {},
     getLumoClient: () =>
       opts.fakeClient ? ({ __fake: true } as unknown as LumoClient) : undefined,
     getQuotaReprobeScanner: () => undefined,

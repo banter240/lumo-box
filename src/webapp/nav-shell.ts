@@ -45,7 +45,7 @@ export type NavAction = "theme" | "updates" | "restart" | "shutdown" | "lock";
 
 export const NAV_ITEMS = [
   { id: "lumo", label: "Lumo webapp", href: "/", icon: NAV_ICON_LUMO },
-  { id: "auth", label: "Account", href: "/auth", icon: NAV_ICON_ACCOUNT },
+  { id: "auth", label: "Account", href: "/account", icon: NAV_ICON_ACCOUNT },
   { id: "config", label: "Settings", href: "/config", icon: NAV_ICON_SETTINGS },
 ] as const;
 
@@ -196,7 +196,7 @@ nav { display: contents; }
 .box-nav-item:hover, #box-nav-toggle:hover { background: var(--purple-soft, rgba(139,124,255,.18)); color: var(--purple, #8b7cff); }
 .box-nav-item.active { background: var(--purple-soft, rgba(139,124,255,.18)); color: var(--purple, #8b7cff); }
 .box-nav-item.box-nav-danger:hover { background: rgba(255,80,80,.18); color: #ff6b6b; }
-.box-nav-chip { font-size: 12px; padding: 8px 10px; overflow: hidden; text-overflow: ellipsis; }
+.box-nav-chip { overflow: hidden; text-overflow: ellipsis; }
 .box-nav-chip .box-nav-label { text-overflow: ellipsis; }
 .box-nav-chip.ready { color: var(--purple, #8b7cff); }
 .box-nav-chip.err { color: #ff6b6b; }
@@ -228,6 +228,17 @@ svg { width: 18px; height: 18px; flex: none; }
 :host(.expanded) .box-nav-group { display: flex; }
 .box-nav-group-label { font: 700 10px/1 system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase; color: var(--muted, #a39eb8); white-space: nowrap; }
 button.box-nav-item { width: 100%; }
+@media (max-width: 640px) {
+  :host { left: 0; right: 0; top: auto; bottom: 0; width: 100%; height: 56px; flex-direction: row;
+    align-items: center; justify-content: space-around; gap: 0; padding: 4px 6px; overflow-x: auto;
+    border-right: 0; border-top: 1px solid var(--line, #3b364a); }
+  :host(.expanded) { width: 100%; }
+  #box-nav-toggle { display: none; }
+  .box-nav-label, .box-nav-group, .box-nav-sep, .box-nav-chip .box-nav-label { display: none !important; }
+  .box-nav-item, #box-nav-toggle { flex: 0 0 auto; padding: 8px; gap: 0; justify-content: center; }
+  .box-nav-item.box-nav-chip { padding: 8px; }
+  .box-nav-dot { top: 4px; right: 4px; }
+}
 `;
 
 /** Bindings for the action buttons, run inside the shadow root. Theme is

@@ -170,19 +170,17 @@ export class AuthManager {
     }
 
     /**
-     * Drop the local vault and in-memory session so /auth shows the login form.
-     * Remote revoke is skipped: the refresh token is already dead.
+     * Mark the session invalid and drop the in-memory session so /auth
+     * shows the login form. The vault file is kept: the account stays in
+     * the roster as a dead tombstone so a re-login of the SAME account
+     * (id match) revives the slot with its label/floors intact instead of
+     * deleting it. Remote revoke is skipped: the refresh token is dead.
      */
     async invalidateSession(reason = SESSION_EXPIRED_NOTICE): Promise<void> {
         if (this.invalidated) return;
         this.invalidated = true;
         this.stopAutoRefresh();
-        logger.warn({ reason }, 'Session invalid; deleting vault and waiting for /auth');
-        try {
-            await deleteTokenCache(this.vaultPath);
-        } catch (error) {
-            logger.warn({ error }, 'Could not delete vault after refresh failure');
-        }
+        logger.warn({ reason }, 'Session invalid; keeping the vault as a dead tombstone and waiting for /auth');
         this.onSessionInvalid?.(reason);
     }
 

@@ -10,6 +10,7 @@
  */
 
 import type { AccountMeta } from "./manifest.js";
+import { aliveAccounts } from "./dead-vault-breaker.js";
 
 export interface FailoverCandidate {
   id: string;
@@ -22,7 +23,7 @@ export interface FailoverDecision {
     enabled: boolean;
     failoverOnQuota: boolean;
   };
-  accounts: Pick<AccountMeta, "id" | "failover" | "primary">[];
+  accounts: Pick<AccountMeta, "id" | "failover" | "primary" | "dead">[];
   currentId: string | null;
   /** Optional live view (QuotaTracker); callers without a tracker pass
    * nothing and the plain round-robin applies. */
@@ -43,7 +44,7 @@ export function decideFailover(
   if (!decision.config.enabled || !decision.config.failoverOnQuota) {
     return null;
   }
-  const ids = decision.accounts.map((a) => a.id);
+  const ids = aliveAccounts(decision.accounts).map((a) => a.id);
   if (ids.length < 2 || !decision.currentId) return null;
   const at = ids.indexOf(decision.currentId);
   if (at === -1) return null;

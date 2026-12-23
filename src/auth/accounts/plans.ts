@@ -31,16 +31,18 @@ export const PLAN_NAMES: readonly PlanName[] = [
 
 /** Quota buckets tracked per account. Order matters for display:
  * chat buckets first, the weekly image allowance last. */
-export const QUOTA_BUCKETS = ["lite", "max", "images"] as const;
+export const QUOTA_BUCKETS = ["max", "lite", "images"] as const;
 
 export type QuotaBucketName = (typeof QUOTA_BUCKETS)[number];
 
 /** Chat buckets completion traffic bills against (QUOTA_BUCKETS minus the
  * weekly images allowance). SSOT for every "iterate the routable pools"
  * site — no ad-hoc ["max","lite"] literals anywhere. */
+/** Chat buckets in display order: max first — it is the default model
+ * tier and the one people look at first. */
 export const MESSAGE_BUCKETS = [
-  "lite",
   "max",
+  "lite",
 ] as const satisfies readonly QuotaBucketName[];
 
 export type MessageBucketName = (typeof MESSAGE_BUCKETS)[number];

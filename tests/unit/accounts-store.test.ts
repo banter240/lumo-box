@@ -247,7 +247,7 @@ describe("AccountStore.saveAccount", () => {
     expect(readManifest(manifestPath())?.accounts).toHaveLength(1);
   });
 
-  it("pruneDeadAccounts drops entries whose vault slot is gone and promotes a healthy active", async () => {
+  it("pruneDeadAccounts marks entries whose vault slot is gone as dead and promotes a healthy active", async () => {
     scratch();
     const store = storeFor(10);
     await store.saveAccount(tokensFor("a"));
@@ -255,12 +255,16 @@ describe("AccountStore.saveAccount", () => {
     await store.activate("a");
     await rmSync(store.vaultPathFor("a"));
 
-    const removed = await store.pruneDeadAccounts();
+    const marked = await store.pruneDeadAccounts();
 
-    expect(removed).toEqual(["a"]);
+    expect(marked).toEqual(["a"]);
     const manifest = readManifest(manifestPath());
-    expect(manifest?.accounts.map((x) => x.id)).toEqual(["b"]);
+    // The tombstone stays in the roster (board shows Relogin) but is out
+    // of the alive view and no longer the active home.
+    expect(manifest?.accounts.map((x) => x.id)).toEqual(["a", "b"]);
+    expect(manifest?.accounts.find((x) => x.id === "a")?.dead).toBe(true);
     expect(manifest?.activeId).toBe("b");
+    expect((await store.listAlive()).map((x) => x.id)).toEqual(["b"]);
   });
 
   it("pruneDeadAccounts clears serving pointers aimed at a dead slot", async () => {
@@ -274,7 +278,7 @@ describe("AccountStore.saveAccount", () => {
     await store.pruneDeadAccounts();
 
     const manifest = readManifest(manifestPath());
-    expect(manifest?.accounts.map((x) => x.id)).toEqual(["b"]);
+    expect(manifest?.accounts.map((x) => x.id)).toEqual(["a", "b"]);
     expect(manifest?.serving?.lite ?? null).not.toBe("a");
   });
 

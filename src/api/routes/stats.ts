@@ -44,9 +44,14 @@ export type StatsQuotaSnapshot = Pick<
  * so partial fixture maps stay assignable). */
 export interface TrackerBucketLoose {
   remaining: number | null;
+  updatedAt?: number;
+  percent?: number | null;
+  denominator?: number | null;
+  resumeTarget?: number | null;
+  refreshing?: boolean;
+  unlimited?: boolean;
   officialTotal: number | null;
   lockedAt: number | null;
-  unlimited?: boolean;
 }
 
 export interface StatsRouterHooks {
@@ -68,6 +73,13 @@ export interface StatsRouterHooks {
     serving: Record<string, string | null>;
     activeId: string | null;
   }>;
+  /** Routing mode and per-bucket strategy (the config effective at call
+   * time), so an orchestrator sees sequential vs balanced without
+   * parsing config.yaml. Optional: tests/direct wiring may omit it. */
+  routing?: () => {
+    routing: "account" | "bucket";
+    strategies: Record<"lite" | "max", "sequential" | "balanced">;
+  };
 }
 
 interface BucketStat {
@@ -77,7 +89,17 @@ interface BucketStat {
   walled: boolean;
   locked: boolean;
   officialTotal: number | null;
+  updatedAt: number;
+  percent: number | null;
+  denominator: number | null;
+  resumeTarget: number | null;
+  refreshing: boolean;
+  unlimited: boolean;
 }
+
+/** Older than this since the last successful probe ⇒ quota numbers may be
+ * stale (the idle poll is expected to re-probe well inside the window). */
+const STALE_CHECK_MS = 30 * 60_000;
 
 interface AccountEntry {
   id: string;
@@ -87,6 +109,8 @@ interface AccountEntry {
   primary: boolean;
   floors: Record<QuotaBucketName, number>;
   quota: Record<QuotaBucketName, BucketStat>;
+  checkedAt: number;
+  stale: boolean;
   checkError: string | null;
   checkErrorAt: number;
   serving: string[];
@@ -119,6 +143,12 @@ function bucketStat(
       : locked || (effective !== null && effective <= 0),
     locked,
     officialTotal: b?.officialTotal ?? null,
+    updatedAt: b?.updatedAt ?? 0,
+    percent: b?.percent ?? null,
+    denominator: b?.denominator ?? null,
+    resumeTarget: b?.resumeTarget ?? null,
+    refreshing: b?.refreshing === true,
+    unlimited,
   };
 }
 
@@ -135,7 +165,9 @@ function accountEntry(
   account: AccountMeta,
   snap: StatsQuotaSnapshot | null,
   servingMap: Record<string, string | null>,
+  now: number,
 ): AccountEntry {
+  const checkedAt = snap?.checkedAt ?? 0;
   return {
     id: account.id,
     label: account.label,
@@ -153,6 +185,8 @@ function accountEntry(
       images: bucketStat(account, "images", snap),
     },
     checkError: snap?.checkError ?? null,
+    checkedAt,
+    stale: checkedAt === 0 || now - checkedAt > STALE_CHECK_MS,
     checkErrorAt: snap?.checkErrorAt ?? 0,
     serving: servingBuckets(servingMap, account.id),
   };
@@ -216,18 +250,23 @@ export function createStatsRouter(hooks: StatsRouterHooks): Router {
 
   router.get("/v1/stats", async (_req: Request, res: Response) => {
     try {
+      const now = Date.now();
       const servingState = await hooks.serving();
       const servingMap = servingState.serving;
+      const routing = hooks.routing?.();
 
       const roster = await hooks.roster();
       if (roster) {
         // Multi-account: full roster payload, hints over the roster.
         const entries = roster.accounts.map((a) =>
-          accountEntry(a, hooks.quota(a.id), servingMap),
+          accountEntry(a, hooks.quota(a.id), servingMap, now),
         );
         res.json({
+          generatedAt: now,
           accounts: entries,
           activeId: roster.activeId,
+          serving: servingMap,
+          ...(routing ?? {}),
           routingHints: routingHints(entries),
         });
         return;
@@ -246,10 +285,13 @@ export function createStatsRouter(hooks: StatsRouterHooks): Router {
         lastRefreshAt: "",
         failover: true,
       };
-      const entry = accountEntry(meta, hooks.quota(single.id), servingMap);
+      const entry = accountEntry(meta, hooks.quota(single.id), servingMap, now);
       res.json({
+        generatedAt: now,
         accounts: [entry],
         activeId: servingState.activeId,
+        serving: servingMap,
+        ...(routing ?? {}),
         routingHints: routingHints([entry]),
       });
     } catch (error) {

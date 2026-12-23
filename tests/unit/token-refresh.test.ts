@@ -1,6 +1,59 @@
 import { describe, it, expect } from 'vitest';
-import { isPermanentRefreshFailure, SESSION_EXPIRED_NOTICE } from '../../src/auth/token-refresh.js';
+import {
+  isPermanentRefreshFailure,
+  planStoredHeal,
+  SESSION_EXPIRED_NOTICE,
+} from '../../src/auth/token-refresh.js';
 import { isRecoverableAuthError } from '../../src/app/index.js';
+import type { StoredTokens } from '../../src/auth/types.js';
+
+const stored = (over: Partial<StoredTokens> = {}): StoredTokens =>
+  ({
+    method: 'login',
+    uid: 'uid-1',
+    accessToken: 'at-old',
+    refreshToken: 'rt-old',
+    extractedAt: '2026-01-01T00:00:00.000Z',
+    ...over,
+  }) as StoredTokens;
+
+describe('planStoredHeal', () => {
+  it('adopts the vault pair when another rotation already replaced the rejected access token', () => {
+    const used = { uid: 'uid-1', accessToken: 'at-old' };
+    const fallback = stored();
+    const current = stored({ accessToken: 'at-new', refreshToken: 'rt-new' });
+    expect(planStoredHeal(used, fallback, current)).toEqual({
+      kind: 'adopt',
+      uid: 'uid-1',
+      accessToken: 'at-new',
+    });
+  });
+
+  it('refreshes with the vault pair when the vault still holds the rejected token', () => {
+    const used = { uid: 'uid-1', accessToken: 'at-old' };
+    const fallback = stored();
+    const current = stored();
+    expect(planStoredHeal(used, fallback, current)).toEqual({
+      kind: 'refresh',
+      tokens: current,
+    });
+  });
+
+  it('refreshes with the caller snapshot when the vault is unreadable', () => {
+    const used = { uid: 'uid-1', accessToken: 'at-old' };
+    const fallback = stored();
+    expect(planStoredHeal(used, fallback, null)).toEqual({
+      kind: 'refresh',
+      tokens: fallback,
+    });
+  });
+
+  it('reports nothing to do without any refresh token', () => {
+    const used = { uid: 'uid-1', accessToken: 'at-old' };
+    const fallback = stored({ refreshToken: undefined });
+    expect(planStoredHeal(used, fallback, null)).toEqual({ kind: 'none' });
+  });
+});
 
 describe('isPermanentRefreshFailure', () => {
   it('treats Proton auth rejections as permanent', () => {

@@ -98,10 +98,23 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 1rem; align-items: start;
       min-height: calc(100vh - 8rem);
     }
-    .side {
-      position: sticky; top: 1rem; display: flex; flex-direction: column; gap: 0.15rem;
-      padding: 0.45rem; background: var(--card); border: 1px solid var(--line);
+    /* Shared by the settings sidebar and the toolbar: both are sticky cards. */
+    .sticky-card {
+      position: sticky; top: 1rem;
+      background: var(--card); border: 1px solid var(--line);
       border-radius: var(--radius); box-shadow: var(--shadow);
+    }
+    /* Opaque band from the viewport top down over the toolbar so scrolled
+       settings never show through behind it. */
+    .toolbar-sticky {
+      position: sticky; top: 0; z-index: 20;
+      margin: -1rem 0 1rem; padding-top: 1rem;
+      background: var(--bg);
+    }
+    .toolbar-sticky .toolbar { position: static; }
+    .side {
+      display: flex; flex-direction: column; gap: 0.15rem;
+      padding: 0.45rem;
       max-height: calc(100vh - 2rem); overflow-y: auto; overflow-x: hidden; scrollbar-width: thin;
     }
     .side .nav-group {
@@ -132,8 +145,8 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
     .pane-head .lede { margin: 0 0 1rem; }
     .toolbar {
       display: grid; grid-template-columns: minmax(10rem, 18rem) 1fr auto;
-      gap: 0.65rem 0.75rem; align-items: center; margin: 0 0 1rem; padding-bottom: 0.9rem;
-      border-bottom: 1px solid var(--line);
+      gap: 0.65rem 0.75rem; align-items: center;
+      padding: 1rem 1.4rem 0.9rem;
     }
     .toolbar-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
     .toolbar-actions button {
@@ -309,23 +322,25 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
     })();
   </script>
   <div class="layout">
-    <nav class="side" id="nav" aria-label="Setting categories"></nav>
+    <nav class="side sticky-card" id="nav" aria-label="Setting categories"></nav>
     <div>
-      <div class="card">
-        <div class="toolbar">
-          <div class="search-wrap" id="searchWrap">
-            <input id="filter" type="search" autocomplete="off" placeholder="Search settings">
-            <button type="button" id="searchClear" class="search-clear" aria-label="Clear search">×</button>
-          </div>
-          <span id="status" class="hint">Loading…</span>
-          <div class="toolbar-actions">
-            <button id="exportBtn" type="button" class="secondary">Export</button>
-            <button id="importBtn" type="button" class="secondary">Import</button>
-            <button id="resetAll" type="button" class="secondary" disabled>Reset to defaults</button>
-            <button id="saveRestart" type="button">Save</button>
-            <button id="restartBtn" type="button" class="secondary">Restart</button>
-          </div>
+      <div class="toolbar-sticky">
+        <div class="toolbar sticky-card">
+        <div class="search-wrap" id="searchWrap">
+          <input id="filter" type="search" autocomplete="off" placeholder="Search settings">
+          <button type="button" id="searchClear" class="search-clear" aria-label="Clear search">×</button>
         </div>
+        <span id="status" class="hint">Loading…</span>
+        <div class="toolbar-actions">
+          <button id="exportBtn" type="button" class="secondary">Export</button>
+          <button id="importBtn" type="button" class="secondary">Import</button>
+          <button id="resetAll" type="button" class="secondary" disabled>Reset to defaults</button>
+          <button id="saveRestart" type="button">Save</button>
+          <button id="restartBtn" type="button" class="secondary">Restart</button>
+        </div>
+      </div>
+      </div>
+      <div class="card">
         <div class="pane-head" id="paneHead"></div>
         <div id="form"></div>
       </div>

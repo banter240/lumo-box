@@ -39,10 +39,15 @@ export interface ApiFactoryOptions {
     cookies?: string;
     /**
      * Callback invoked on 401 errors to refresh tokens.
+     * Receives the credentials the rejected request carried, so a caller with
+     * stored tokens can tell "someone else rotated them" from "they are dead".
      * Should return new credentials, or null if refresh failed.
      * If provided and returns new credentials, the request will be retried once.
      */
-    onAuthError?: () => Promise<{ uid: string; accessToken: string } | null>;
+    onAuthError?: (used: {
+        uid: string;
+        accessToken: string;
+    }) => Promise<{ uid: string; accessToken: string } | null>;
 }
 
 /**
@@ -125,7 +130,7 @@ export function createProtonApi(options: ApiFactoryOptions): ProtonApi {
             logger.info({ url }, 'Got 401, attempting token refresh...');
 
             try {
-                const newCredentials = await onAuthError();
+                const newCredentials = await onAuthError({ uid, accessToken });
 
                 if (newCredentials) {
                     // Update stored credentials

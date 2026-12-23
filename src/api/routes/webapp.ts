@@ -37,6 +37,7 @@ const SIGNIN_WEB_PREFIX = "/webapp-signin";
 const BOX_PREFIXES = [
   "/v1",
   "/auth",
+  "/account",
   "/config",
   "/health",
   "/metrics",

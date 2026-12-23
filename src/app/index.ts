@@ -37,6 +37,8 @@ import {
   isBreakerTripped,
   isBreakerCooldownElapsed,
   isHalfOpenRetryInFlight,
+  aliveAccounts,
+  isDeadAccount,
   type AccountMeta,
 } from "../auth/accounts/index.js";
 import { readVault } from "../auth/vault/index.js";
@@ -135,6 +137,9 @@ export class Application {
   private onSessionInvalidCb?: () => void;
   /** Server hook: re-activate a recovered account after a re-probe find. */
   onQuotaSwap?: (id: string) => Promise<void>;
+  /** Server hook: a stored account's session was tombstoned (dead refresh
+   * token) outside the booted session — drop its pooled client. */
+  private accountDeadCb?: (accountId: string) => void;
 
   /** Reservation floors of the ACTIVE account from the live manifest
    * (floors decide depletion alongside the tracker snapshot). */
@@ -304,12 +309,12 @@ export class Application {
     // account's vault can be deleted (invalidateSession leaves the
     // manifest entry behind) while the other accounts are still healthy.
     // initializeAuth then falls back to the first readable slot and
-    // prunes the dead entry.
+    // tombstones the dead entry.
     const { manifestPath, accountsDir } = accountStorePaths();
     const manifest = safeReadManifest(manifestPath);
     if (manifest?.accounts?.length) {
-      return manifest.accounts.some((a) =>
-        existsSync(join(accountsDir, a.id, "vault.enc")),
+      return manifest.accounts.some(
+        (a) => !isDeadAccount(a) && existsSync(join(accountsDir, a.id, "vault.enc")),
       );
     }
     return existsSync(resolveDataPath(authConfig.vault.path));
@@ -432,6 +437,11 @@ export class Application {
     this.onSessionInvalidCb = cb;
   }
 
+  /** Set callback for when a stored account is tombstoned as dead. */
+  setOnAccountDead(cb: (accountId: string) => void): void {
+    this.accountDeadCb = cb;
+  }
+
   /**
    * Initialize mock mode - bypass auth, use simulated API responses
    */
@@ -482,13 +492,14 @@ export class Application {
       const store = this.multiAccountStore();
       // Manifest entries without a vault slot file are stale (e.g. the
       // active account's vault was deleted on session invalidation and the
-      // manifest was never updated). Prune them before choosing a target
-      // so a dead entry can neither block boot nor linger in the roster.
+      // manifest was never updated). Tombstone them as dead before
+      // choosing a target so a dead entry can neither block boot nor stay
+      // routable — it remains on the board (with Relogin) until re-added.
       await store.pruneDeadAccounts();
       const requestedId = this.pendingAccountId;
       this.pendingAccountId = undefined;
       const targetId = chooseBootAccountId(
-        await store.list(),
+        await store.listAlive(),
         await store.getActiveAccountId(),
         (id) => store.hasVault(id),
         requestedId,
@@ -529,24 +540,30 @@ export class Application {
         const deadAccountId = this.activeAccountId;
         this.clearAuth(reason ?? SESSION_EXPIRED_NOTICE);
         this.onSessionInvalidCb?.();
-        // invalidateSession deleted the active slot's vault file; drop its
-        // manifest entry now so the roster (and the next boot) never sees a
-        // dangling account that has no vault behind it.
+        // The vault file is kept (AuthManager.invalidateSession no longer
+        // deletes it): mark the account dead so every routing, failover,
+        // balance and polling path ignores it, while the board keeps it
+        // visible with a Relogin button. Re-logging in with the same
+        // account (id match) clears the tombstone via saveAccount.
         if (deadAccountId) {
           void this.multiAccountStore()
-            .pruneDeadAccounts()
-            .then((removed) => {
-              if (removed.length) {
-                logger.info(
-                  { removed },
-                  "Pruned the invalidated account from the roster",
-                );
+            .markDead(deadAccountId, reason ?? SESSION_EXPIRED_NOTICE)
+            .then(async () => {
+              logger.info(
+                { accountId: deadAccountId },
+                "Account marked dead (session invalid)",
+              );
+              // Same end state a restart would reach: if another alive
+              // account remains, boot it instead of sitting logged out.
+              const alive = await this.multiAccountStore().listAlive();
+              if (alive.length) {
+                await this.applyVaultAuth();
               }
             })
             .catch((error) => {
               logger.warn(
                 { error, accountId: deadAccountId },
-                "Could not prune the invalidated account",
+                "Could not mark the invalidated account dead",
               );
             });
         }
@@ -722,7 +739,7 @@ export class Application {
       // read as bot traffic. After the cooldown it re-enters via the
       // ONE half-open retry in the inactive refresh loop, not here.
       // Silent skip by design: the trip itself logged once (recordRefresh).
-      return metas
+      return aliveAccounts(metas)
         .filter((meta) => meta.failover !== false)
         .filter((meta) => !isBreakerTripped(meta))
         .map((meta): ProbeAccount => ({
@@ -790,10 +807,14 @@ export class Application {
   }
 
   /** Session API for stored tokens — fresh per call: token refreshes
-   * swap credentials constantly, caching here would leak stale ones. */
+   * swap credentials constantly, caching here would leak stale ones.
+   * With an accountId, the 401 heal re-reads the vault first: a pooled
+   * client built before the last rotation would otherwise refresh with
+   * the superseded refresh token and die on a live account. */
   private async sessionApiFor(
     tokens: StoredTokens,
     onStaleCredentials?: (fresh: StoredTokens) => Promise<void>,
+    accountId?: string,
   ): Promise<SessionApi> {
     const { createProtonApi } = await import("../auth/api-factory.js");
     return createProtonApi({
@@ -806,34 +827,92 @@ export class Application {
       // fresh credentials into THIS request; persisting them is the
       // caller's job (vault write, races concurrent probes are fine -
       // saveAccount is replace-by-id).
-      ...(tokens.refreshToken && onStaleCredentials
+      ...((tokens.refreshToken || accountId) && onStaleCredentials
         ? {
-            onAuthError: async () => {
-              const { refreshStoredTokens } =
-                await import("../auth/token-refresh.js");
-              try {
-                // Shared refresh+merge (refreshStoredTokens): same
-                // policy every stored-token refresh site uses. The
-                // FULL merged tokens reach the caller so the rotated
-                // refresh token gets persisted, not just uid/access.
-                const refreshed = await refreshStoredTokens({
-                  ...tokens,
-                  refreshToken: tokens.refreshToken!,
-                });
-                const next = {
-                  uid: refreshed.uid ?? tokens.uid,
-                  accessToken: refreshed.accessToken ?? "",
-                };
-                if (!next.accessToken) return null;
-                await onStaleCredentials(refreshed);
-                return next;
-              } catch {
-                return null;
-              }
-            },
+            onAuthError: (used) =>
+              this.healStoredTokens(
+                accountId,
+                used,
+                tokens,
+                onStaleCredentials,
+              ),
           }
         : {}),
     });
+  }
+
+  /** 401 heal for a stored-token session: adopt the vault's freshest pair
+   * when another rotation already replaced the rejected one, else refresh
+   * and persist, and tombstone the account when Proton declares its
+   * refresh token dead. Null means "no new credentials", leaving the 401
+   * to surface. */
+  private async healStoredTokens(
+    accountId: string | undefined,
+    used: { uid: string; accessToken: string },
+    fallback: StoredTokens,
+    onStaleCredentials: (fresh: StoredTokens) => Promise<void>,
+  ): Promise<{ uid: string; accessToken: string } | null> {
+    const { refreshStoredTokens, planStoredHeal } =
+      await import("../auth/token-refresh.js");
+    const current = accountId
+      ? await this.multiAccountStore()
+          .readVaultFor(accountId)
+          .catch(() => null)
+      : null;
+    const plan = planStoredHeal(used, fallback, current);
+    if (plan.kind === "none") return null;
+    if (plan.kind === "adopt") {
+      logger.info(
+        { accountId, uid: used.uid.slice(0, 8) + "..." },
+        "Stored session 401: adopted the vault's newer tokens",
+      );
+      return { uid: plan.uid, accessToken: plan.accessToken };
+    }
+    try {
+      // Shared refresh+merge (refreshStoredTokens): same policy every
+      // stored-token refresh site uses. The FULL merged tokens reach
+      // the caller so the rotated refresh token gets persisted.
+      const refreshed = await refreshStoredTokens(plan.tokens);
+      const next = {
+        uid: refreshed.uid ?? plan.tokens.uid,
+        accessToken: refreshed.accessToken ?? "",
+      };
+      if (!next.accessToken) return null;
+      await onStaleCredentials(refreshed);
+      return next;
+    } catch (error) {
+      if (accountId && isPermanentRefreshFailure(error)) {
+        await this.markAccountAuthDead(accountId, errorMessage(error));
+      }
+      return null;
+    }
+  }
+
+  /** A stored session whose refresh token Proton rejected is unusable:
+   * tombstone it so routing/failover stop choosing it (the serving
+   * pointers drop off it with the tombstone) and the board shows Relogin.
+   * The booted HOME account is left alone — its session heals through
+   * AuthManager, whose onSessionInvalid owns tombstoning it. */
+  private async markAccountAuthDead(
+    accountId: string,
+    reason: string,
+  ): Promise<void> {
+    if (accountId === this.activeAccountId) return;
+    const label = `token refresh failed: ${reason.slice(0, 160)}`;
+    try {
+      await this.multiAccountStore().markDead(accountId, label);
+      this.quotaTracker?.markCheckFailed(accountId, label);
+      // Conversations pinned to the dead account must not keep degrading
+      // through a stale binding on every future request.
+      dropBindingsFor(accountId);
+      logger.warn(
+        { accountId, reason },
+        "Stored session dead (refresh token rejected) — account marked dead",
+      );
+      this.accountDeadCb?.(accountId);
+    } catch (error) {
+      logger.warn({ error, accountId }, "Could not mark dead account");
+    }
   }
 
   /**
@@ -862,7 +941,7 @@ export class Application {
     }
     const persistFresh = (fresh: StoredTokens): Promise<void> =>
       this.persistFreshVault(accountId, fresh, tokens);
-    const api = await this.sessionApiFor(tokens, persistFresh);
+    const api = await this.sessionApiFor(tokens, persistFresh, accountId);
     try {
       return await request(api);
     } catch (error) {
@@ -996,6 +1075,12 @@ export class Application {
     this.observeQuota(accountId, limits);
   }
 
+  /** Drop a stale failed-contact stamp (checkError/checkErrorAt) after a
+   * fresh sign-in or re-login proved the account works again. */
+  clearAccountCheckError(accountId: string): void {
+    this.quotaTracker?.clearCheckFailed(accountId);
+  }
+
   markDepletedWithLocksPublic(
     accountId: string,
     bucket: QuotaBucketName,
@@ -1008,8 +1093,9 @@ export class Application {
   sessionApiForStoredTokens(
     tokens: StoredTokens,
     onStaleCredentials?: (fresh: StoredTokens) => Promise<void>,
+    accountId?: string,
   ): Promise<SessionApi> {
-    return this.sessionApiFor(tokens, onStaleCredentials);
+    return this.sessionApiFor(tokens, onStaleCredentials, accountId);
   }
 
   /** 429-path depletion with resume-lock context (floors + percents from
@@ -1098,8 +1184,8 @@ export class Application {
    * auto-detection.
    */
   private async exploreEntitlements(): Promise<void> {
-    const store = this.multiAccountStore();
-    const metas = await store.list().catch(() => []);
+   const store = this.multiAccountStore();
+   const metas = await store.listAlive().catch(() => []);
     for (const meta of metas) {
       try {
         const api = (await this.probeVaultAccount(meta.id, (api) =>
@@ -1244,7 +1330,7 @@ export class Application {
 
   private async refreshInactiveAccounts(): Promise<void> {
     const store = this.multiAccountStore();
-    const accounts = await store.list();
+    const accounts = await store.listAlive();
     // Freshness horizon: anything rotated more recently than the loop
     // interval is skipped. Rapid boots / account switches re-enter this
     // walk constantly; without the guard each entry re-rotates every

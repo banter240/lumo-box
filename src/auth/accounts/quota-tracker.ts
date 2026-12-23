@@ -560,6 +560,24 @@ export class QuotaTracker {
     this.persist();
   }
 
+  /** Clear a stale failed-contact stamp after a fresh sign-in/re-login
+   * proved the account works again. Buckets stay untouched — the next
+   * probe re-observes them. Returns true when something was cleared. */
+  clearCheckFailed(accountId: string): boolean {
+    return this.mutate(
+      () => {
+        const account = this.ledger.accounts[accountId];
+        if (!account || (!account.checkError && !account.checkErrorAt)) {
+          return false;
+        }
+        account.checkError = null;
+        account.checkErrorAt = 0;
+        return true;
+      },
+      { persist: (changed) => changed },
+    );
+  }
+
   /** Last healthy contact (epoch ms); 0 when the account was never
    * successfully observed. */
   lastCheckedAt(accountId: string): number {

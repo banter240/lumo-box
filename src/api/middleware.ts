@@ -26,6 +26,7 @@ function isOpenUiPath(path: string): boolean {
     path === "/metrics" ||
     path === "/auth" ||
     path.startsWith("/auth/") ||
+    path === "/account" ||
     path === "/usage" ||
     path === "/config" ||
     path === "/v1/config" ||

@@ -11,6 +11,7 @@ import { logger } from "../../app/logger.js";
 import { writeJsonFileAtomic } from "../../app/json-file.js";
 import type { AuthMethod } from "../types.js";
 import type { PlanName, QuotaBucketName } from "./plans.js";
+import { QUOTA_BUCKETS } from "./plans.js";
 
 export interface AccountMeta {
   id: string;
@@ -52,6 +53,16 @@ export interface AccountMeta {
    * Undefined on all accounts = classic behavior. At most ONE account
    * carries this flag. */
   primary?: boolean;
+  /** Dead account tombstone: the refresh token / vault is gone and the
+   * account cannot serve. Kept in the manifest so a re-login of the same
+   * account (id match) revives the slot with its label/floors intact.
+   * Every routing, failover, balance and polling path ignores dead
+   * accounts; only the account board shows them (with Relogin). */
+  dead?: boolean;
+  /** When the account was marked dead (ISO timestamp). */
+  deadAt?: string;
+  /** Reason the account was marked dead (last refresh failure). */
+  deadReason?: string;
 }
 
 export interface AccountsManifest {
@@ -69,6 +80,27 @@ export const MANIFEST_VERSION = 1;
 
 export function emptyManifest(): AccountsManifest {
   return { version: MANIFEST_VERSION, activeId: null, accounts: [] };
+}
+
+/**
+ * Drop per-tier serving pointers whose holder is no longer alive (deleted
+ * or pruned account). A removed holder falls back to the (possibly
+ * reassigned) home; when no pointer survives the whole `serving` key is
+ * deleted so account-mode manifests stay byte-identical to pre-feature
+ * files. Shared by AccountStore.deleteAccount and markDead.
+ */
+export function dropDanglingServingPointers(
+  manifest: AccountsManifest,
+  isAlive: (accountId: string) => boolean,
+): void {
+  if (!manifest.serving) return;
+  for (const bucket of QUOTA_BUCKETS) {
+    const holder = manifest.serving[bucket];
+    if (holder !== undefined && !isAlive(holder)) {
+      delete manifest.serving[bucket];
+    }
+  }
+  if (Object.keys(manifest.serving).length === 0) delete manifest.serving;
 }
 
 /**
