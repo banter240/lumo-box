@@ -42,134 +42,43 @@ export interface FieldCopy {
   noDefault?: boolean;
 }
 
-/** Sidebar groups on /config, ordered by priority for a normal user:
- * setup first (Sign-in, Server), then daily knobs (Models, Tools, Conversations,
- * Commands, Prompts), then maintenance (Logging, Updates), niche surfaces (CLI),
- * and Expert last. Every main category has at least one sub.
- * Rule: main categories with subs show no own fields; clicking the parent aggregates all children. */
+/** Sidebar groups on /config, in reading order for a normal user: Setup, Daily
+ * use, Maintenance, Niche surfaces, Internals. Category titles are alphabetical
+ * inside a group and "General" leads every parent's sub-list. Every main
+ * category has at least one sub; a parent shows no own fields (clicking it
+ * aggregates its children). Field order inside a category comes from
+ * sortConfigFields (config-editor.ts), not from the YAML. */
 export const CONFIG_CATEGORIES: ConfigCategory[] = [
-  // Setup
+  // Setup — category titles alphabetical; General first inside each parent.
   {
-    id: "auth",
-    title: "Sign-in",
-    blurb: "How this server authenticates with Proton.",
+    id: "connectors",
+    title: "Connectors",
+    blurb:
+      "Tool backends (filesystem, bash) executed on this machine — shared by the web app and the CLI.",
     group: "Setup",
   },
   {
-    id: "authGeneral",
-    title: "General",
-    parent: "auth",
-    blurb: "Sign-in method selector.",
+    id: "connectorsApprovals",
+    title: "Approvals",
+    parent: "connectors",
+    blurb: "How long the box waits when a tool needs your approval.",
   },
   {
-    id: "refresh",
-    title: "Token Refresh",
-    parent: "auth",
-    blurb: "Keep Proton tokens fresh for long sessions.",
+    id: "connectorsBash",
+    title: "Bash",
+    parent: "connectors",
+    blurb: "Run shell commands through configured executors.",
   },
   {
-    id: "server",
-    title: "Server",
-    blurb: "HTTP surface: port, API key, and request limits.",
-    group: "Setup",
-  },
-  {
-    id: "serverGeneral",
-    title: "General",
-    parent: "server",
-    blurb: "Listen port, API key, request size limits.",
-  },
-  {
-    id: "metrics",
-    title: "Metrics",
-    parent: "server",
-    blurb: "Prometheus /metrics endpoint and runtime counters.",
-  },
-  {
-    id: "pacing",
-    title: "Pacing",
-    parent: "server",
-    blurb: "Human-like request spacing: jitter, pauses, bursts, backoff.",
-  },
-  {
-    id: "pacingConcurrency",
-    title: "Concurrency",
-    parent: "pacing",
-    blurb: "How many completions run at once, and how simultaneous callers share the pace budget.",
-  },
-  {
-    id: "pacingGeneral",
-    title: "Spacing",
-    parent: "pacing",
-    blurb: "Base interval, reply floor and random jitter around every request.",
-  },
-  {
-    id: "pacingBurst",
-    title: "Burst",
-    parent: "pacing",
-    blurb: "Active back-and-forth vs. resuming after idle.",
-  },
-  {
-    id: "pacingLongPause",
-    title: "Long pause",
-    parent: "pacing",
-    blurb: 'Rare "got distracted" pause before a request.',
-  },
-  {
-    id: "pacingReading",
-    title: "Reading pause",
-    parent: "pacing",
-    blurb: "Wait as if skimming the previous reply.",
-  },
-  {
-    id: "pacingTyping",
-    title: "Typing pause",
-    parent: "pacing",
-    blurb: "Wait as if typing the outgoing message.",
-  },
-  {
-    id: "pacingProcessing",
-    title: "Processing pause",
-    parent: "pacing",
-    blurb: "Short pause for machine-fed turns (bounces, tool results).",
-  },
-  {
-    id: "pacingIdentity",
-    title: "Identity switch",
-    parent: "pacing",
-    blurb: "Delay before the first request on a just-activated account.",
-  },
-  {
-    id: "pacingThrottle",
-    title: "Throttle & retry",
-    parent: "pacing",
-    blurb: "Reaction to upstream throttling and 429/5xx backoff.",
-  },
-  {
-    id: "pacingNoise",
-    title: "Randomness",
-    parent: "pacing",
-    blurb: "Wobble on the computed wait and the enforced interval.",
-  },
-  {
-    id: "compaction",
-    title: "Compaction",
-    parent: "server",
-    blurb:
-      "Shrink what goes up to Lumo: stub old tool results, summarize older history when needed.",
-  },
-  {
-    id: "privacy",
-    title: "Privacy Guard",
-    parent: "server",
-    blurb:
-      "Mask personal data before a request leaves the box, restore it in the reply.",
+    id: "connectorsFilesystem",
+    title: "Filesystem",
+    parent: "connectors",
+    blurb: "Read and edit files in allowed directories.",
   },
   {
     id: "webapp",
     title: "Lumo Web App",
-    blurb:
-      "Experimental passthrough for the official Lumo web app (webapp.enabled).",
+    blurb: "Passthrough for the official Lumo web app (webapp.enabled).",
     group: "Setup",
   },
   {
@@ -185,29 +94,127 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Server-side schedule runner for the proxied app.",
   },
   {
-    id: "connectors",
-    title: "Connectors",
+    id: "server",
+    title: "Server",
+    blurb: "HTTP surface: port, API key, and request limits.",
+    group: "Setup",
+  },
+  {
+    id: "serverGeneral",
+    title: "General",
+    parent: "server",
+    blurb: "Listen port, API key, request size limits.",
+  },
+  {
+    id: "compaction",
+    title: "Compaction",
+    parent: "server",
     blurb:
-      "Tool backends (filesystem, bash, browser) for the web app AND the CLI.",
-    parent: "webapp",
+      "Shrink what goes up to Lumo: stub old tool results, summarize older history when needed.",
   },
   {
-    id: "connectorsFilesystem",
-    title: "Filesystem",
-    parent: "connectors",
-    blurb: "Read and edit files in allowed directories.",
+    id: "metrics",
+    title: "Metrics",
+    parent: "server",
+    blurb: "Prometheus /metrics endpoint and runtime counters.",
   },
   {
-    id: "connectorsBash",
-    title: "Bash",
-    parent: "connectors",
-    blurb: "Run shell commands through configured executors.",
+    id: "pacing",
+    title: "Pacing",
+    parent: "server",
+    blurb: "Human-like request spacing: jitter, pauses, bursts, backoff.",
   },
   {
-    id: "connectorsApprovals",
-    title: "Approvals",
-    parent: "connectors",
-    blurb: "How long the box waits when a tool needs your approval.",
+    id: "pacingGeneral",
+    title: "General",
+    parent: "pacing",
+    blurb: "Base interval, reply floor and random jitter around every request.",
+  },
+  {
+    id: "pacingBurst",
+    title: "Burst",
+    parent: "pacing",
+    blurb: "Active back-and-forth vs. resuming after idle.",
+  },
+  {
+    id: "pacingConcurrency",
+    title: "Concurrency",
+    parent: "pacing",
+    blurb:
+      "How many completions run at once, and how simultaneous callers share the pace budget.",
+  },
+  {
+    id: "pacingIdentity",
+    title: "Identity switch",
+    parent: "pacing",
+    blurb: "Delay before the first request on a just-activated account.",
+  },
+  {
+    id: "pacingLongPause",
+    title: "Long pause",
+    parent: "pacing",
+    blurb: 'Rare "got distracted" pause before a request.',
+  },
+  {
+    id: "pacingProcessing",
+    title: "Processing pause",
+    parent: "pacing",
+    blurb: "Short pause for machine-fed turns (bounces, tool results).",
+  },
+  {
+    id: "pacingNoise",
+    title: "Randomness",
+    parent: "pacing",
+    blurb: "Wobble on the computed wait and the enforced interval.",
+  },
+  {
+    id: "pacingReading",
+    title: "Reading pause",
+    parent: "pacing",
+    blurb: "Wait as if skimming the previous reply.",
+  },
+  {
+    id: "pacingThrottle",
+    title: "Throttle & retry",
+    parent: "pacing",
+    blurb: "Reaction to upstream throttling and 429/5xx backoff.",
+  },
+  {
+    id: "pacingTyping",
+    title: "Typing pause",
+    parent: "pacing",
+    blurb: "Wait as if typing the outgoing message.",
+  },
+  {
+    id: "privacy",
+    title: "Privacy Guard",
+    parent: "server",
+    blurb:
+      "Mask personal data before a request leaves the box, restore it in the reply.",
+  },
+  {
+    id: "auth",
+    title: "Sign-in",
+    blurb: "How this server authenticates with Proton.",
+    group: "Setup",
+  },
+  {
+    id: "authGeneral",
+    title: "General",
+    parent: "auth",
+    blurb: "Sign-in method selector.",
+  },
+  {
+    id: "authMultiAccount",
+    title: "Multi-Account",
+    parent: "auth",
+    blurb: "Several Proton accounts at once: routing, failover, quota.",
+  },
+  {
+    id: "refresh",
+    title: "Token Refresh",
+    parent: "auth",
+    blurb: "Keep Proton tokens fresh for long sessions.",
   },
   {
     id: "skills",
@@ -223,6 +230,36 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
   },
   // Daily use
   {
+    id: "commands",
+    title: "Commands",
+    blurb: "Slash commands and optional spoken wakeword.",
+    group: "Daily use",
+  },
+  {
+    id: "commandsGeneral",
+    title: "General",
+    parent: "commands",
+    blurb: "Enable commands and configure the wakeword.",
+  },
+  {
+    id: "chats",
+    title: "Conversations",
+    blurb: "Thread storage and Proton syncing.",
+    group: "Daily use",
+  },
+  {
+    id: "sync",
+    title: "Proton Sync",
+    parent: "chats",
+    blurb: "Mirror conversations to Proton servers.",
+  },
+  {
+    id: "chatStorage",
+    title: "Storage",
+    parent: "chats",
+    blurb: "Database path, fallback store, and ID derivation.",
+  },
+  {
     id: "models",
     title: "Models",
     blurb: "Lumo tiers and reasoning defaults.",
@@ -230,7 +267,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
   },
   {
     id: "modelTiers",
-    title: "Tiers",
+    title: "General",
     parent: "models",
     blurb: "Model names, default tier, aliases.",
   },
@@ -247,6 +284,18 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Nudge Lumo to answer shortly when no system prompt sets a style.",
   },
   {
+    id: "prompts",
+    title: "Prompts",
+    blurb: "Instruction text Lumo sees and injection points.",
+    group: "Daily use",
+  },
+  {
+    id: "promptsGeneral",
+    title: "General",
+    parent: "prompts",
+    blurb: "Fallback prompt, JSON-format nudge, and injection point.",
+  },
+  {
     id: "tools",
     title: "Tools",
     blurb: "Native Proton tools and custom (JSON) tool integration.",
@@ -259,10 +308,10 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Web search, image tools, and the custom tool master switch.",
   },
   {
-    id: "toolsTransport",
-    title: "Transport",
+    id: "recovery",
+    title: "Reply Recovery",
     parent: "tools",
-    blurb: "Native vs. legacy tool transport and the Home Assistant module.",
+    blurb: "Bounce malformed tool calls and thinking loops.",
   },
   {
     id: "routing",
@@ -271,52 +320,10 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Coexistence of native and custom tools.",
   },
   {
-    id: "recovery",
-    title: "Reply Recovery",
+    id: "toolsTransport",
+    title: "Transport",
     parent: "tools",
-    blurb: "Bounce malformed tool calls and thinking loops.",
-  },
-  {
-    id: "chats",
-    title: "Conversations",
-    blurb: "Thread storage and Proton syncing.",
-    group: "Daily use",
-  },
-  {
-    id: "chatStorage",
-    title: "Storage",
-    parent: "chats",
-    blurb: "Database path, fallback store, and ID derivation.",
-  },
-  {
-    id: "sync",
-    title: "Proton Sync",
-    parent: "chats",
-    blurb: "Mirror conversations to Proton servers.",
-  },
-  {
-    id: "commands",
-    title: "Commands",
-    blurb: "Slash commands and optional spoken wakeword.",
-    group: "Daily use",
-  },
-  {
-    id: "commandsGeneral",
-    title: "General",
-    parent: "commands",
-    blurb: "Enable commands and configure the wakeword.",
-  },
-  {
-    id: "prompts",
-    title: "Prompts",
-    blurb: "Instruction text Lumo sees and injection points.",
-    group: "Daily use",
-  },
-  {
-    id: "promptsGeneral",
-    title: "General",
-    parent: "prompts",
-    blurb: "Fallback prompt, JSON-format nudge, and injection point.",
+    blurb: "Native vs. legacy tool transport and the Home Assistant module.",
   },
   // Maintenance
   {
@@ -360,19 +367,19 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "cliGeneral",
     title: "General",
     parent: "cli",
-    blurb: "Log level and web search for local chats.",
-  },
-  {
-    id: "cliActions",
-    title: "Local Actions",
-    parent: "cli",
-    blurb: "bash/read/edit blocks the CLI may run locally.",
+    blurb: "Local chat tools and CLI logging.",
   },
   {
     id: "cliPrompts",
     title: "Instructions",
     parent: "cli",
     blurb: "Instructions the CLI injects before your message.",
+  },
+  {
+    id: "cliActions",
+    title: "Local Actions",
+    parent: "cli",
+    blurb: "bash/read/edit blocks the CLI may run locally.",
   },
   // Internals
   {
@@ -381,24 +388,6 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb:
       "Vault paths, mock mode, raw templates, internals. Leave these alone.",
     group: "Internals",
-  },
-  {
-    id: "expertVault",
-    title: "Vault",
-    parent: "expert",
-    blurb: "Encrypted token storage and its key material.",
-  },
-  {
-    id: "expertMock",
-    title: "Mock Mode",
-    parent: "expert",
-    blurb: "Canned Proton responses. Development only.",
-  },
-  {
-    id: "expertTemplates",
-    title: "Raw Templates",
-    parent: "expert",
-    blurb: "Handlebars templates and regex replace patterns.",
   },
   {
     id: "expertDump",
@@ -413,13 +402,30 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     blurb: "Language-to-command map for CLI code blocks.",
   },
   {
+    id: "expertMock",
+    title: "Mock Mode",
+    parent: "expert",
+    blurb: "Canned Proton responses. Development only.",
+  },
+  {
+    id: "expertTemplates",
+    title: "Raw Templates",
+    parent: "expert",
+    blurb: "Handlebars templates and regex replace patterns.",
+  },
+  {
+    id: "expertVault",
+    title: "Vault",
+    parent: "expert",
+    blurb: "Encrypted token storage and its key material.",
+  },
+  {
     id: "expertMisc",
     title: "Miscellaneous",
     parent: "expert",
     blurb: "Anything that fits nowhere else. Usually safe to ignore.",
   },
 ];
-
 const LOG_LEVELS = ENUMS.LOG_LEVELS;
 const LOG_TARGETS = ENUMS.LOG_TARGETS;
 const INJECT_INTO = ENUMS.INJECT_INTO;
@@ -1553,9 +1559,12 @@ export function fieldCategory(path: string): string {
   )
     return "sync";
   if (path.startsWith("conversations.")) return "chatStorage";
-  if (path.startsWith("auth.multiAccount.")) return "authGeneral";
+  if (path.startsWith("auth.multiAccount.")) return "authMultiAccount";
   if (path.startsWith("auth.autoRefresh.")) return "refresh";
-  if (path === "server.queueConcurrency" || path === "server.pacing.concurrency")
+  if (
+    path === "server.queueConcurrency" ||
+    path === "server.pacing.concurrency"
+  )
     return "pacingConcurrency";
   if (path.startsWith("server.pacing.burst.")) return "pacingBurst";
   if (path.startsWith("server.pacing.identitySwitch.")) return "pacingIdentity";

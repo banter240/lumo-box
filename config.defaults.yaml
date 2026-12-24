@@ -38,6 +38,15 @@ auth:
     # Opt in explicitly: a surprise account switch changes
     # your Lumo identity mid-conversation.
     failoverOnQuota: false
+    # How a request's account is chosen. "account": one active
+    # account serves every tier — walls, rebalance and recovery swap the
+    # whole account (the original multi-account behavior); sequential
+    # everywhere, regardless of strategies. "bucket": per-tier routing —
+    # the lite and max quota pools each keep their own serving account and
+    # their own strategy (strategies.lite / strategies.max). Conversations
+    # stay pinned to one account per pool until that pool truly walls
+    # (Proton never sees one chat continued from two accounts).
+    routing: account
     # Per-bucket strategy for the lite and max model pools:
     # sequential = roster order (home failback once the primary recovers);
     # balanced = drain all accounts together. Takes effect under
@@ -67,15 +76,6 @@ auth:
     resumeLitePercent: 40
     resumeMaxPercent: 40
     resumeImagesPercent: 10
-    # How a request's account is chosen. "account": one active
-    # account serves every tier — walls, rebalance and recovery swap the
-    # whole account (the original multi-account behavior); sequential
-    # everywhere, regardless of strategies. "bucket": per-tier routing —
-    # the lite and max quota pools each keep their own serving account and
-    # their own strategy (strategies.lite / strategies.max). Conversations
-    # stay pinned to one account per pool until that pool truly walls
-    # (Proton never sees one chat continued from two accounts).
-    routing: account
     # Quota re-probe rotation after EVERY stored account hit its wall:
     # the box hunts for recovered quota on human-like cadence (roughly a
     # minute apart, jittered) and — once a full rotation found nothing —

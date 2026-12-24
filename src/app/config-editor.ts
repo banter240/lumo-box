@@ -175,8 +175,87 @@ export function walkConfigFields(
   }
 
   walk(defaults, "");
-  fields.sort((a, b) => fieldOrderKey(a.path) - fieldOrderKey(b.path));
-  return fields;
+  return sortConfigFields(fields);
+}
+
+/** Paths that are diagnostics rather than settings: they sit at the end of
+ * their category instead of competing with daily knobs. */
+const DIAGNOSTIC_PATHS = new Set(["log.streamDebug", "log.messageContent"]);
+
+/** Order fields of one category for the /config pane. A gate always precedes
+ * what it hides: the dependency parent, or the `enabled` switch of the same
+ * config block, which pulls its block's other fields under it. Siblings read
+ * alphabetically by label; diagnostics (debug toggles) close the category.
+ * The YAML order no longer decides anything. */
+export function sortConfigFields(fields: ConfigField[]): ConfigField[] {
+  const result: ConfigField[] = [];
+  const byCategory = new Map<string, ConfigField[]>();
+  for (const field of fields) {
+    const list = byCategory.get(field.category);
+    if (list) list.push(field);
+    else byCategory.set(field.category, [field]);
+  }
+  const containerOf = (path: string) => path.slice(0, path.lastIndexOf("."));
+  const leafOf = (path: string) => path.slice(path.lastIndexOf(".") + 1);
+
+  for (const list of byCategory.values()) {
+    const byPath = new Map(list.map((f) => [f.path, f]));
+    const enabledGate = new Map<string, string>();
+    for (const f of list) {
+      if (leafOf(f.path) === "enabled")
+        enabledGate.set(containerOf(f.path), f.path);
+    }
+    const anchorOf = (field: ConfigField): string | undefined => {
+      // An explicit dependency wins over the container heuristic, so a switch
+      // that is itself gated (plain-HTTP listener under TLS) still follows
+      // its gate. Otherwise an `enabled` switch opens its block.
+      const parent = FIELD_DEPENDENCIES[field.path]?.parent;
+      if (parent && byPath.has(parent)) return parent;
+      if (leafOf(field.path) === "enabled") return undefined;
+      return enabledGate.get(containerOf(field.path));
+    };
+    const children = new Map<string, ConfigField[]>();
+    const roots: ConfigField[] = [];
+    for (const field of list) {
+      const anchor = anchorOf(field);
+      if (anchor) {
+        const kids = children.get(anchor);
+        if (kids) kids.push(field);
+        else children.set(anchor, [field]);
+      } else {
+        roots.push(field);
+      }
+    }
+    // Guard against a cycle in the dependency graph: a field that can reach
+    // itself would otherwise vanish from the pane.
+    const emitted = new Set<string>();
+    const visit = (field: ConfigField): void => {
+      if (emitted.has(field.path)) return;
+      emitted.add(field.path);
+      result.push(field);
+      for (const child of sortSiblings(children.get(field.path) ?? []))
+        visit(child);
+    };
+    for (const root of sortSiblings(roots)) visit(root);
+    for (const field of list) visit(field);
+  }
+
+  function sortSiblings(list: ConfigField[]): ConfigField[] {
+    return [...list].sort((a, b) => {
+      const tailA = DIAGNOSTIC_PATHS.has(a.path) ? 1 : 0;
+      const tailB = DIAGNOSTIC_PATHS.has(b.path) ? 1 : 0;
+      if (tailA !== tailB) return tailA - tailB;
+      const rankA = fieldOrderKey(a.path);
+      const rankB = fieldOrderKey(b.path);
+      if (rankA !== rankB) return rankA - rankB;
+      const la = a.label.toLowerCase();
+      const lb = b.label.toLowerCase();
+      if (la !== lb) return la < lb ? -1 : 1;
+      return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+    });
+  }
+
+  return result;
 }
 
 export function redactSecrets<T>(value: T): T {

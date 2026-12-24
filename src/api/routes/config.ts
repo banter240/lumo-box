@@ -187,7 +187,7 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       padding: 0.95rem 0; border-top: 1px solid var(--line);
     }
     .row.dependent {
-      margin-left: 1.5rem; padding-left: 1rem;
+      margin-left: calc(var(--dep-depth, 1) * 1.5rem); padding-left: 1rem;
       border-left: 3px solid var(--purple-soft);
       border-top-color: var(--line);
     }
@@ -514,6 +514,19 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
       return typeof dep.gt === 'number' && typeof value === 'number' && value > dep.gt;
     }
 
+    // Indent depth within this block: how many ancestors of the field's
+    // dependency chain are rendered in the same list. 0 = no indent (parent
+    // lives in another category or is not a row here).
+    function dependsChainLen(path, list) {
+      let n = 0;
+      let cur = DEPS[path];
+      while (cur && list.some(f => f.path === cur.parent)) {
+        n++;
+        cur = DEPS[cur.parent];
+      }
+      return n;
+    }
+
     function renderFields(list) {
       let html = '';
       for (const field of list) {
@@ -524,11 +537,13 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
         const over = field.kind !== 'secret' && !current ? '<span class="over">changed</span>' : '';
         const bool = field.kind === 'boolean' ? ' bool' : '';
         // Indent only when the parent row is rendered in this same block:
-        // a parent in another category (e.g. pacing.enabled under Spacing)
-        // is not visually above the child, so indenting would imply a
-        // parent-child pair that is not on screen.
-        const dep = field.dependsOn && list.some(f => f.path === field.dependsOn) ? ' dependent' : '';
-        html += '<div class="row' + bool + dep + (visible ? '' : ' hidden-field') + '" data-row="' + field.path + '"' + (visible ? '' : ' style="display:none;"') + '>';
+        // a parent in another category (e.g. pacing.enabled in General while
+        // this row sits under Burst) is not visually above the child, so
+        // indenting would imply a parent-child pair that is not on screen.
+        const depDepth = dependsChainLen(field.path, list);
+        const dep = depDepth > 0 ? ' dependent' : '';
+        const style = depDepth > 0 ? ' style="--dep-depth:' + depDepth + '"' : '';
+        html += '<div class="row' + bool + dep + (visible ? '' : ' hidden-field') + '" data-row="' + field.path + '"' + style + '>';
         html += '<div class="title">' + escText(field.label) + ' ' + over + '</div>';
         html += '<p class="desc">' + escText(field.hint || '') + '</p>';
         html += extraBlock(field);
@@ -695,7 +710,6 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
         const childRow = formEl.querySelector('[data-row="' + childPath + '"]');
         if (childRow) {
           childRow.classList.toggle('hidden-field', !isVisible);
-          childRow.style.display = isVisible ? '' : 'none';
         }
         for (const grandPath of Object.keys(DEPS)) {
           if (DEPS[grandPath].parent === childPath) updateChild(grandPath);

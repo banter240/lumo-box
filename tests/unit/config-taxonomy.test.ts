@@ -11,6 +11,7 @@ import {
   CONFIG_CATEGORIES,
   FIELD_DEPENDENCIES,
 } from "../../src/app/config-editor-copy.js";
+import { walkConfigFields } from "../../src/app/config-editor.js";
 import { loadDefaultsYaml } from "../../src/app/config-file.js";
 
 function leafPaths(node: unknown, prefix: string): string[] {
@@ -58,5 +59,41 @@ describe("config taxonomy", () => {
       expect(paths, `dep child ${child}`).toContain(child);
       expect(paths, `dep parent ${dep.parent}`).toContain(dep.parent);
     }
+  });
+
+  it("renders each gate before what it hides, diagnostics last", () => {
+    const fields = walkConfigFields(loadDefaultsYaml(), {});
+    const byCategory = new Map<string, string[]>();
+    for (const field of fields) {
+      const list = byCategory.get(field.category) ?? [];
+      list.push(field.path);
+      byCategory.set(field.category, list);
+    }
+    for (const [category, paths] of byCategory) {
+      const index = new Map(paths.map((p, i) => [p, i]));
+      for (const [child, dep] of Object.entries(FIELD_DEPENDENCIES)) {
+        if (!index.has(child) || !index.has(dep.parent)) continue;
+        expect(
+          index.get(dep.parent)!,
+          `${category}: ${dep.parent} must precede ${child}`,
+        ).toBeLessThan(index.get(child)!);
+      }
+    }
+    const logs = byCategory.get("logsGeneral") ?? [];
+    expect(logs[logs.length - 1]).toBe("log.streamDebug");
+  });
+
+  it("orders multi-account routing before the strategies it gates", () => {
+    // Strategies only apply under routing: bucket, so routing must read first.
+    const index = new Map(
+      walkConfigFields(loadDefaultsYaml(), {}).map((f, i) => [f.path, i]),
+    );
+    const routing = index.get("auth.multiAccount.routing")!;
+    expect(routing).toBeLessThan(
+      index.get("auth.multiAccount.strategies.lite")!,
+    );
+    expect(routing).toBeLessThan(
+      index.get("auth.multiAccount.strategies.max")!,
+    );
   });
 });

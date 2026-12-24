@@ -8,7 +8,7 @@ For CLI local actions (file operations, code execution), see [local-actions.md](
 
 ## Transport modes
 
-`server.customTools.mode` selects how client `tools[]` travel to Lumo. It is a dropdown in the config editor (**Tools → Tool transport**); each mode gates its own settings there.
+`server.customTools.mode` selects how client `tools[]` travel to Lumo. It is a dropdown in the config editor (**Tools → Transport**); each mode gates its own settings there.
 
 ### `native` (default)
 
