@@ -38,6 +38,8 @@ import {
 import { normalizeClientTools } from "../proton/client-tools-normalize.js";
 import {
   DESKTOP_ALIASED_FROM,
+  DESKTOP_ALIAS_PAIRS,
+  desktopAliasPairs,
   desktopAliasedFrom,
 } from "./tools/desktop-tool-alias.js";
 import {
@@ -433,7 +435,10 @@ export function prepareToolsAndInstructions(
           // survives the rebuild so reverse-map building can tell a renamed
           // tool from a client tool that genuinely bears a desktop wire name.
           ...(desktopAliasedFrom(tool) !== undefined
-            ? { [DESKTOP_ALIASED_FROM]: desktopAliasedFrom(tool) }
+            ? {
+                [DESKTOP_ALIASED_FROM]: desktopAliasedFrom(tool),
+                [DESKTOP_ALIAS_PAIRS]: desktopAliasPairs(tool),
+              }
             : {}),
         },
       })),

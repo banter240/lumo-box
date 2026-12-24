@@ -499,8 +499,8 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.customTools.desktop.aliases": {
     label: "Desktop tool names",
-    hint: "Advertise client tools under the Lumo Desktop wire names (bash__run, filesystem__fs_read, ...).",
-    more: "The Lumo Desktop advertises its connector tools as <connector>__<tool> (bash__run, filesystem__fs_read/fs_write/fs_edit). Models trained on the desktop surface recognize those names; a client speaks shell/read/write/edit. On: rename outbound, synthesize filesystem__fs_search when glob and grep are both offered, and map back inbound (native mode only). Off: the outbound advertisement keeps the client's own names — flip it to measure which works better. Inbound is unchanged either way: a desktop reflex name (bash__run, …) still resolves to shell/read/write/edit when that client tool is part of the request, so a model trained on the desktop surface never produces a dead call. Legacy mode is never affected.",
+    hint: "Advertise client tools with the Lumo Desktop names and schemas (bash__run, filesystem__fs_read, ...).",
+    more: "The Lumo Desktop advertises its connector tools as <connector>__<tool> (bash__run, filesystem__fs_read/fs_write/fs_edit) with its own parameters (path, old_string, …). Models trained on the desktop surface recognize those names and shapes; a client speaks shell/read/write/edit. On: advertise those tools with the desktop names and schemas, synthesize filesystem__fs_search when glob and grep are both offered, and translate calls and replayed history back to the client's names and argument keys (native mode only). Off: the outbound advertisement keeps the client's own names and schemas — flip it to measure which works better. Inbound is unchanged either way: a desktop reflex name (bash__run, …) still resolves to shell/read/write/edit when that client tool is part of the request, so a model trained on the desktop surface never produces a dead call. Legacy mode is never affected.",
     choices: ENUMS.ON_OFF,
   },
   "auth.method": {

@@ -555,17 +555,20 @@ server:
     # inactive world's fields when this toggle changes.
     mode: native
 
-    # Desktop surface emulation. lumo-box renames client tools to the wire
-    # names the Lumo Desktop advertises (shell→bash__run, read→filesystem__fs_read, ...)
-    # so models trained on the desktop surface recognize them, and synthesizes
-    # its unified search tool (filesystem__fs_search) whenever both of its
-    # targets (glob+grep) are in the request — both gated by this one switch.
-    # Default off: the outbound wire keeps the client's own names.
-    # Inbound is unaffected: desktop reflex names still resolve to the internal
-    # tool when that client tool is offered in the request.
+    # Desktop surface translation. lumo-box advertises client tools that match
+    # Lumo Desktop connector tools under the desktop wire name, description and
+    # parameter names (shell→bash__run, read→filesystem__fs_read, ...) so models
+    # trained on the desktop surface recognize them, translates calls and
+    # replayed history back to the client's tool names and argument keys, and
+    # synthesizes the desktop's unified search tool (filesystem__fs_search)
+    # whenever both of its targets (glob+grep) are in the request — all gated
+    # by this one switch. Default off: the outbound wire keeps the client's own
+    # names and schemas. Inbound is unaffected: desktop reflex names still
+    # resolve to the internal tool when that client tool is offered.
     desktop:
-      # The four exact renames (bash__run, filesystem__fs_read/fs_write/fs_edit)
-      # including inbound reverse mapping and snake_case arg repair.
+      # The four mapped tools (bash__run, filesystem__fs_read/fs_write/fs_edit):
+      # desktop schemas outbound, name + argument translation inbound and in
+      # replayed history.
       aliases: off
 
     # Instruction modules: optional blocks appended to forTools when enabled.

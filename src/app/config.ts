@@ -154,10 +154,12 @@ const customToolsConfigSchema = z.object({
       toolPin: z.boolean().optional().default(true),
     })
     .optional(),
-  // Desktop surface emulation (native mode only): rename client tools to
-  // the wire names the Lumo Desktop advertises and synthesize its unified
-  // search tool when its targets are present — both under this switch. Off
-  // (default) and the outbound advertisement speaks the client's own names
+  // Desktop surface translation (native mode only): advertise client tools
+  // under the Lumo Desktop connector names, descriptions and schemas,
+  // translate calls and replayed history back to the client's names and
+  // argument keys, and synthesize the desktop's unified search tool when its
+  // targets are present — all under this switch. Off (default) and the
+  // outbound advertisement speaks the client's own names and schemas
   // (inbound reflex-name resolution is unaffected). See
   // src/api/tools/desktop-tool-alias.ts.
   desktop: z

@@ -95,6 +95,7 @@ import { fromWireToolName } from "../api/tools/agent-skill-alias.js";
 import {
   buildDesktopAliasReverseMap,
   fromDesktopWireName,
+  type DesktopAliasReverseMap,
 } from "../api/tools/desktop-tool-alias.js";
 import {
   buildExpectedToolNames,
@@ -450,9 +451,9 @@ export class LumoClient {
       onReasoning?: (content: string) => void;
       suppressBounce: boolean;
       expectedToolNames?: ReadonlySet<string>;
-      /** Desktop connector alias reverse map (desktop-tool-alias.ts):
-       * desktop wire name → internal name for THIS request's tools. */
-      desktopAliasReverseMap?: ReadonlyMap<string, string>;
+      /** Desktop connector translation reverse map (desktop-tool-alias.ts):
+       * desktop wire name → client tool + argument mapping for THIS request. */
+      desktopAliasReverseMap?: DesktopAliasReverseMap;
       /** Labels for Cloud-native tool activity (web_search & friends),
        * delivered as self-contained "packets" (newline-delimited) through
        * the same callback the routes wire into the thinking channel. */
@@ -1024,16 +1025,12 @@ export class LumoClient {
     // advertised wire form so history and schemas agree;
     // names not advertised pass through untouched.
     if (turns.some((t) => t.role === Role.ToolCall)) {
-      const wireNames = new Set(
-        (params.clientTools ?? [])
-          .map((t) => t.function?.name)
-          .filter((n): n is string => !!n),
-      );
+      const wireTools = params.clientTools ?? [];
       processedTurns = turns.map((t) =>
         t.role === Role.ToolCall && typeof t.content === "string"
           ? {
               ...t,
-              content: translateToolCallContentToWire(t.content, wireNames),
+              content: translateToolCallContentToWire(t.content, wireTools),
             }
           : t,
       );

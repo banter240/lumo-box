@@ -1,34 +1,40 @@
 /**
- * Desktop connector tool-name aliases (native mode only).
+ * Desktop connector tool translation (native mode only).
  *
- * The Lumo desktop app advertises its connector tools namespaced as
- * `<connector-id>__<toolname>`: `bash__run`, `filesystem__fs_read`,
- * `filesystem__fs_write`, `filesystem__fs_edit` (and `filesystem__fs_search`).
- * Source of truth: the desktop app itself — webview/bridges/connectors.ts
- * `namespaceTools` (`${c.id}__${t.name}`) and the Rust connector descriptors
- * (src-tauri/src/tools/connectors/{bash,filesystem}.rs: connector ids
- * `bash`/`filesystem`, tool names `run`/`fs_read`/`fs_write`/`fs_edit`).
- * Models trained on the desktop surface recognize those names; the box
- * speaks OpenCode names (`shell`, `read`, `write`, `edit`), so the
- * advertisement was a recognition mismatch.
+ * The Lumo Desktop advertises its connector tools namespaced as
+ * `<connector-id>__<toolname>` with the connector's own JSON schemas:
+ * `bash__run`, `filesystem__fs_read`, `filesystem__fs_write`,
+ * `filesystem__fs_edit`, `filesystem__fs_search`. Source of truth: the desktop
+ * app (webview/bridges/connectors.ts `namespaceTools` and the Rust connector
+ * descriptors src-tauri/src/tools/connectors/{bash,filesystem}.rs, mirrored in
+ * crates/lumo-tools-core). Models trained on that surface know those names
+ * and parameter shapes; OpenAI API clients (OpenCode, Home Assistant, …) bring
+ * their own tool names and their own JSON schemas.
  *
- * This alias bridges the gap WITHOUT changing OpenCode semantics:
+ * This module is the translation layer between the two, in both directions:
  *
- * - Outbound (advertisement only): the four exactly-matching OpenCode tool
- *   names are renamed on the wire. The parameter schemas stay OpenCode —
- *   history replays carry OpenCode arguments and dominate model behavior, so
- *   the wire must not contradict the history; only the NAME signal changes.
- * - Inbound: native tool_calls arriving under a desktop wire name are mapped
- *   back to the internal name (via the per-request reverse map built from
- *   what was actually advertised), and desktop snake_case argument keys are
- *   translated back to their OpenCode counterparts. OpenCode keys always win:
- *   translation only fills keys the caller didn't already provide.
+ * - Outbound advertisement: a client tool that semantically is a desktop
+ *   connector tool is advertised under the desktop name, description and
+ *   parameter names (`path`, `old_string`, …) — the surface the model was
+ *   trained on. `filesystem__fs_search` (the desktop's unified search) is
+ *   synthesized when both client targets (`glob` and `grep`) are present.
+ * - Inbound calls: desktop wire names — plus the desktop webclient's
+ *   single-underscore reflex names (`filesystem_fs_read`, `bash_run`) —
+ *   resolve back to the client tool name, and desktop argument keys map onto
+ *   the client tool's own property names, detected from its schema.
+ * - Outbound history: replayed `tool_call` frames are rewritten the same way
+ *   (name and arguments) so the history agrees with the advertised schemas.
+ *
+ * fs_read ranges: the desktop reads BYTE ranges (`start`/`end`), OpenAI file
+ * readers page by LINES (`offset`/`limit`). The proxy cannot read the client's
+ * files, so a byte range cannot be converted; advertising byte offsets while
+ * the client counts lines would silently read the wrong lines. The wire schema
+ * therefore uses the line-based `offset`/`limit` vocabulary and its
+ * description says so — desktop tool identity, client-compatible semantics.
  *
  * Deliberately NOT mapped:
- * - `grep`/`glob`: the desktop has a single `filesystem__fs_search` with
- *   different semantics (2-onto-1), which a rename cannot express.
  * - Tools behind an OpenCode prefix (e.g. `user:shell`): only the exact
- *   unprefixed name matches; a prefixed advertisement is left alone.
+ *   unprefixed name matches.
  * - Anything in legacy (JSON-in-text) mode: that protocol is pinned
  *   bit-identically; the mapping applies ONLY in native tool mode
  *   (generation-aware split, see isNativeToolMode).
@@ -43,98 +49,291 @@ import { isNativeToolMode } from "./call-id.js";
 import { getCustomToolsConfig } from "../../app/config.js";
 import type { OpenAITool } from "../types.js";
 
-/** Desktop connector tool names for the four exactly-matching OpenCode tools. */
+/** Desktop connector tool names. */
 export const DESKTOP_BASH_RUN = "bash__run";
 export const DESKTOP_FS_READ = "filesystem__fs_read";
 export const DESKTOP_FS_WRITE = "filesystem__fs_write";
 export const DESKTOP_FS_EDIT = "filesystem__fs_edit";
 /** Desktop's unified search tool (filesystem.rs: query/root/mode/max_results).
- * Not a rename: one desktop tool covering TWO OpenCode tools — routed by
+ * Not a rename: one desktop tool covering TWO client tools — routed by
  * `mode` on the way in, synthesized on the wire when both targets are
  * advertised. */
 export const DESKTOP_FS_SEARCH = "filesystem__fs_search";
 
-/**
- * Internal (OpenCode) tool name → desktop wire name.
- * Only exact, unprefixed names map; grep/glob and prefixed variants
- * deliberately do not (see module doc).
- */
-export const DESKTOP_TOOL_ALIASES: ReadonlyMap<string, string> = new Map([
-  ["shell", DESKTOP_BASH_RUN],
-  ["read", DESKTOP_FS_READ],
-  ["write", DESKTOP_FS_WRITE],
-  ["edit", DESKTOP_FS_EDIT],
-]);
-
-/**
- * Desktop→OpenCode argument-key repairs, per mapped tool. The model trained
- * on desktop schemas emits snake_case keys (`old_string`, …); the box's
- * tools speak OpenCode camelCase. Applied inbound, only when the
- * OpenCode key is not already present (caller wins over the repair).
- * `bash__run` needs no repair: OpenCode `shell` shares `command`/`timeout`,
- * and `workdir` is not an OpenCode shell parameter but passes through
- * harmlessly as an extra key (schemas tolerate additional properties).
- *
- * `filesystem__fs_read` deliberately has NO translation: desktop `start`/
- * `end` are BYTE offsets into the file (filesystem.rs `File::read at
- * start..end`), OpenCode `offset`/`limit` are LINE numbers. Mapping the
- * former onto the latter makes the model read the WRONG lines while the
- * call looks perfectly healthy. Instead the keys pass through as ignored
- * extras and the read starts from the top of the file — a superset, never
- * corrupted data.
- */
-const DESKTOP_ARG_TRANSLATIONS: ReadonlyMap<
-  string,
-  ReadonlyArray<readonly [string, string]>
-> = new Map([
-  [
-    DESKTOP_FS_EDIT,
-    [
-      ["old_string", "oldString"],
-      ["new_string", "newString"],
-      ["replace_all", "replaceAll"],
-    ],
-  ],
-]);
-
-/**
- * Outbound: desktop wire name for an already-alias-resolved internal tool
- * name (post agent-skill alias), or undefined when the name must not be
- * renamed. Prefixed names (customTools.prefix, e.g. `user:shell`) never
- * map: the wire name must be exactly `bash__run`, so a prefixed tool is
- * left under its prefixed name.
- */
-export function toDesktopWireName(name: string): string | undefined {
-  return DESKTOP_TOOL_ALIASES.get(name);
+interface WireField {
+  /** Desktop property name on the wire. */
+  wire: string;
+  /** Client parameter names standing for this field, first = fallback when
+   * the client tool's schema is silent or carries none of them. */
+  clientCandidates: readonly string[];
+  /** Schema-less repair target (desktop reflex call without an advertised
+   * client schema): the historical camelCase repair. Fields whose wire name
+   * is ambiguous (`path` — valid in both vocabularies) carry none. */
+  legacyRepair?: string;
+  type: "string" | "integer" | "boolean";
+  description: string;
+  required?: boolean;
 }
+
+interface DesktopToolSpec {
+  wireName: string;
+  /** The client tool name this desktop tool is advertised for. */
+  clientName: string;
+  /** Single-underscore reflex names the desktop webclient normalizes
+   * (packages/lumo-api-client/core/desktop-tools.ts). */
+  reflexNames: readonly string[];
+  description: string;
+  fields: readonly WireField[];
+}
+
+const DESKTOP_TOOL_SPECS: readonly DesktopToolSpec[] = [
+  {
+    wireName: DESKTOP_BASH_RUN,
+    clientName: "shell",
+    reflexNames: ["bash_run"],
+    description:
+      "Run a shell command on this device. Use `workdir` to choose the starting directory. Returns exit code, stdout, and stderr.",
+    fields: [
+      {
+        wire: "command",
+        clientCandidates: ["command"],
+        type: "string",
+        description: "The shell command to execute",
+        required: true,
+      },
+      {
+        wire: "timeout",
+        clientCandidates: ["timeout"],
+        type: "integer",
+        description: "Optional timeout in milliseconds",
+      },
+      {
+        wire: "workdir",
+        clientCandidates: [
+          "workdir",
+          "cwd",
+          "working_directory",
+          "workingDirectory",
+        ],
+        type: "string",
+        description:
+          "Working directory for the command. Defaults to the current working directory.",
+      },
+    ],
+  },
+  {
+    wireName: DESKTOP_FS_READ,
+    clientName: "read",
+    reflexNames: ["filesystem_fs_read"],
+    description:
+      "Open and read a local file on the user's computer, including files found by fs_search. Use this tool for local files, rather than knowledge-base lookup or analysis tools, which cannot open local filesystem paths. Use `offset` and `limit` to read a file in sections (1-based line numbers).",
+    fields: [
+      {
+        wire: "path",
+        clientCandidates: ["filePath", "path", "file_path", "filepath"],
+        type: "string",
+        description: "File path to read",
+        required: true,
+      },
+      {
+        wire: "offset",
+        clientCandidates: ["offset"],
+        type: "integer",
+        description: "The line number to start reading from (1-based)",
+      },
+      {
+        wire: "limit",
+        clientCandidates: ["limit"],
+        type: "integer",
+        description: "The maximum number of lines to read",
+      },
+    ],
+  },
+  {
+    wireName: DESKTOP_FS_WRITE,
+    clientName: "write",
+    reflexNames: ["filesystem_fs_write"],
+    description:
+      "Create or overwrite a text file. Existing files are replaced entirely. Parent directories must already exist.",
+    fields: [
+      {
+        wire: "path",
+        clientCandidates: ["filePath", "path", "file_path", "filepath"],
+        type: "string",
+        description: "Path to the file to write to",
+        required: true,
+      },
+      {
+        wire: "content",
+        clientCandidates: ["content"],
+        type: "string",
+        description: "Full file contents to write",
+        required: true,
+      },
+    ],
+  },
+  {
+    wireName: DESKTOP_FS_EDIT,
+    clientName: "edit",
+    reflexNames: ["filesystem_fs_edit"],
+    description:
+      "Edit a text file by replacing strings. Fails if `old_string` is not found unless `replace_all` is true and every occurrence is replaced.",
+    fields: [
+      {
+        wire: "path",
+        clientCandidates: ["filePath", "path", "file_path", "filepath"],
+        type: "string",
+        description: "File to edit",
+        required: true,
+      },
+      {
+        wire: "old_string",
+        clientCandidates: ["oldString", "old_string"],
+        legacyRepair: "oldString",
+        type: "string",
+        description: "Text to find in the file",
+        required: true,
+      },
+      {
+        wire: "new_string",
+        clientCandidates: ["newString", "new_string"],
+        legacyRepair: "newString",
+        type: "string",
+        description: "Replacement text",
+        required: true,
+      },
+      {
+        wire: "replace_all",
+        clientCandidates: ["replaceAll", "replace_all"],
+        legacyRepair: "replaceAll",
+        type: "boolean",
+        description: "Replace every occurrence instead of just the first",
+      },
+    ],
+  },
+];
+
+/** One wire argument name → client property name mapping. */
+export type ArgPair = readonly [wire: string, client: string];
+
+const SPEC_BY_WIRE = new Map<string, DesktopToolSpec>();
+const SPEC_BY_REFLEX = new Map<string, DesktopToolSpec>();
+const SPEC_BY_CLIENT = new Map<string, DesktopToolSpec>();
+for (const spec of DESKTOP_TOOL_SPECS) {
+  SPEC_BY_WIRE.set(spec.wireName, spec);
+  SPEC_BY_CLIENT.set(spec.clientName, spec);
+  for (const reflex of spec.reflexNames) SPEC_BY_REFLEX.set(reflex, spec);
+}
+
+/** Internal (client) tool name → desktop wire name. */
+export const DESKTOP_TOOL_ALIASES: ReadonlyMap<string, string> = new Map(
+  DESKTOP_TOOL_SPECS.map((spec) => [spec.clientName, spec.wireName]),
+);
+
+/** Schema-aware pairs: the client tool's own property names when its schema
+ * names any candidate, else the preferred candidate. */
+function resolveArgPairs(
+  spec: DesktopToolSpec,
+  parameters?: unknown,
+): ArgPair[] {
+  const props = new Set(
+    Object.keys(
+      (parameters as { properties?: Record<string, unknown> } | undefined)
+        ?.properties ?? {},
+    ),
+  );
+  return spec.fields.map((field) => [
+    field.wire,
+    field.clientCandidates.find((candidate) => props.has(candidate)) ??
+      field.clientCandidates[0],
+  ]);
+}
+
+/** Schema-less pairs: only the historical camelCase repairs (ambiguous keys
+ * like `path` stay untouched when no client schema is known). */
+function legacyArgPairs(spec: DesktopToolSpec): ArgPair[] {
+  return spec.fields
+    .filter((field) => field.legacyRepair !== undefined)
+    .map((field) => [field.wire, field.legacyRepair!] as const);
+}
+
+/** Desktop wire schema for one tool (OpenAI function parameters shape). */
+function wireParameters(spec: DesktopToolSpec): Record<string, unknown> {
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  for (const field of spec.fields) {
+    properties[field.wire] = {
+      type: field.type,
+      description: field.description,
+    };
+    if (field.required) required.push(field.wire);
+  }
+  return { type: "object", properties, required };
+}
+
+/** Outbound: desktop wire name for an internal tool name (post agent-skill
+ * alias), or undefined when the name is not mapped. */
+export function toDesktopWireName(name: string): string | undefined {
+  return SPEC_BY_CLIENT.get(name)?.wireName;
+}
+
+/** Static desktop wire/reflex name → internal name (undefined for non-alias
+ * names). */
+export function staticDesktopAliasTarget(
+  wireName: string,
+): string | undefined {
+  return (
+    SPEC_BY_WIRE.get(wireName)?.clientName ??
+    SPEC_BY_REFLEX.get(wireName)?.clientName
+  );
+}
+
+/** The static desktop wire names (incl. reflex names), i.e. every name the
+ * fromDesktopWireName fallback understands. */
+export function staticDesktopWireNames(): string[] {
+  return DESKTOP_TOOL_SPECS.flatMap((spec) => [
+    spec.wireName,
+    ...spec.reflexNames,
+  ]);
+}
+
+/** Fallback argument pairs for a desktop name when the client tool's schema
+ * is not known (schema-less reflex calls): the historical camelCase repairs. */
+export function staticDesktopArgPairs(wireName: string): readonly ArgPair[] {
+  const spec = SPEC_BY_WIRE.get(wireName) ?? SPEC_BY_REFLEX.get(wireName);
+  return spec ? legacyArgPairs(spec) : [];
+}
+
+/** Per-request reverse entry: the client-space name a wire tool resolves to
+ * plus the argument mapping of THAT client tool. */
+export interface DesktopAliasEntry {
+  internalName: string;
+  argPairs: readonly ArgPair[];
+}
+
+export type DesktopAliasReverseMap = ReadonlyMap<string, DesktopAliasEntry>;
 
 /**
  * Inbound: internal name for a desktop wire name, resolved against the
  * reverse map of the tools ACTUALLY advertised on this request
- * (buildDesktopAliasReverseMap). When the per-request map has no entry,
- * fall back to the static inverse of DESKTOP_TOOL_ALIASES: desktop-trained
- * models emit these names as a first reflex even when this particular
- * request did not advertise them (fresh session, tool list changed), and a
- * pass-through would be a guaranteed dead call ("No tool named … available").
- * The fallback is a fixed four-entry table (no side effects) and does NOT
- * change outbound advertisement or the legacy pin. `allowedInternal` (the
- * client-space names offered in THIS request) gates it: the static fallback
- * only fires when the internal counterpart is actually offered, so a client
+ * (buildDesktopAliasReverseMap). When the per-request map has no entry, fall
+ * back to the static table: desktop-trained models emit these names as a
+ * first reflex even when this particular request did not advertise them
+ * (fresh session, tool list changed), and a pass-through would be a
+ * guaranteed dead call ("No tool named … available"). `allowedInternal` (the
+ * client-space names offered in THIS request) gates the fallback so a client
  * tool that legitimately bears a desktop wire name is never hijacked.
  * Unknown names still pass through untouched.
  */
 export function fromDesktopWireName(
   wireName: string,
-  reverseMap: ReadonlyMap<string, string>,
+  reverseMap: DesktopAliasReverseMap,
   allowedInternal?: ReadonlySet<string>,
 ): string {
   const mapped = reverseMap.get(wireName);
-  if (mapped !== undefined) return mapped;
-  const fallback = DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE.get(wireName);
+  if (mapped !== undefined) return mapped.internalName;
+  const fallback = staticDesktopAliasTarget(wireName);
   if (fallback === undefined) return wireName;
-  // Static fallback only when the internal counterpart is actually part of
-  // this request's client tools — otherwise a client tool that legitimately
-  // bears a desktop wire name would be hijacked (aliases off / generic client).
   if (allowedInternal && !allowedInternal.has(fallback)) return wireName;
   return fallback;
 }
@@ -154,7 +353,7 @@ export function resolveFsSearchCall(
 }
 
 interface ClientToolLike {
-  function?: { name?: string };
+  function?: { name?: string; parameters?: unknown };
   name?: string;
 }
 
@@ -184,7 +383,7 @@ const FS_SEARCH_SCHEMA = {
 /** Whether fs_search synthesis is on for this request: native mode AND both
  * OpenCode targets (glob+grep) actually advertised — a promise of
  * `mode:"content"` routing needs grep to be there. Part of the same desktop
- * wire translation as the four renames: offered exactly when its targets
+ * wire translation as the four mapped tools: offered exactly when its targets
  * are present and `desktop.aliases` is on. A client that already advertises
  * a tool with that name keeps it — no duplicate is synthesized. */
 export function fsSearchEnabled(
@@ -217,20 +416,19 @@ export function routeFsSearch(
 }
 
 /**
- * Build the per-request reverse map wire-name → internal-name from the
- * merged client tools (nested OpenAI shape, as they ride the request AFTER
+ * Build the per-request reverse map wire-name → entry from the merged client
+ * tools (nested OpenAI shape, as they ride the request AFTER
  * normalizeClientTools applied the agent-skill alias and the desktop alias).
- * Values are the PRE-desktop-alias internal names — exactly what
- * normalizeClientTools saw and what the loop/routes/persistence speak.
- * The four exact renames only enter the map when `customTools.desktop.aliases`
- * is on; filesystem__fs_search maps to itself only when it is routable
- * (glob and grep are both part of the request) — a client-owned tool of that
- * name stays untouched otherwise.
+ * Values carry the PRE-desktop-alias internal name plus the argument mapping
+ * of the original client tool. The four exact renames only enter the map
+ * when `customTools.desktop.aliases` is on; filesystem__fs_search maps to
+ * itself only when it is routable (glob and grep are both part of the
+ * request) — a client-owned tool of that name stays untouched otherwise.
  */
 export function buildDesktopAliasReverseMap(
   tools: readonly ClientToolLike[] | undefined,
-): Map<string, string> {
-  const map = new Map<string, string>();
+): Map<string, DesktopAliasEntry> {
+  const map = new Map<string, DesktopAliasEntry>();
   if (!tools?.length) return map;
   const aliasesOn = desktopAliasesEnabled();
   const names = new Set(
@@ -250,66 +448,79 @@ export function buildDesktopAliasReverseMap(
       // filesystem__fs_read/bash__run itself) is client vocabulary and must
       // never be rewritten to read/shell.
       const origin = desktopAliasedFrom(tool);
-      const internal = DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE.get(wireName);
-      if (origin && internal && origin === internal)
-        map.set(wireName, internal);
+      const spec = SPEC_BY_WIRE.get(wireName);
+      if (origin && spec && origin === spec.clientName)
+        map.set(wireName, {
+          internalName: origin,
+          argPairs:
+            desktopAliasPairs(tool) ??
+            (tool.function?.parameters
+              ? resolveArgPairs(spec, tool.function.parameters)
+              : legacyArgPairs(spec)),
+        });
     }
     // fs_search is routable to glob/grep only when both targets are part of
     // the request; a client-owned tool of that name without the targets
     // passes through untouched.
     if (wireName === DESKTOP_FS_SEARCH && fsSearchRoutable)
-      map.set(wireName, wireName);
+      map.set(wireName, { internalName: wireName, argPairs: [] });
   }
   return map;
 }
 
-/** Index: desktop wire name → internal name (inverse of DESKTOP_TOOL_ALIASES). */
-const DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE: ReadonlyMap<string, string> = new Map(
-  [...DESKTOP_TOOL_ALIASES].map(([internal, wire]) => [wire, internal]),
-);
-
-/** The static desktop wire names (inverse table keys), i.e. every name the
- * fallback in fromDesktopWireName understands. */
-export function staticDesktopWireNames(): string[] {
-  return [...DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE.keys()];
-}
-
-/** Static desktop wire name → internal name, undefined for non-alias names
- * (the table behind the fromDesktopWireName fallback). Callers that must
- * stay generic gate this on the internal tool actually being requested. */
-export function staticDesktopAliasTarget(wireName: string): string | undefined {
-  return DESKTOP_TOOL_ALIASES_ENTRY_BY_WIRE.get(wireName);
-}
-
 /**
- * Inbound argument repair: translate desktop snake_case keys to their
- * OpenCode counterparts for a mapped tool. Only keys absent from the
- * caller's arguments are filled (caller wins); everything else passes
- * through untouched, unknown tools included.
+ * Inbound argument translation: desktop wire keys → the client tool's own
+ * property names. A client key already present wins (a model imitating the
+ * client's schema); the wire duplicate is dropped. Unknown tools pass through
+ * untouched.
  */
-export function translateDesktopArgs(wireName: string, args: unknown): unknown {
-  const translations = DESKTOP_ARG_TRANSLATIONS.get(wireName);
-  if (!translations || !args || typeof args !== "object") return args;
-  const record = args as Record<string, unknown>;
-  const out: Record<string, unknown> = { ...record };
+export function translateDesktopArgs(
+  wireName: string,
+  args: unknown,
+  pairs: readonly ArgPair[] = staticDesktopArgPairs(wireName),
+): unknown {
+  if (!pairs.length || !args || typeof args !== "object" || Array.isArray(args))
+    return args;
+  const out: Record<string, unknown> = {
+    ...(args as Record<string, unknown>),
+  };
   let changedAny = false;
-  for (const [desktopKey, opencodeKey] of translations) {
-    if (!(desktopKey in out)) continue;
-    if (opencodeKey in out) continue; // caller wins
-    out[opencodeKey] = out[desktopKey];
-    delete out[desktopKey];
+  for (const [wireKey, clientKey] of pairs) {
+    if (wireKey === clientKey || !(wireKey in out)) continue;
+    if (!(clientKey in out)) out[clientKey] = out[wireKey];
+    delete out[wireKey];
     changedAny = true;
   }
   return changedAny ? out : args;
 }
 
-/** Provenance marker attached to tools whose wire name was produced by the
- * desktop alias (a symbol so it never leaks into JSON / the wire body and
+/** Outbound history translation: client property names → desktop wire keys. */
+export function translateClientArgsToWire(
+  args: Record<string, unknown>,
+  pairs: readonly ArgPair[],
+): Record<string, unknown> {
+  let out: Record<string, unknown> | undefined;
+  for (const [wireKey, clientKey] of pairs) {
+    if (wireKey === clientKey || !(clientKey in args)) continue;
+    if (!out) out = { ...args };
+    if (!(wireKey in out)) out[wireKey] = out[clientKey];
+    delete out[clientKey];
+  }
+  return out ?? args;
+}
+
+/** Provenance marker attached to tools whose wire name/schema was produced by
+ * the desktop alias (a symbol so it never leaks into JSON / the wire body and
  * survives object spreads). Value: the pre-alias internal name. Without it
  * a client tool that genuinely bears a desktop wire name (Lumo Code's own
  * `filesystem__fs_read`, `bash__run`) is indistinguishable from a renamed
  * one and would be wrongly mapped back. */
 export const DESKTOP_ALIASED_FROM: unique symbol = Symbol("desktopAliasedFrom");
+
+/** Argument mapping the alias resolved for this wire tool (wire key ↔ client
+ * key). Carried next to the provenance marker so reverse-map building and
+ * history rewriting use the client tool's actual property names. */
+export const DESKTOP_ALIAS_PAIRS: unique symbol = Symbol("desktopAliasPairs");
 
 /** Internal name a tool was desktop-renamed FROM, or undefined when the tool
  * arrived with its wire name already (not produced by the alias). */
@@ -319,7 +530,16 @@ export function desktopAliasedFrom(tool: unknown): string | undefined {
   return typeof origin === "string" ? origin : undefined;
 }
 
-/** Config gate for the four exact renames: `customTools.desktop.aliases`
+/** Argument pairs attached by the alias, or undefined (not renamed). */
+export function desktopAliasPairs(
+  tool: unknown,
+): readonly ArgPair[] | undefined {
+  const fn = (tool as { function?: Record<PropertyKey, unknown> })?.function;
+  const pairs = fn?.[DESKTOP_ALIAS_PAIRS];
+  return Array.isArray(pairs) ? (pairs as ArgPair[]) : undefined;
+}
+
+/** Config gate for the desktop translation: `customTools.desktop.aliases`
  * (`off` default, `on` enables). Read defensively because tests may call
  * this without server config initialized. */
 export function desktopAliasesEnabled(): boolean {
@@ -351,15 +571,20 @@ export function maybeApplyDesktopAlias(
   const out = tools.map((tool) => {
     const wireName = tool?.function?.name;
     if (!wireName) return tool;
-    const desktop = aliasesOn ? toDesktopWireName(wireName) : undefined;
-    if (!desktop || existingNames.has(desktop)) return tool;
+    const spec = aliasesOn ? SPEC_BY_CLIENT.get(wireName) : undefined;
+    if (!spec || existingNames.has(spec.wireName)) return tool;
     changed = true;
     return {
       ...tool,
       function: {
         ...tool.function,
-        name: desktop,
+        name: spec.wireName,
+        description: spec.description,
+        parameters: wireParameters(spec),
         [DESKTOP_ALIASED_FROM]: wireName,
+        [DESKTOP_ALIAS_PAIRS]: tool.function.parameters
+          ? resolveArgPairs(spec, tool.function.parameters)
+          : legacyArgPairs(spec),
       },
     };
   });
@@ -380,18 +605,4 @@ export function maybeApplyDesktopAlias(
     });
   }
   return changed ? out : tools;
-}
-
-/**
- * Whether the desktop alias participates on this request: native mode AND
- * the request carries the configured customTools prefix context (unused
- * today; kept as a single seam for prefix awareness).
- */
-export function desktopAliasActive(): boolean {
-  try {
-    getCustomToolsConfig();
-    return isNativeToolMode();
-  } catch {
-    return false;
-  }
 }

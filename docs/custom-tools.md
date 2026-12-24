@@ -90,14 +90,15 @@ server:
 - **always**: same as auto today (kept for compatibility).
 - **never**: never advertise native tools — deterministic custom-tool-only behavior.
 
-### Desktop tool names (`customTools.desktop`)
+### Desktop tool translation (`customTools.desktop`)
 
-Native mode only. The Lumo Desktop advertises its connector tools namespaced as `<connector>__<tool>` (`bash__run`, `filesystem__fs_read`, `filesystem__fs_write`, `filesystem__fs_edit`, `filesystem__fs_search`). Models trained on that surface recognize those names, so the box translates its wire tools to match:
+Native mode only. The Lumo Desktop advertises its connector tools namespaced as `<connector>__<tool>` (`bash__run`, `filesystem__fs_read`, `filesystem__fs_write`, `filesystem__fs_edit`, `filesystem__fs_search`) with the desktop's own parameters (`path`, `old_string`, …). Models trained on that surface recognize those names and shapes, so the box translates its wire tools to match — in both directions:
 
-- `aliases: on`: client tools `shell`/`read`/`write`/`edit` are advertised as `bash__run`/`filesystem__fs_read`/`filesystem__fs_write`/`filesystem__fs_edit`; inbound calls under those names map back, including snake_case argument repair (`old_string` → `oldString`, …). `off` (default) advertises the client's own names.
+- `aliases: on`: client tools `shell`/`read`/`write`/`edit` are advertised as `bash__run`/`filesystem__fs_read`/`filesystem__fs_write`/`filesystem__fs_edit` with the desktop description and parameter names. Inbound calls under those names (also the desktop webclient's single-underscore reflex names `bash_run`, `filesystem_fs_read`, …) map back to the client tool name, and the desktop argument keys map onto the client tool's own property names (detected from its schema; e.g. `path` → `filePath`, `old_string` → `oldString`). Replayed history is rewritten the same way (tool name and argument keys) so history agrees with the advertised schemas. `off` (default) advertises the client's own names and schemas.
+- `filesystem__fs_read` uses `offset`/`limit` (1-based line numbers), not the desktop's byte-range `start`/`end`: the proxy cannot convert byte offsets into the client's line numbers, and byte offsets advertised as line numbers would silently read the wrong lines.
 - `filesystem__fs_search` is synthesized whenever the request carries both `glob` and `grep` while `aliases` is on (routing `mode: "name"` → `glob`, `"content"` → `grep`); there is no separate switch. A client that already sends a tool of that name keeps it untouched unless both targets are present.
 
-Inbound translation is unaffected by `aliases: off`: a desktop reflex name still resolves to the client tool when that tool is part of the request.
+Inbound translation is unaffected by `aliases: off`: a desktop reflex name still resolves to the client tool (and its argument keys) when that tool is part of the request.
 
 ### Reply Recovery (`customTools.recovery`) — legacy only
 

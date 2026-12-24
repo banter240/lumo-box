@@ -15,6 +15,7 @@
 import { JsonBraceTracker } from "./json-brace-tracker.js";
 import { stripToolPrefix } from "./prefix.js";
 import { resolveWireToolCall } from "./wire-translation.js";
+import type { DesktopAliasReverseMap } from "./desktop-tool-alias.js";
 import { getCustomToolsConfig } from "../../app/config.js";
 import { getMetrics } from "../../app/metrics.js";
 import { logger } from "../../app/logger.js";
@@ -43,14 +44,14 @@ const KNOWN_NATIVE_TOOLS = new Set([
  * `{arguments, name, parameters}` - in that case, extract `parameters` from the nested structure.
  *
  * `desktopAliasReverseMap` resolves desktop connector wire names
- * (`bash__run`, `filesystem__fs_*`) back to the internal names advertised
- * on this request, and translates desktop snake_case argument keys to
- * OpenCode ones (desktop-tool-alias.ts). An empty map leaves everything
+ * (`bash__run`, `filesystem__fs_*`) back to the client names advertised on
+ * this request and translates desktop argument keys onto the client tool's
+ * own property names (desktop-tool-alias.ts). An empty map leaves everything
  * untouched (legacy pin / no mapped tools).
  */
 function parseToolCallJson(
   json: string,
-  desktopAliasReverseMap: ReadonlyMap<string, string> = new Map(),
+  desktopAliasReverseMap: DesktopAliasReverseMap = new Map(),
   allowedInternal?: ReadonlySet<string>,
 ): ParsedToolCall | null {
   try {
@@ -283,11 +284,11 @@ export class NativeToolCallProcessor {
      * channel. Client-tool calls do NOT fire
      * this — they surface as function_call events on the routes. */
     private onNativeActivity?: (label: string) => void,
-    /** Desktop connector alias (desktop-tool-alias.ts): wire name → the
-     * internal name advertised on this request. Empty map = no desktop
-     * aliasing (legacy mode or no mapped tools); unknown wire names then
-     * pass through untouched. */
-    private desktopAliasReverseMap: ReadonlyMap<string, string> = new Map(),
+    /** Desktop connector translation (desktop-tool-alias.ts): wire name →
+     * the client tool advertised on this request plus its argument mapping.
+     * Empty map = no desktop aliasing (legacy mode or no mapped tools);
+     * unknown wire names then pass through untouched. */
+    private desktopAliasReverseMap: DesktopAliasReverseMap = new Map(),
   ) {}
 
   /** Feed tool_call SSE content. Returns true if should abort early. */

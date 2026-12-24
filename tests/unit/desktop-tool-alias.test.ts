@@ -40,6 +40,7 @@ import {
   toDesktopWireName,
   translateDesktopArgs,
 } from "../../src/api/tools/desktop-tool-alias.js";
+import { resolveWireToolCall } from "../../src/api/tools/wire-translation.js";
 import type { OpenAITool } from "../../src/api/types.js";
 
 const nativeCfg = (over: Record<string, unknown> = {}) => ({
@@ -91,15 +92,39 @@ describe("desktop alias: outbound advertisement (native)", () => {
     expect(names).toEqual(["filesystem__fs_read", "filesystem__fs_write"]);
   });
 
-  it("keeps the OpenCode parameter schema untouched", () => {
+  it("advertises the desktop schema (names, types, required) and description", () => {
     const params = {
       type: "object",
       properties: { command: { type: "string" } },
       required: ["command"],
     };
     const [mapped] = normalizeClientTools([tool("shell", params)]) ?? [];
-    expect(mapped.function.parameters).toEqual(params);
-    expect(mapped.function.description).toBe("shell desc");
+    const wire = mapped.function.parameters as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect(Object.keys(wire.properties)).toEqual([
+      "command",
+      "timeout",
+      "workdir",
+    ]);
+    expect(wire.required).toEqual(["command"]);
+    expect(mapped.function.description).toContain("Run a shell command");
+  });
+
+  it("read advertises line-based offset/limit, not byte start/end", () => {
+    const [mapped] =
+      normalizeClientTools([
+        tool("read", {
+          type: "object",
+          properties: { filePath: {}, offset: {}, limit: {} },
+        }),
+      ]) ?? [];
+    const props = Object.keys(
+      (mapped.function.parameters as { properties: Record<string, unknown> })
+        .properties,
+    );
+    expect(props).toEqual(["path", "offset", "limit"]);
   });
 
   it("does not touch grep/glob/webfetch or unmapped names", () => {
@@ -146,6 +171,74 @@ describe("desktop alias: outbound advertisement (native)", () => {
 });
 
 
+describe("desktop translation: argument keys follow the client tool's schema", () => {
+  it("inbound fs_edit maps desktop keys onto the client's own property names", () => {
+    const merged = normalizeClientTools([
+      tool("edit", {
+        type: "object",
+        properties: {
+          filePath: { type: "string" },
+          oldString: { type: "string" },
+          newString: { type: "string" },
+        },
+      }),
+    ]);
+    const proc = new NativeToolCallProcessor(
+      false,
+      new Set(["edit"]),
+      undefined,
+      buildDesktopAliasReverseMap(merged),
+    );
+    proc.feedToolCall(
+      JSON.stringify({
+        name: "filesystem__fs_edit",
+        parameters: {
+          path: "/a/b.txt",
+          old_string: "quick",
+          new_string: "slow",
+        },
+      }),
+    );
+    const [call] = proc.getResult().clientToolCalls;
+    expect(call.name).toBe("edit");
+    expect(call.arguments).toEqual({
+      filePath: "/a/b.txt",
+      oldString: "quick",
+      newString: "slow",
+    });
+  });
+
+  it("read keeps offset/limit and maps path to the client's filePath", () => {
+    const merged = normalizeClientTools([
+      tool("read", {
+        type: "object",
+        properties: {
+          filePath: { type: "string" },
+          offset: { type: "integer" },
+          limit: { type: "integer" },
+        },
+      }),
+    ]);
+    const resolved = resolveWireToolCall(
+      "filesystem__fs_read",
+      { path: "/x", offset: 10, limit: 5 },
+      buildDesktopAliasReverseMap(merged),
+    );
+    expect(resolved).toEqual({
+      name: "read",
+      arguments: { filePath: "/x", offset: 10, limit: 5 },
+    });
+  });
+
+  it("single-underscore reflex names resolve like their desktop names", () => {
+    expect(resolveWireToolCall("filesystem_fs_read", {}).name).toBe("read");
+    expect(resolveWireToolCall("bash_run", { command: "ls" })).toEqual({
+      name: "shell",
+      arguments: { command: "ls" },
+    });
+  });
+});
+
 describe("desktop alias: legacy mode pinned", () => {
   it("advertises shell as shell, NOT bash__run", () => {
     cfgMocks.getCustomToolsConfig.mockReturnValue(legacyCfg());
@@ -165,8 +258,8 @@ describe("desktop alias: reverse map + processor inbound", () => {
       tool("edit"),
     ]);
     const map = buildDesktopAliasReverseMap(merged);
-    expect(map.get("bash__run")).toBe("shell");
-    expect(map.get("filesystem__fs_edit")).toBe("edit");
+    expect(map.get("bash__run")?.internalName).toBe("shell");
+    expect(map.get("filesystem__fs_edit")?.internalName).toBe("edit");
     expect(map.has("filesystem__fs_read")).toBe(false);
     expect(buildDesktopAliasReverseMap([]).size).toBe(0);
     expect(buildDesktopAliasReverseMap(undefined).size).toBe(0);
@@ -276,13 +369,13 @@ describe("desktop alias: reverse map + processor inbound", () => {
     expect(call.arguments).toEqual({ path: "/x", start: 10, end: 20 });
   });
 
-  it("caller-provided OpenCode keys win over the repair", () => {
+  it("caller-provided client keys win over the repair (wire duplicate dropped)", () => {
     expect(
       translateDesktopArgs("filesystem__fs_edit", {
         oldString: "keep-me",
         old_string: "drop-me",
       }),
-    ).toEqual({ oldString: "keep-me", old_string: "drop-me" });
+    ).toEqual({ oldString: "keep-me" });
   });
 
   it("unknown wire names pass through untouched", () => {
@@ -385,7 +478,10 @@ describe("desktop alias: roundtrip stability", () => {
   it("fromDesktopWireName is idempotent (no double-translation loop)", () => {
     /** wire→internal view of the alias table (as the reverse map sees it). */
     const wireToInternal = new Map(
-      [...DESKTOP_TOOL_ALIASES].map(([internal, wire]) => [wire, internal]),
+      [...DESKTOP_TOOL_ALIASES].map(([internal, wire]) => [
+        wire,
+        { internalName: internal, argPairs: [] },
+      ]),
     );
     for (const [internal, wire] of DESKTOP_TOOL_ALIASES) {
       const once = fromDesktopWireName(wire, wireToInternal);
@@ -489,7 +585,12 @@ describe("desktop fs_search routing", () => {
       false,
       new Set(["grep", "glob"]),
       undefined,
-      new Map([["filesystem__fs_search", "filesystem__fs_search"]]),
+      new Map([
+        [
+          "filesystem__fs_search",
+          { internalName: "filesystem__fs_search", argPairs: [] },
+        ],
+      ]),
     );
     return p;
   };

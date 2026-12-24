@@ -70,7 +70,7 @@ describe("wire translation: resolveWireToolCall", () => {
         oldString: "x",
         old_string: "a",
       }).arguments,
-    ).toEqual({ oldString: "x", old_string: "a" });
+    ).toEqual({ oldString: "x" });
   });
 
   it("maps agent_skill back to skill", () => {
@@ -133,12 +133,33 @@ describe("wire translation: createToolWireTranslation", () => {
 });
 
 describe("wire translation: outbound history rewrite", () => {
-  it("rewrites a replayed client tool_call name to the advertised wire name", () => {
-    const wireNames = new Set(["bash__run", "filesystem__fs_read", "agent_skill"]);
+  it("rewrites a replayed client tool_call name AND argument keys to the wire form", () => {
+    const openCodeTool = (
+      name: string,
+      properties: Record<string, unknown>,
+    ): OpenAITool =>
+      ({
+        type: "function",
+        function: {
+          name,
+          description: name,
+          parameters: { type: "object", properties },
+        },
+      }) as unknown as OpenAITool;
+    const wireTools = normalizeClientTools([
+      tool("shell"),
+      tool("read"),
+      openCodeTool("edit", {
+        filePath: { type: "string" },
+        oldString: { type: "string" },
+        newString: { type: "string" },
+      }),
+      tool("skill"),
+    ])!;
     expect(
       translateToolCallContentToWire(
         JSON.stringify({ id: "c1", name: "shell", arguments: { command: "ls" } }),
-        wireNames,
+        wireTools,
       ),
     ).toBe(
       JSON.stringify({
@@ -147,27 +168,40 @@ describe("wire translation: outbound history rewrite", () => {
         arguments: { command: "ls" },
       }),
     );
+    const edit = JSON.parse(
+      translateToolCallContentToWire(
+        JSON.stringify({
+          name: "edit",
+          arguments: { filePath: "/a", oldString: "a", newString: "b" },
+        }),
+        wireTools,
+      ),
+    );
+    expect(edit).toEqual({
+      name: "filesystem__fs_edit",
+      arguments: { path: "/a", old_string: "a", new_string: "b" },
+    });
     expect(
-      JSON.parse(translateToolCallContentToWire('{"name":"skill"}', wireNames)).name,
+      JSON.parse(translateToolCallContentToWire('{"name":"skill"}', wireTools)).name,
     ).toBe("agent_skill");
   });
 
   it("leaves frames alone when the wire name is not advertised or already matches", () => {
-    const wireNames = new Set(["bash__run"]);
+    const wireTools = normalizeClientTools([tool("shell"), tool("glob")])!;
     // Already a matching wire name
     expect(
-      translateToolCallContentToWire('{"name":"bash__run"}', wireNames),
+      translateToolCallContentToWire('{"name":"bash__run"}', wireTools),
     ).toBe('{"name":"bash__run"}');
     // Client tool without a wire alias passes through
-    expect(translateToolCallContentToWire('{"name":"webfetch"}', wireNames)).toBe(
+    expect(translateToolCallContentToWire('{"name":"webfetch"}', wireTools)).toBe(
       '{"name":"webfetch"}',
     );
     // Alias target not advertised → untouched
-    expect(translateToolCallContentToWire('{"name":"read"}', wireNames)).toBe(
+    expect(translateToolCallContentToWire('{"name":"read"}', wireTools)).toBe(
       '{"name":"read"}',
     );
     // Non-JSON content passes through
-    expect(translateToolCallContentToWire("not json", wireNames)).toBe(
+    expect(translateToolCallContentToWire("not json", wireTools)).toBe(
       "not json",
     );
   });

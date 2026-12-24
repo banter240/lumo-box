@@ -47,10 +47,11 @@ export function normalizeClientTools(
       },
     };
   });
-  // Desktop connector tool-name aliases (desktop-tool-alias.ts), layered
-  // AFTER the agent-skill alias: native mode only (legacy stays pinned —
-  // maybeApplyDesktopAlias is a no-op there). Renames ONLY the wire name
-  // (shell→bash__run, read/write/edit→filesystem__fs_*) for exact,
-  // unprefixed matches; schemas and every other tool stay OpenCode.
+  // Desktop connector translation (desktop-tool-alias.ts), layered AFTER the
+  // agent-skill alias: native mode only (legacy stays pinned —
+  // maybeApplyDesktopAlias is a no-op there). For exact, unprefixed matches
+  // (shell→bash__run, read/write/edit→filesystem__fs_*) the wire entry
+  // carries the desktop name, description and parameter names; argument
+  // mapping to the client's own keys is recorded with the tool.
   return maybeApplyDesktopAlias(aliased);
 }
