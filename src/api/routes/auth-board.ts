@@ -39,15 +39,15 @@ export function boardBucketBar(
   const q = snap?.buckets[bucket];
   const cls = `ab-fill-${bucket}`;
   if (!q || q.updatedAt === 0) {
-    return `<span class="ab-dim">—</span>`;
+    return `<span class="ab-q-cell"><span class="ab-dim">—</span></span>`;
   }
   if (q.remaining === null) {
-    return `<span class="ab-mini" title="${bucket}: no limit"><span class="ab-mini-fill ${cls}" style="width:100%"></span></span><b class="ab-rem ab-rem-${bucket}">∞</b>`;
+    return `<span class="ab-q-cell"><b class="ab-rem ab-rem-${bucket}">∞</b><span class="ab-mini" title="${bucket}: no limit"><span class="ab-mini-fill ${cls}" style="width:100%"></span></span></span>`;
   }
   const pct = q.percent ?? Math.min(100, q.remaining);
   const locked = q.lockedAt !== null && q.lockedAt !== undefined;
   const title = `${bucket}: ${q.remaining} left${q.percent !== null ? ` (${q.percent}%)` : ""}${locked ? " · locked" : q.refreshing ? " · recovering" : ""}`;
-  return `<span class="ab-mini${locked ? " ab-mini-locked" : ""}" title="${escapeHtml(title)}"><span class="ab-mini-fill ${cls}" style="width:${Math.max(0, Math.min(100, pct))}%"></span></span><b class="ab-rem ab-rem-${bucket}">${q.remaining}</b>`;
+  return `<span class="ab-q-cell"><b class="ab-rem ab-rem-${bucket}">${q.remaining}</b><span class="ab-mini${locked ? " ab-mini-locked" : ""}" title="${escapeHtml(title)}"><span class="ab-mini-fill ${cls}" style="width:${Math.max(0, Math.min(100, pct))}%"></span></span></span>`;
 }
 
 export function boardMiniBars(snap: BoardSnapshot | null): string {
@@ -87,28 +87,24 @@ function servingCell(
   serving: Record<string, string | null> | null,
 ): string {
   const active = MESSAGE_BUCKETS.filter((b) => serving?.[b] === a.id);
-  const tags = MESSAGE_BUCKETS.map((b) =>
-    active.includes(b)
-      ? `<span class="ab-tag ab-tag-${b}">${b.toUpperCase()}</span>`
-      : `<span class="ab-tag ab-tag-ghost" aria-hidden="true">${b.toUpperCase()}</span>`,
-  ).join("");
-  const dash = active.length
-    ? ""
-    : `<span class="ab-dim ab-serving-none">—</span>`;
-  return `<span class="ab-serving-slot">${dash}${tags}</span>`;
+  if (!active.length) return `<span class="ab-serving-none">—</span>`;
+  return active
+    .map((b) => `<span class="ab-tag ab-tag-${b}">${b.toUpperCase()}</span>`)
+    .join("");
 }
 
 function accountCell(a: AccountMeta, active: boolean, order: number, multi: boolean): string {
   const rank = multi ? `<span class="ab-rank" title="Failover rotation position: the box moves to the next account in this order">#${order}</span>` : "";
-  const plan = a.plan
-    ? `<span class="ab-pill ab-plan" title="Auto-detected from your Proton entitlements">${escapeHtml(a.plan)}</span>`
-    : "";
   const badges = [
+    a.plan
+      ? `<span class="ab-pill ab-plan" title="Auto-detected from your Proton entitlements">${escapeHtml(a.plan)}</span>`
+      : "",
     active ? `<span class="ab-pill ab-webapp" title="Used by the web app">webapp</span>` : "",
     a.primary ? `<span class="ab-pill ab-def" title="Default account: first failover target">default</span>` : "",
     a.failover === false ? `<span class="ab-pill ab-nofail" title="Failover disabled for this account">no failover</span>` : "",
   ].join("");
-  return `${rank}<span class="ab-name">${escapeHtml(a.label)}</span>${plan}${badges}`;
+  const badgeRow = badges ? `<span class="ab-badges">${badges}</span>` : "";
+  return `<span class="ab-acct-line"><span class="ab-acct-id">${rank}<span class="ab-name">${escapeHtml(a.label)}</span></span>${badgeRow}</span>`;
 }
 
 function actionsCell(
@@ -218,38 +214,37 @@ ${add}
 export const ACCOUNT_BOARD_CSS = `
 .ab-root { max-width: 82rem; margin-inline: auto; }
 .wrap > .card { max-width: 82rem; margin-inline: auto; }
-.ab-q-bucket { white-space: nowrap; min-width: 6.5rem; }
-.ab-q-bucket .ab-mini { width: 3.2rem; }
-@media (max-width: 760px) {
-  .ab-table thead { display: none; }
-  .ab-table, .ab-table tbody, .ab-table tr, .ab-table td { display: block; width: 100%; box-sizing: border-box; }
-  .ab-table { border-radius: 10px; }
-  .ab-row { display: grid !important; grid-template-columns: 1fr 1fr; gap: 0 0.6rem; padding: 0.55rem 0.1rem 0.35rem; border-bottom: 1px solid var(--line); position: relative; }
-  .ab-row td { border: 0; padding: 0.15rem 0.65rem; }
-  .ab-row td[data-label]:not([data-label=""])::before { content: attr(data-label) " "; font-size: 0.55rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
-  .ab-row td.ab-acct { grid-column: 1 / -1; padding-bottom: 0.35rem; white-space: normal; max-width: none; overflow: visible; }
-  .ab-row td.ab-acct::before { content: none; }
-  .ab-row td.ab-q-bucket { display: inline-flex; flex-direction: column; gap: 0.15rem; }
-  .ab-row td.ab-serving { grid-column: 1; }
-  .ab-row td.ab-checked { grid-column: 2; }
-  .ab-row td.ab-actions { grid-column: 1 / -1; text-align: left; padding-top: 0.45rem; }
-  .ab-row.ab-active td { border: 0; }
-  .ab-row.ab-active { outline: 1px solid var(--ok); outline-offset: -2px; border-radius: 8px; background: color-mix(in srgb, var(--ok) 8%, transparent); }
-  .ab-detail td { display: block; padding: 0.5rem 0.65rem; }
-  .ab-rank { margin-right: 0.3rem; }
-}
+.ab-q-bucket { white-space: nowrap; }
+.ab-q-cell { display: flex; flex-direction: column; align-items: stretch; gap: 0.15rem; }
+.ab-q-cell .ab-rem { margin: 0; }
+.ab-q-cell .ab-mini { display: block; width: 100%; }
 .ab-root .acct-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; margin: 0; font-size: 1.08rem; font-weight: 700; letter-spacing: -0.02em; }
 .ab-root .acct-head .acct-count { color: var(--muted); font-size: 0.72rem; font-weight: 650; padding: 0.12rem 0.45rem; border: 1px solid var(--line); border-radius: 999px; }
-.ab-table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
+.ab-table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
+/* The account column takes what the longest name needs; the quota columns
+   share the rest. Only the checked cell is a fixed width so its changing
+   label cannot shift the columns around it. */
+.ab-table th:nth-child(6) { width: 8rem; }
+.ab-table th:nth-child(7) { width: 10rem; }
 .ab-table th { text-align: left; font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); border-bottom: 1px solid var(--line); padding: 0.6rem 0.8rem; white-space: nowrap; }
 .ab-table td { border-bottom: 1px solid var(--line); padding: 0.65rem 0.8rem; vertical-align: middle; }
-.ab-row.ab-active td { background: color-mix(in srgb, var(--ok) 8%, transparent); border-top: 1px solid var(--ok); border-bottom: 1px solid var(--ok); }
+/* Separate borders: with border-collapse the top border lost against the
+   header row's bottom line and the side borders against the table edge, so
+   only the bottom rule painted. */
+.ab-row.ab-active td { border-top: 1px solid var(--ok); border-bottom: 1px solid var(--ok); }
 .ab-row.ab-active td:first-child { border-left: 1px solid var(--ok); }
 .ab-row.ab-active td:last-child { border-right: 1px solid var(--ok); }
 .ab-row.ab-errrow td { background: color-mix(in srgb, var(--err) 9%, transparent); }
-.ab-acct { white-space: nowrap; max-width: 22rem; overflow: hidden; text-overflow: ellipsis; }
+/* The account column hugs its nowrap name line (1% min-content trick); the
+   quota columns share the remaining width. */
+.ab-acct { white-space: nowrap; width: 1%; }
+/* Badges always sit on a second line under the name; every pill (plan
+   included) lives there. The name sets the column width and is never cut. */
+.ab-acct-line { display: flex; flex-direction: column; align-items: flex-start; gap: 0.1rem; min-width: 0; }
+.ab-acct-id { min-width: 0; white-space: nowrap; }
+.ab-badges { display: flex; flex-wrap: nowrap; gap: 0 0; }
+.ab-badges .ab-pill:first-child { margin-left: 0; }
 .ab-name { font-weight: 700; }
-.ab-plan { margin-left: 0.35rem; margin-right: 0; }
 .ab-rank { color: var(--muted); font-size: 0.68rem; margin-right: 0.4rem; }
 .ab-pill { font-size: 0.58rem; text-transform: uppercase; letter-spacing: 0.05em; padding: 0.08rem 0.35rem; border-radius: 4px; background: var(--purple-soft); color: var(--purple); margin-left: 0.3rem; vertical-align: 1px; }
 .ab-webapp { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
@@ -272,16 +267,17 @@ export const ACCOUNT_BOARD_CSS = `
 [data-theme="dark"] .ab-rem-max { color: #f0a860; }
 [data-theme="dark"] .ab-rem-lite { color: #5ad4c8; }
 [data-theme="dark"] .ab-rem-images { color: #a78bfa; }
-.ab-serving { white-space: nowrap; }
-.ab-serving-slot { position: relative; display: inline-flex; align-items: center; }
-.ab-serving-none { position: absolute; left: 0; top: 50%; transform: translateY(-50%); }
-.ab-tag-ghost { visibility: hidden; }
+.ab-serving { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ab-serving-none { color: var(--muted); opacity: 0.7; }
 .ab-tag { font: 700 0.58rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.05em; padding: 0.08rem 0.38rem; border-radius: 4px; color: #fff; margin-right: 0.25rem; border: 0; }
 .ab-tag-max { background: #c17a2c; }
 .ab-tag-lite { background: #1f8f86; }
 [data-theme="dark"] .ab-tag-max { background: #f0a860; color: #0d0b14; }
 [data-theme="dark"] .ab-tag-lite { background: #5ad4c8; color: #0d0b14; }
 .ab-checked { white-space: nowrap; color: var(--muted); }
+/* The message block is capped so a long check error cannot widen the
+   column and push the table past the viewport. */
+.ab-checked > span { display: block; max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ab-dim { color: var(--muted); opacity: 0.7; }
 .ab-stale { color: var(--warn); font-weight: 600; }
 .ab-err { color: var(--err); font-weight: 700; }
@@ -326,6 +322,72 @@ export const ACCOUNT_BOARD_CSS = `
 .ab-input { width: 5rem; padding: 0.34rem 0.5rem; font: 600 0.76rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: right; border-radius: 7px; border: 1px solid var(--line); background: var(--input, var(--card)); color: var(--text); }
 .ab-input:focus { outline: none; border-color: var(--purple); box-shadow: 0 0 0 2px var(--purple-soft); }
 .usage-saved { font-size: 0.66rem; color: var(--ok); font-weight: 700; align-self: center; }
+/* Mobile active row: the outline on the row is the only accent; stacked
+   cells must not add per-cell borders or fills. Kept last so it beats them. */
+/* Tablet band: the seven-column table needs ~1100px at its normal sizes,
+   so between the phone stack (760px) and that width it would push the page
+   sideways. Tighten the columns before stacking wins the width back. */
+@media (max-width: 1100px) {
+  .ab-table { font-size: 11px; }
+  .ab-table th, .ab-table td { padding: 0.5rem 0.5rem; }
+  .ab-table th:nth-child(6) { width: 7.2rem; }
+  .ab-table th:nth-child(7) { width: 8rem; }
+  .ab-actions .ab-icon-btn { width: 1.75rem; }
+  .ab-actions .ab-icon-btn, .ab-actions .ab-actbtn { margin-left: 0.1rem; }
+  .ab-detail-acts .ab-btn { min-width: 5.4rem; }
+}
+/* Phone: each account is its own card with a gap; an open details row
+   continues the card. Kept last so these rules win over the base ones. */
+@media (max-width: 760px) {
+  .ab-table thead { display: none; }
+  .ab-table { display: block; border: 0; background: transparent; overflow: visible; }
+  .ab-table tbody { display: block; }
+  .ab-table tr, .ab-table td { display: block; width: 100%; box-sizing: border-box; }
+  .ab-row { display: grid !important; grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.35rem 0.5rem; padding: 0.55rem 0.45rem 0.5rem;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--card); position: relative; }
+  .ab-row:has(+ .ab-detail:not([hidden])) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; }
+  .ab-table tr.ab-row:not(:has(+ .ab-detail:not([hidden]))) { margin-bottom: 0.6rem; }
+  .ab-detail { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px;
+    background: var(--card); margin-bottom: 0.6rem; }
+  .ab-table .ab-detail[hidden] { display: none; }
+  .ab-row td { border: 0; padding: 0.15rem 0.15rem; }
+  .ab-row td[data-label]:not([data-label=""])::before { content: attr(data-label) " "; font-size: 0.55rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+  .ab-row td.ab-acct { grid-column: 1 / -1; padding-bottom: 0.35rem; max-width: none; overflow: visible; }
+  .ab-row td.ab-acct::before { content: none; }
+  .ab-acct-line { gap: 0.15rem; }
+  .ab-acct-id { white-space: normal; }
+  /* Quotas share one row; the number sits above the bar and the bar
+     stretches to the cell width. */
+  .ab-row td.ab-q-bucket { grid-column: span 2; min-width: 0; white-space: normal; }
+  .ab-row td.ab-q-bucket .ab-mini { height: 8px; }
+  .ab-row td.ab-serving { grid-column: 1 / -1; }
+  .ab-row td.ab-checked { grid-column: 1 / 4; display: flex; flex-direction: column; justify-content: center;
+    align-items: flex-start; gap: 0.05rem; min-height: 1.9rem; white-space: normal; }
+  .ab-row td.ab-checked > span { max-width: 100%; white-space: normal; }
+  .ab-row td.ab-actions { grid-column: 4 / -1; display: flex; justify-content: flex-end; align-items: center;
+    padding-top: 0; min-height: 1.9rem; }
+  .ab-row td.ab-actions .ab-order-sep { display: none; }
+  .ab-row td.ab-actions .ab-icon-btn { width: 1.9rem; height: 1.9rem; }
+  /* One active treatment on phone: the card outline, no cell borders or
+     fills (basis rules would paint them per cell). */
+  .ab-table .ab-row.ab-active { outline: 1px solid var(--ok); outline-offset: -1px; border-radius: 10px; }
+  .ab-table .ab-row.ab-active td { border: 0; background: transparent; }
+  .ab-detail td { display: block; padding: 0.5rem 0.65rem; }
+  .ab-table .ab-detail td { background: transparent; border: 0; }
+  /* Mobile detail panel: UID on its own row, the three floors plus the
+     failover toggle side by side underneath. Equal columns with inputs that
+     fill their cell keep every floor on one row without crushing them.
+     Scoped under .ab-detail because the base rules below win otherwise. */
+  .ab-detail .ab-detail-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.5rem; align-items: start; }
+  .ab-detail .ab-detail-uid { grid-column: 1 / -1; max-width: none; }
+  .ab-detail .ab-floor { min-width: 0; width: auto; }
+  .ab-detail .ab-floor .ab-input { width: 100%; min-width: 0; box-sizing: border-box; }
+  .ab-detail .ab-floor-failover { align-self: start; flex-wrap: wrap; }
+  .ab-detail .usage-saved { grid-column: 1 / -1; }
+  .ab-rank { margin-right: 0.3rem; }
+}
 `;
 
 export const ACCOUNT_BOARD_BIND = `(function(){

@@ -14,15 +14,17 @@ const svg = (paths: string): string =>
 
 // Brand icons (Discord, Fluxer) are filled silhouettes touching the
 // viewBox edges by design — overflow is visible-safe so they do not clip.
+// The Lumo mark is a filled, multi-color logo with a 25x27 viewBox, not a
+// stroke icon; its CSS sizes it like the others.
 
-const NAV_ICON_LUMO = svg(
-  '<circle cx="12" cy="13.5" r="6.5"/><path d="M6.8 9 5 3.5 9.8 6.8"/><path d="M17.2 9 19 3.5 14.2 6.8"/>',
-);
+// Lumo mark (same asset as the desktop app's sidebar logo; both projects
+// are GPL-3.0). Filled shapes, not the stroke icon set.
+const NAV_ICON_LUMO = `<svg viewBox="0 0 25 27" fill="none" aria-hidden="true"><path d="M19.6885 21.6606C19.6885 22.0579 19.4343 22.4151 19.057 22.5369C16.2435 23.4466 13.5759 23.5657 12.3906 23.5657C10.8828 23.5657 8.32486 23.4225 5.73882 22.6332C5.35218 22.5155 5.0913 22.1556 5.0913 21.7516V19.168H19.6885V21.6619V21.6606Z" fill="#4129A3"/><path d="M12.3953 26.8441C11.2993 26.8441 10.4108 25.9556 10.4108 24.8596C10.4108 23.7635 11.2993 22.875 12.3953 22.875C13.4914 22.875 14.3799 23.7635 14.3799 24.8596C14.3799 25.9556 13.4914 26.8441 12.3953 26.8441Z" fill="#FFAC2E"/><path d="M12.3945 23.9492C12.0535 23.9494 11.7773 24.2263 11.7773 24.5674C11.7775 24.804 11.912 25.0067 12.1074 25.1104V25.5322C12.1075 25.6903 12.2355 25.8181 12.3936 25.8184C12.5518 25.8184 12.6806 25.6904 12.6807 25.5322V25.1113C12.8771 25.008 13.0126 24.8048 13.0127 24.5674C13.0127 24.2262 12.7357 23.9492 12.3945 23.9492Z" fill="#372580"/><path d="M23.0596 8.55336L16.1669 3.01975L20.4333 0.221878C21.2938 -0.333373 22.4395 0.209719 22.553 1.22701L23.0582 8.55336H23.0596Z" fill="#6D4AFF"/><path d="M1.47548 8.55336L8.36816 3.01975L4.10178 0.221878C3.2412 -0.333373 2.09558 0.209719 1.98209 1.22701L1.47683 8.55336H1.47548Z" fill="#6D4AFF"/><path d="M4.66043 3.35725L6.08301 4.27187L3.76338 5.83089L4.04438 3.64366C4.08221 3.3505 4.41185 3.19784 4.65908 3.35725H4.66043Z" fill="#4A2DC5"/><path d="M19.8774 3.35725L18.4548 4.27187L20.7744 5.83089L20.4934 3.64366C20.4556 3.3505 20.1259 3.19784 19.8787 3.35725H19.8774Z" fill="#4A2DC5"/><path d="M-9.34601e-05 13.6223C-9.34601e-05 19.2585 6.68853 21.2674 12.268 21.2674C17.172 21.2674 24.5361 19.2585 24.5361 13.6223C24.5361 7.98608 19.0431 2.28906 12.268 2.28906C5.49293 2.28906 -9.34601e-05 7.98608 -9.34601e-05 13.6223Z" fill="#6D4AFF"/><path d="M13.876 15.6484C13.4275 15.6484 13.0654 16.0119 13.0654 16.459" stroke="white" stroke-width="0.337741" stroke-miterlimit="10" stroke-linecap="round"/><path d="M12.249 15.6484C12.6975 15.6484 13.0596 16.0119 13.0596 16.459" stroke="white" stroke-width="0.337741" stroke-miterlimit="10" stroke-linecap="round"/><path d="M17.7777 9.24609C20.1271 8.40173 21.8334 9.7473 22.5291 10.4579C22.7683 10.7024 22.8925 11.0402 22.8642 11.382C22.7858 12.352 22.3386 14.4028 20.015 15.2755C17.6602 16.1212 15.9701 14.827 15.2852 14.1447C15.0515 13.9124 14.9312 13.5895 14.9515 13.2612C15.0136 12.2777 15.4257 10.1296 17.7777 9.24609Z" fill="white"/><path d="M14.9329 13.2404C15.0869 12.2907 15.4557 11.4031 16.0583 10.7303C17.2606 9.40769 19.3033 8.8673 20.9731 9.559C21.3906 9.73193 21.7918 9.96565 22.1552 10.2561C22.5322 10.5304 22.8456 10.8924 22.8888 11.3815C22.9834 10.8789 22.6997 10.3939 22.3552 10.0427C22.0188 9.68059 21.6216 9.36581 21.1731 9.13209C19.814 8.39311 18.0847 8.57684 16.8013 9.39824C15.5071 10.1778 14.7559 11.78 14.9329 13.2404Z" fill="#372480"/><path d="M8.20378 9.24609C5.85443 8.40173 4.14814 9.7473 3.45239 10.4579C3.21327 10.7024 3.08898 11.0402 3.11735 11.382C3.19571 12.352 3.64288 14.4028 5.96656 15.2755C8.32132 16.1212 10.0114 14.827 10.6963 14.1447C10.9301 13.9124 11.0503 13.5895 11.03 13.2612C10.9679 12.2777 10.5558 10.1296 8.20378 9.24609Z" fill="white"/><path d="M11.0495 13.2404C11.2265 11.7814 10.4754 10.1778 9.18114 9.39824C7.89906 8.57684 6.16846 8.39311 4.80937 9.13209C4.36085 9.36581 3.96366 9.68059 3.62727 10.0427C3.28277 10.3926 2.99907 10.8789 3.09363 11.3815C3.13687 10.8924 3.44894 10.5317 3.82721 10.2561C4.19063 9.967 4.59187 9.73193 5.00932 9.559C6.67913 8.8673 8.72181 9.40769 9.92418 10.7303C10.5267 11.4031 10.8955 12.2907 11.0495 13.2404Z" fill="#372480"/><path d="M8.16 14.6435C7.54669 14.6435 7.0495 13.6915 7.0495 12.5171C7.0495 11.3427 7.54669 10.3906 8.16 10.3906C8.77332 10.3906 9.27051 11.3427 9.27051 12.5171C9.27051 13.6915 8.77332 14.6435 8.16 14.6435Z" fill="#4129A3"/><path opacity="0.7" d="M7.34336 11.5418C7.06431 11.5418 6.8381 11.3156 6.8381 11.0365C6.8381 10.7575 7.06431 10.5312 7.34336 10.5312C7.62241 10.5312 7.84863 10.7575 7.84863 11.0365C7.84863 11.3156 7.62241 11.5418 7.34336 11.5418Z" fill="white"/><path d="M19.7069 14.6435C19.0936 14.6435 18.5964 13.6915 18.5964 12.5171C18.5964 11.3427 19.0936 10.3906 19.7069 10.3906C20.3202 10.3906 20.8174 11.3427 20.8174 12.5171C20.8174 13.6915 20.3202 14.6435 19.7069 14.6435Z" fill="#4129A3"/><path opacity="0.7" d="M18.8902 11.5418C18.6112 11.5418 18.385 11.3156 18.385 11.0365C18.385 10.7575 18.6112 10.5312 18.8902 10.5312C19.1693 10.5312 19.3955 10.7575 19.3955 11.0365C19.3955 11.3156 19.1693 11.5418 18.8902 11.5418Z" fill="white"/></svg>`;
 export const NAV_ICON_ACCOUNT = svg(
   '<circle cx="12" cy="8" r="3.5"/><path d="M5 19.5c.8-3.2 3.5-5 7-5s6.2 1.8 7 5"/>',
 );
 export const NAV_ICON_SETTINGS = svg(
-  '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0 .33-1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
 );
 export const NAV_ICON_LOGS = svg(
   '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/>',
@@ -173,7 +175,7 @@ function buildMarkup(actions: NavAction[]): string {
     ...actionGroups(actions),
   ];
   return `<nav id="box-nav" aria-label="Box navigation">
-  <button type="button" id="box-nav-toggle" aria-label="Toggle navigation"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="box-nav-label">Box</span></button>
+  <button type="button" id="box-nav-toggle" aria-label="Toggle navigation"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="box-nav-label">Lumo-Box</span></button>
   ${renderGroups(groups)}
 </nav>`;
 }
@@ -232,15 +234,24 @@ svg { width: 18px; height: 18px; flex: none; }
 .box-nav-group-label { font: 700 10px/1 system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase; color: var(--muted, #a39eb8); white-space: nowrap; }
 button.box-nav-item { width: 100%; }
 @media (max-width: 640px) {
-  :host { left: 0; right: 0; top: auto; bottom: 0; width: 100%; height: 56px; flex-direction: row;
-    align-items: center; justify-content: space-around; gap: 0; padding: 4px 6px; overflow-x: auto;
+  /* Bottom bar: every item shares the width equally (flex-basis 0) so the
+     icons fit instead of scrolling; the buttons keep no width of their own.
+     Group labels are hidden, so thin vertical separators mark the groups. */
+  :host { left: 0; right: 0; top: auto; bottom: 0; width: 100%; height: 56px;
+    flex-direction: row; align-items: stretch;
+    gap: 4px; padding: 4px 4px; overflow: hidden;
     border-right: 0; border-top: 1px solid var(--line, #3b364a); }
   :host(.expanded) { width: 100%; }
   #box-nav-toggle { display: none; }
-  .box-nav-label, .box-nav-group, .box-nav-sep, .box-nav-chip .box-nav-label { display: none !important; }
-  .box-nav-item, #box-nav-toggle { flex: 0 0 auto; padding: 8px; gap: 0; justify-content: center; }
-  .box-nav-item.box-nav-chip { padding: 8px; }
-  .box-nav-dot { top: 4px; right: 4px; }
+  .box-nav-label, .box-nav-group, .box-nav-chip .box-nav-label { display: none !important; }
+  .box-nav-item, #box-nav-toggle { flex: 1 1 0; min-width: 0; width: auto; height: auto; padding: 0; gap: 0;
+    justify-content: center; align-items: center; border-radius: 8px; box-sizing: border-box; }
+  button.box-nav-item { width: auto; }
+  .box-nav-item.box-nav-chip { padding: 0; }
+  .box-nav-sep { width: 1px; height: auto; margin: 9px 1px; flex: none; }
+  #box-nav > .box-nav-sep:first-of-type { display: none; }
+  svg { width: 20px; height: 20px; }
+  .box-nav-dot { top: 5px; right: 3px; width: 7px; height: 7px; }
 }
 `;
 
