@@ -1,3 +1,239 @@
+## [1.2.0-dev.4](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.3...v1.2.0-dev.4) (2026-12-24)
+
+### Features
+
+* feat(account): account board redesign and dead-account lifecycle
+
+  - account board components in routes/auth-board.ts render the /auth page;
+    /account serves the same board, nav item and middleware updated; the
+    serving cell keeps one width whether it shows one tag or both
+  - /v1/stats: per-bucket updatedAt/percent/denominator/resumeTarget/
+    refreshing, per-account checkedAt/stale, top-level generatedAt,
+    serving map, routing mode and per-bucket strategies
+  - quota/message bucket lists now order max before lite
+  - config page toolbar and sidebar share the sticky-card style
+  - board: remove the redundant routing/failover band, offer set-active
+    (webapp) in bucket mode, tombstone stale accounts before listing, relogin
+    reuses the add form even with a full roster, sign-in card width matches
+    the list
+  - dead accounts: mark a dead tombstone instead of deleting the vault on
+    session invalidation; exclude dead accounts from routing, failover,
+    balancing, polling, stats, bridge and activation; auto-boot next alive
+    account; shared isDeadAccount/aliveAccounts/deadAccountError helpers;
+    dropDanglingServingPointers() shared by account delete and prune
+  - relogin clears the stale checkError immediately and the board's red row
+    updates live via /auth/quota-live
+  - per-identity prefs: label, floors and failover opt-out are remembered by
+    hashed Proton identity; explicit delete removes them
+  - stored-session auth: onAuthError receives the credentials the rejected
+    request carried; the 401 heal re-reads the vault first and adopts a
+    token rotated by someone else, otherwise refreshes and persists the
+    freshest pair; a refresh-token rejection tombstones the account, marks
+    the check failed, drops its conversation bindings and evicts its pooled
+    client so routing and failover pick a survivor
+* feat(box): upstream sync, connectors parity, behavior tuning, stats
+
+  - sync WebClients pin and desktop reference; refresh redux saga patches;
+  ignore local scratch dirs (docs, dev, sessions, .lumo, .worktrees,
+  .ruff_cache) in .dockerignore
+
+  - wire upstream MCP endpoint migration: migrateMcpServers() on the
+  connector registry, backed by the addon's migrate_legacy_endpoints
+
+  - behavior tuning: circadian pacing removed, terse prompt rebalanced,
+  binary reasoning (none/high; legacy effort grades return 400) with
+  uniform defaults per tier
+
+  - multi-account routing (account|bucket) groundwork: serving map,
+  session pool, quota re-probe; add /v1/stats quota/routing snapshot
+
+  - drop browser connector config (policy and settings); add desktop tool
+  aliases; keytar test shim
+
+  - docker/README/docs updates for the new upstream pin
+* feat(compaction): upstream engine, history heal, advanced compaction
+
+  - vendor upstream compaction engine and context/request-budget modules
+    through sync.sh, with drift-guard upstream tests
+  - adapt request budget to the synced model; normalize prompt_tokens
+    for clients; count ToolResult turns in compaction
+  - client compaction detection in client-compaction.ts: compares the
+    incoming history against the last four wire states per conversation
+    (in-flight companion requests alternate), classifies compaction vs
+    rewind; a checkpoint breaks into a real LLM summary above
+    CHECKPOINT_FOLD_THRESHOLD_TOKENS (8k) and the summary is reused
+    through compaction-checkpoint.ts while the client only appends
+  - history heal for divergent client histories; box-notices SSOT strips
+    legacy box footers from replayed history
+  - desktop alias provenance, outbound wire translation, fence bounce;
+    drop the desktop.fsSearch config knob (fs_search routing is derived
+    from the tools in the request)
+  - compaction.advanced (enabled by default): the upstream summary engine
+    runs before the hard inputBudget wall when a client-side compaction
+    left more than compactionTargetTokens behind; no soft trigger — the
+    client owns its compaction trigger, the box only backs it up
+  - compaction-formats is the single home of harness summary shapes:
+    callers import isClientSummaryTurn / isCompactionSummaryRequest from
+    it directly; helper requests and replies never enter the store
+  - named constants for the LUMO prompt opening (pinned by a unit test
+    against upstream buildCompactionPrompt) and the OPENCODE checkpoint tag
+    / summary-request pattern
+  - harden against context overflows: retry once after a context-length
+    overflow that arrives before any visible output (in-stream
+    context_length_exceeded chunk or HTTP 400 body), compacting against
+    the raised calibration first; stub old tool results down to the
+    compaction target, also after an idle gap when the prompt cache is cold
+  - cold start: without a previous wire-state observation only a history
+    that is nothing but the summary counts as a client compaction
+  - dedup filter counts stored occurrences instead of treating semantic
+    ids as a set, so repeated messages survive a store round-trip
+* feat(logging): tie each conversation to its client harness and session
+
+  Agent clients identify themselves and their session in headers (OpenCode:
+  x-opencode-session-id, x-opencode-client, x-opencode-parent-session-id;
+  Lumo Code: the User-Agent product). Nothing logged them, so a
+  conversation id in the log could not be traced back to the agent session
+  that produced it when several run against the same box. Resolve the
+  client harness and session once per conversation and log the mapping on
+  the first request.
+* feat(privacy): mask personal data to Lumo, restore it in the reply
+
+  Opt-in privacy guard (server.privacy.enabled, off by default) that masks
+  structured personal data and credentials to stable placeholders before a
+  request leaves the box, and swaps the real values back in the streamed
+  reply, reasoning and tool-call arguments.
+
+  The guard is Proton's own code, synced from ProtonLumo/lumo-code
+  crates/lumo-llm/src/privacy as crates/lumo-privacy (pattern stage only:
+  the ONNX name model is not adopted). Provenance lives in UPSTREAM(.md),
+  seam deltas in patches/, and scripts/upstream/sync-lumo-privacy.sh
+  refreshes it; upstream's own test modules stay in the synced files.
+  NAPI bindings (PrivacyGuard, PrivacyStream) sit in the existing addon
+  crate.
+
+  Masking runs in runCompletion on the request copy only, after
+  compaction/instruction injection and before encryption, so persisted
+  history and the conversation store never see placeholders. Per-
+  conversation guards keep the same placeholder for the same value across
+  turns (including client tool results). Failures fail the request: nothing
+  is sent unmasked. Streamed placeholders split across chunks are held
+  until complete.
+
+  - server.privacy.{enabled,entities,deny,allow}; lifted/shared like terse
+    so the CLI inherits it; config editor category "Privacy Guard"
+  - scripts/upstream/status.sh reports drift for the privacy directory and
+    exits 1 when any synced feed is behind its pin
+  - docs/config.md, docs/security.md, docs/upstream.md, docs/development.md
+* feat(routing,client): balanced tiebreak, throttle detection, telemetry
+
+  - balanced drain: primary-preference window and served-turn hold
+    (MIN_BALANCE_HOLD_TURNS) to stop near-equal pools ping-ponging
+  - quota tracker recomputes resume target when official totals arrive
+  - server-side throttle detection: finish state, 429 mapping and opt-in
+    per-lane cooldown; retune pacing defaults (reply floor, user-turn gap)
+  - stream-lifecycle debug logging (opt-in log.streamDebug)
+  - wire translation SSOT for tool names/args; code-mode description addon
+  - repeat-streak and compaction-stub metrics
+* feat(routing,config): per-bucket strategies, hard break, config cleanup
+
+  - strategies.lite / strategies.max in schema and editor, folded from the
+    legacy global strategy by a schema transform; bucketStrategy() is the
+    single read point (routing: account is sequential for every bucket)
+  - account routing is always sequential: the balanced branch of the
+    account rebalance is removed; per-bucket routing reads the strategy
+    per pool
+  - obsolete config keys are pruned on every editor save (unknown keys
+    dropped, legacy server sections lifted first, previous file kept as
+    config.yaml.bak); boot logs stale keys
+  - balanceBreakThreshold (default 100): a remaining-quota lead at/above
+    it overrides the queue-idle gate and the anti-ping-pong hold for
+    balanced bucket drains; sequential failback keeps the strict gate
+  - queue idleness is sampled before the awaits; bindings migrate before
+    the serving pointer flips
+  - config editor: sidebar captures pacing sub-groups, dependency chains
+    collapse with their parent, balanceThreshold / strategies fields show
+    under bucket routing; sidebar nesting follows category depth, the
+    active trail covers the ancestor chain and parents collapse on click;
+    legacy webapp.connectors lift into the top-level connectors section
+  - config page honours `gt` in field dependencies and shares one [hidden]
+    rule instead of per-button overrides
+  - host-only log destination and stream debug: log.target, cli.log.target
+    and log.streamDebug join HOST_ONLY_PATHS so a web session cannot
+    redirect log files or switch stream logging on; drop the (cosmetic)
+    label noise
+  - shared api-server test harness; the routing and failover suites use it
+* feat(tools): default desktop.aliases off and gate fs_search under it
+
+  The desktop wire names (bash__run, filesystem__fs_*) now ship off; turning
+  the switch on renames the four tools, synthesizes filesystem__fs_search
+  when glob and grep are both advertised, and routes it back. The reverse
+  map follows the same gate.
+
+  The config page only indents a dependent row when its parent row is
+  rendered in the same block, so roots (pacing burst/readingPause, desktop
+  names) no longer look nested under an unrelated row.
+* feat(tools): stage the round fuse and label box-authored replies
+
+  Replace the hard cut at 40 trailing tool rounds with staged escalation:
+  an advisory status request at 3/4 of the limit and one round before it,
+  then a tool-free wrap-up round above the limit (tools withdrawn, status
+  instruction, at most two per streak), and a prose refusal only when the
+  wrap-ups go unanswered. Any text turn ends the trailing tool tail, so a
+  long agent session that reports progress keeps running.
+
+  The limit is configurable as customTools.recovery.toolRoundLimit
+  (default 40, 0 disables), with editor copy and docs; stages are counted
+  in round_fuse_total. The refusal is also emitted through onChunk so the
+  streamed reply and the stored assistant turn agree.
+
+  Guard notices (repeat warnings, fuse ramp/wrap-up) ride a trailing user
+  turn on the outbound copy only and use the [System] prefix for
+  model-directed text; caller-facing text (refusal, output-cap footer,
+  image file footer) carries [Lumo-Box]. stripBoxVoice drops both prefixes
+  and the image footer from replayed history.
+
+  The config page nav and status counters now count only dependency-
+  visible fields, so collapsed legacy/native toggles no longer inflate
+  the category count.
+
+  Also group the concurrency knobs: server.queueConcurrency and
+  server.pacing.concurrency now share a Concurrency sub-category under
+  Pacing, and the editor copy no longer repeats the default for boolean
+  toggles and two-choice enums (numeric defaults and default option names
+  stay).
+* feat(webapp): follow active account switch by Proton UserID
+
+  - reconcile the injected webapp against the active account by Proton
+    UserID on broadcast, focus, visibility and a poll
+  - resume an existing stored session slot without re-login; otherwise
+    redirect through the server-side switch-reset
+  - record Proton UserID on accounts; keep bridge broadcasts alive across
+    dead SSE connections
+
+### Bug Fixes
+
+* fix(deps): bump vitest to 4.1.12, pin semver and minimatch to patched releases
+
+  Vitest and @vitest/coverage-v8 move to 4.1.12, which carries the fixed
+  @vitest/mocker. Overrides pin semver to ^7.8.6 and minimatch to ^11.0.22
+  for the transitive copies reached through @node-static/node-static and
+  the release toolchain.
+
+### Documentation
+
+* docs(comments): strip AI-slop comments and local setup details
+
+  Remove comments that merely restate the next line, decorative section
+  banners, numbered step markers, audit tags and dated session narration,
+  and comparisons against removed code. Reword local setup references
+  (launcher scripts, instance data directories, log and venv paths) into
+  generic terms and move hard-coded test fixture ports to an unprivileged
+  range.
+
+  Drop the out-of-repo wrapper from the public docs: the operations section
+  describes env vars, x-lumo-project and debug recipes generically instead
+  of documenting local tooling.
+
 ## [1.2.0-dev.3](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.2...v1.2.0-dev.3) (2026-12-16)
 
 ### Features
