@@ -1,3 +1,65 @@
+## [1.2.0-dev.5](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.4...v1.2.0-dev.5) (2026-12-25)
+
+### Features
+
+* feat(config): group settings by purpose and order gated fields
+
+  The /config sidebar now runs Setup, Daily use, Maintenance, Niche
+  surfaces and Internals, with titles alphabetical inside a group and
+  General leading each parent's sub-list. Multi-account moves under
+  Sign-in and the model tiers sub-category is titled General.
+
+  Field order no longer follows the YAML document: sortConfigFields puts
+  a gate (an explicit dependency parent, else an enabled switch of the
+  same block) before the fields it hides, sorts siblings by label and
+  keeps the diagnostics last. routing now sits above strategies.lite/max
+  in the defaults and the pane, since it gates them, and dependent rows
+  indent one level per ancestor rendered in the same block.
+* feat(tools): translate desktop tool names, schemas and arguments both ways
+
+  The desktop translation layer previously only renamed four client tools on
+  the wire: schemas stayed the client's own, inbound calls only repaired
+  snake_case keys, and replayed history was rewritten by name alone.
+
+  One spec table per desktop connector tool now drives the whole translation:
+
+  - outbound: the wire entry carries the desktop name, description and
+    parameter names (path, old_string, replace_all, timeout, workdir); the
+    client's own property names are recorded with the tool so the reverse
+    direction knows them
+  - inbound: desktop wire names and the desktop webclient's single-underscore
+    reflex names resolve to the client tool, and desktop argument keys map
+    onto the client's own property names (schema-aware; schema-less reflex
+    calls keep the camelCase repair)
+  - history: replayed tool_call frames are rewritten with name and argument
+    keys so history agrees with the advertised schemas
+
+  fs_read advertises line-based offset/limit instead of the desktop's byte
+  range start/end: the proxy cannot convert byte offsets into the client's
+  line numbers, and byte offsets presented as line numbers would silently read
+  the wrong lines.
+
+### Bug Fixes
+
+* fix(ui): account board layout and navigation shell
+
+  Account board: badges always sit below the account name on one line (plan
+  pill included); the account column hugs the longest name instead of
+  truncating, the quota columns share the remaining width with the number
+  above a bar that fills its cell, the checked column has a fixed width so
+  its changing label cannot shift other columns, and the serving cell lists
+  only the buckets actually served. On a phone each account is its own card
+  with a gap, an open details row continues its card, quotas share one row
+  with the number above a full-width bar, the three floor inputs and the
+  failover toggle sit on one row, and checked and the action buttons share
+  one centred line without clipping; the active card paints only its
+  outline.
+
+  Navigation: the phone bottom bar gives every item equal width with
+  separators between the groups, the gear icon uses the Lucide path, the
+  Lumo mark comes from the desktop app (both GPL-3.0), and the rail toggle
+  reads Lumo-Box.
+
 ## [1.2.0-dev.4](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.3...v1.2.0-dev.4) (2026-12-24)
 
 ### Features
