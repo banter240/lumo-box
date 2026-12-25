@@ -1,0 +1,78 @@
+name: Feature Request
+description: Suggest a new feature or improvement
+type: Feature
+labels: ["type:feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Before You Submit
+        - Check [existing issues](https://github.com/banter240/lumo-box/issues) and [discussions](https://github.com/banter240/lumo-box/discussions) - someone might have already requested this.
+        - Join [Discord](https://discord.gg/kxUsjHyxfT) to discuss ideas or post suggestions.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Relevant Component
+      description: Which part of lumo-box is this feature relevant for?
+      options:
+        - API server (OpenAI-compatible /v1)
+        - CLI / local actions / connectors
+        - Web app / settings / logs page
+        - Authentication / multi-account
+        - Tools / skills / custom tools
+        - Docker / deployment / updates
+        - Not component-specific
+      default: 1
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: dev_checked
+    attributes:
+      label: Dev Version Check
+      description: Features are often already implemented in dev releases before they reach stable.
+      options:
+        - label: "I have checked the changelog and the latest dev/pre-release notes to confirm this feature does not already exist"
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What Problem Does This Solve?
+      description: Describe the use case or limitation you're running into. The more concrete, the better.
+      placeholder: "e.g. I want to automate X but currently there's no way to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: What would you like to see added or changed?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds you've tried, or other approaches that could solve this?
+    validations:
+      required: false
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggestion
+      description: Optional. Anything else you would change around this, besides the proposed solution above.
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional Context
+      description: Screenshots, links, API responses, or anything else that helps illustrate the request.
+    validations:
+      required: false

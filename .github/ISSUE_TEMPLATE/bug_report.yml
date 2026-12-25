@@ -1,0 +1,154 @@
+name: Bug Report
+description: Something isn't working as expected
+type: Bug
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Before You Submit
+        - Check [existing issues](https://github.com/banter240/lumo-box/issues) - your bug might already be reported.
+        - Check the [Troubleshooting](https://github.com/banter240/lumo-box#troubleshooting) section in the README.
+        - Join [Discord](https://discord.gg/kxUsjHyxfT) for quick questions.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of lumo-box is affected?
+      options:
+        - API server (OpenAI-compatible /v1)
+        - CLI / local actions / connectors
+        - Web app / settings / logs page
+        - Authentication / multi-account
+        - Tools / skills / custom tools
+        - Docker / deployment / updates
+        - Not sure
+      default: 6
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: lumo-box Version
+      description: >
+        Run `lumo_box --version`, or check the startup log line / `GET /health`
+        (`version` field), or the Docker image tag.
+      placeholder: "e.g. 1.2.0 or 1.2.0-dev.4"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: dev_checked
+    attributes:
+      label: Dev Version Check
+      description: Many reported bugs are already fixed in the latest dev release.
+      options:
+        - label: "I have checked whether the latest dev/pre-release version (if newer than my installed stable) already fixes this, or tested the bug on it"
+          required: true
+
+  - type: input
+    id: node_version
+    attributes:
+      label: Node.js Version
+      description: Only needed when running from source (`node --version`). Skip for Docker.
+      placeholder: "e.g. 22.11.0"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation Method
+      options:
+        - Docker - stable image (:latest)
+        - Docker - dev image (:dev)
+        - From source (git checkout)
+        - Other / not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client
+      description: Which client triggered the problem?
+      options:
+        - CLI (interactive / one-shot)
+        - OpenCode
+        - Home Assistant
+        - Open WebUI
+        - OpenClaw / Nanocoder / other OpenAI client
+        - Raw API request (curl)
+        - Web app (/config, /logs, /auth)
+        - Not client-specific
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: Clear description of the bug. What did you observe, and when?
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What Did You Expect?
+      description: What should have happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      description: Help us reproduce the issue consistently.
+      placeholder: |
+        1. ...
+        2. ...
+        3. See error / wrong behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Log Output
+      description: |
+        Paste relevant log lines or drag & drop a log file.
+        Logs live at `lumo-tamer.log` (server log) or the configured
+        `log.filePath`; the `/logs` page shows the same live entries.
+        Set `log.level: debug` in `config.yaml` for more detail.
+      placeholder: Drag & drop a log file here, or paste relevant log lines.
+    validations:
+      required: false
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant Config
+      description: >
+        Paste the relevant `config.yaml` sections (redact `server.apiKey`).
+        The `/v1/config/export` snapshot is easiest, with secrets removed.
+    validations:
+      required: false
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggestion
+      description: Optional. A fix, a workaround, or another way this could behave.
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional Context
+      description: Anything else that might be relevant - screenshots, client config snippets, unusual setup, etc.
+    validations:
+      required: false
