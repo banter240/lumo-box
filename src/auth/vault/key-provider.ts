@@ -16,11 +16,13 @@ import {
   writeFileSync,
   mkdirSync,
 } from "fs";
-import { dirname } from "path";
+import { dirname, join } from "path";
 import { randomBytes } from "crypto";
 import { logger } from "../../app/logger.js";
 import { authConfig } from "../../app/config.js";
 import { errorMessage } from "../../app/errors.js";
+import { resolveDataPath } from "../../app/paths.js";
+import { isContainerEnv } from "../../app/env.js";
 
 let keytar: typeof import("keytar") | null = null;
 async function loadKeytar(): Promise<typeof import("keytar") | null> {
@@ -80,6 +82,29 @@ function getDefaultKeyConfig(): VaultKeyConfig {
   };
 }
 
+/**
+ * Key file next to the vault (same directory as accounts.json and the
+ * per-account slots), used when the configured keyFilePath is unusable
+ * outside a container. The shipped default is a Docker secret path
+ * (`/run/secrets/...`), which a desktop machine without a working keychain
+ * cannot write; falling back here keeps first login working there while a
+ * container still fails loudly (its secret mount is deliberate).
+ */
+export function fallbackKeyFilePath(): string {
+  return join(dirname(resolveDataPath(authConfig.vault.path)), "vault-key");
+}
+
+/** The configured key file, or the data-dir fallback when the configured one
+ * does not exist but a fallback was written by an earlier desktop login. */
+function effectiveKeyFilePath(config: VaultKeyConfig): string {
+  if (existsSync(config.keyFilePath)) return config.keyFilePath;
+  if (!isContainerEnv()) {
+    const fallback = fallbackKeyFilePath();
+    if (existsSync(fallback)) return fallback;
+  }
+  return config.keyFilePath;
+}
+
 let cachedKey: Buffer | null = null;
 let cachedSource: KeySource | null = null;
 
@@ -133,17 +158,18 @@ export async function getVaultKey(
     }
   }
 
-  if (existsSync(config.keyFilePath)) {
+  const keyFilePath = effectiveKeyFilePath(config);
+  if (existsSync(keyFilePath)) {
     assertRegularFile(
-      config.keyFilePath,
+      keyFilePath,
       "Key file",
       "This usually happens when Docker creates it automatically.\n" +
         "Remove and recreate " +
-        config.keyFilePath +
+        keyFilePath +
         " to continue (see README.md).",
     );
     try {
-      const content = readFileSync(config.keyFilePath);
+      const content = readFileSync(keyFilePath);
       // Support both raw binary (32 bytes) and base64 (44 chars)
       if (content.length === 32) {
         cachedKey = content;
@@ -153,15 +179,15 @@ export async function getVaultKey(
       assertKey32(cachedKey, "key file");
       cachedSource = "file";
       logger.debug(
-        { source: "file", path: config.keyFilePath },
+        { source: "file", path: keyFilePath },
         "Vault key loaded from file",
       );
       return cachedKey;
     } catch (err) {
       const reason = errorMessage(err);
-      logger.debug({ err }, `Failed to read key file ${config.keyFilePath}`);
+      logger.debug({ err }, `Failed to read key file ${keyFilePath}`);
       throw new Error(
-        `Vault key file ${config.keyFilePath} could not be used: ${reason}`,
+        `Vault key file ${keyFilePath} could not be used: ${reason}`,
       );
     }
   }
@@ -171,7 +197,8 @@ export async function getVaultKey(
       "- Desktop: Install system keychain (gnome-keyring, macOS Keychain, Windows Credential Manager)\n" +
       `- Docker: Mount a secret at ${config.keyFilePath}\n` +
       `- Missing key file: Docker automatically created a directory instead. Remove and recreate ${config.keyFilePath}\n` +
-      `Solution: rm -rf ${config.keyFilePath}, mkdir -p $(dirname ${config.keyFilePath}), then mount secret or run again`,
+      `Solution: rm -rf ${config.keyFilePath}, mkdir -p $(dirname ${config.keyFilePath}), then mount secret or run again\n` +
+      `- Or point auth.vault.keyFilePath at a writable path (e.g. ${fallbackKeyFilePath()})`,
   );
 }
 
@@ -210,15 +237,36 @@ export function generateVaultKey(): Buffer {
 export function writeNewKeyFile(
   config: VaultKeyConfig = getDefaultKeyConfig(),
 ): Buffer {
+  try {
+    return writeKeyFileAt(config.keyFilePath);
+  } catch (err) {
+    if (isContainerEnv()) throw err;
+    // Desktop without a working keychain: the shipped default is a Docker
+    // secret path, unwritable outside a container.
+    const fallback = fallbackKeyFilePath();
+    if (fallback === config.keyFilePath) throw err;
+    logger.warn(
+      {
+        configuredPath: config.keyFilePath,
+        path: fallback,
+        reason: errorMessage(err),
+      },
+      "Configured vault key file is not writable; using the data-dir fallback",
+    );
+    return writeKeyFileAt(fallback);
+  }
+}
+
+function writeKeyFileAt(path: string): Buffer {
   const key = generateVaultKey();
-  const dir = dirname(config.keyFilePath);
+  const dir = dirname(path);
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }
-  writeFileSync(config.keyFilePath, key, { mode: 0o600 });
+  writeFileSync(path, key, { mode: 0o600 });
   cachedKey = key;
   cachedSource = "file";
-  logger.warn({ path: config.keyFilePath }, "Created a new vault key file");
+  logger.warn({ path }, "Created a new vault key file");
   return key;
 }
 
@@ -266,7 +314,7 @@ export async function isKeychainAvailable(): Promise<boolean> {
 export function isKeyFileAvailable(
   config: VaultKeyConfig = getDefaultKeyConfig(),
 ): boolean {
-  return existsSync(config.keyFilePath);
+  return existsSync(effectiveKeyFilePath(config));
 }
 
 export function clearKeyCache(): void {
