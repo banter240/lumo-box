@@ -1,3 +1,37 @@
+## [1.2.0-dev.6](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.5...v1.2.0-dev.6) (2026-12-25)
+
+### Features
+
+* feat(docker): publish multi-arch images (linux/amd64, linux/arm64)
+
+  The release build pushes one manifest list for both architectures. The
+  arm64 leg runs under QEMU (set up in the release workflow), where the
+  Rust addon and the npm dependencies compile in emulation.
+
+  publish.sh builds with --platform and --push instead of --load (a
+  multi-platform build cannot load into the local engine) and points the
+  channel tag at the same manifest list via imagetools create.
+* feat(logging): put the version in every log record and add --version
+
+  The pino base carries version alongside pid and hostname, so both the
+  JSON file log and the pretty terminal output show it (v1.2.0-dev.4)
+  without repeating it in every message. `lumo_box --version` / -v prints
+  the package version and exits before config init, so it also works
+  without a vault.
+
+### Bug Fixes
+
+* fix(auth): fall back to a data-dir key file when the configured path is unwritable
+
+  The shipped auth.vault.keyFilePath is the Docker secret path
+  /run/secrets/lumo-vault-key. A desktop without a working keychain
+  (keytar not built, no gnome-keyring, macOS sandbox) hits EROFS/EACCES
+  there and the first login fails. Outside a container writeNewKeyFile
+  now falls back to <dataDir>/sessions/vault-key (0600) with a warning,
+  and getVaultKey/isKeyFileAvailable resolve that fallback when the
+  configured file does not exist. Containers keep failing loudly: the
+  secret mount is deliberate.
+
 ## [1.2.0-dev.5](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.4...v1.2.0-dev.5) (2026-12-25)
 
 ### Features
