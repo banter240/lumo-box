@@ -31,28 +31,23 @@ IMAGE="$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')"
 OWNER="${GITHUB_REPOSITORY_OWNER:-}"
 PKG="${IMAGE##*/}"
 
-docker_push() {
-  local tag="$1"
-  local i
-  for i in 1 2 3 4 5; do
-    docker push "$tag" && return 0
-    echo "docker push failed (attempt $i), retry in 15s" >&2
-    sleep 15
-  done
-  echo "docker push timed out: $tag" >&2
-  return 1
-}
+# One manifest list for every supported platform. The arm64 leg runs under
+# QEMU (set up by the release workflow), where the Rust addon compiles in
+# emulation too.
+PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 
-# Reuse the CI job's GHA Buildx cache (same scope as .github/workflows/ci.yml).
-# --load puts the image in the local engine so docker tag/push work.
+# A multi-platform build cannot be --load'ed into the local engine, so build
+# and push in one step. Reuses the CI job's GHA Buildx cache (same scope as
+# .github/workflows/ci.yml).
 docker_build() {
   local tag="$1"
   local i
   for i in 1 2 3 4 5; do
     docker buildx build \
+      --platform "$PLATFORMS" \
       --cache-from type=gha,scope=lumo-box \
       --cache-to type=gha,mode=max,scope=lumo-box \
-      --load \
+      --push \
       -t "$tag" \
       . && return 0
     echo "docker build failed (attempt $i), retry in 15s" >&2
@@ -63,15 +58,23 @@ docker_build() {
 }
 
 docker_build "${IMAGE}:${VERSION}"
-docker_push "${IMAGE}:${VERSION}"
 
+# Channel tag points at the same manifest list (no second build).
 if [[ "$VERSION" == *-* ]]; then
-  docker tag "${IMAGE}:${VERSION}" "${IMAGE}:dev"
-  docker_push "${IMAGE}:dev"
+  CHANNEL_TAG="dev"
 else
-  docker tag "${IMAGE}:${VERSION}" "${IMAGE}:latest"
-  docker_push "${IMAGE}:latest"
+  CHANNEL_TAG="latest"
 fi
+i=1
+until docker buildx imagetools create -t "${IMAGE}:${CHANNEL_TAG}" "${IMAGE}:${VERSION}"; do
+  if [ "$i" -ge 5 ]; then
+    echo "docker tag ${IMAGE}:${CHANNEL_TAG} timed out" >&2
+    exit 1
+  fi
+  echo "docker tag failed (attempt $i), retry in 15s" >&2
+  i=$((i + 1))
+  sleep 15
+done
 
 # First GHCR package may be private. Best-effort public so unauthenticated
 # pulls work. User repos are /user/packages; 404 = already public or no pkg yet.

@@ -348,6 +348,8 @@ docker pull ghcr.io/banter240/lumo-box:latest
 docker compose up -d lumo_box
 ```
 
+Published images are multi-arch manifest lists (`linux/amd64` and `linux/arm64`); Docker picks the matching variant for the host.
+
 `docker compose build lumo_box` is only if you build the image yourself.
 
 ### Configure
