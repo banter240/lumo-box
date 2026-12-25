@@ -8,17 +8,25 @@ import { print, printAuthHelp, printHelp, printServerHelp, printUpdateHelp } fro
 import { setDataDir } from './app/paths.js';
 import './shims/uint8array-base64-polyfill.js';
 import { errorMessage } from "./app/errors.js";
+import { VERSION } from './app/version.js';
 
 // stopAtPositional ensures --help after a subcommand is passed to the subcommand
 const args = arg({
   '--help': Boolean,
   '-h': '--help',
+  '--version': Boolean,
+  '-v': '--version',
   '--home': String,
 }, {
   permissive: true,
   stopAtPositional: true,
   argv: process.argv.slice(2)
 });
+
+if (args['--version']) {
+  print(VERSION);
+  process.exit(0);
+}
 
 if (args['--home']) {
   setDataDir(args['--home']);

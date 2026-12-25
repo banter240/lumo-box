@@ -23,6 +23,7 @@ Usage:
   lumo_box auth status          Show authentication status
   lumo_box update [apply]       Check GitHub / apply a Docker image update
   lumo_box server               Start API server
+  lumo_box --version            Show version
   lumo_box --help               Show this help
 
 Commands:
@@ -32,6 +33,7 @@ Commands:
 
 Options:
   -h, --help         Show help
+  -v, --version      Show version
   --home <dir>       User data dir (config, vault, sessions). Or set BOX_HOME.
 
 `);

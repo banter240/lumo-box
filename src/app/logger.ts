@@ -1,9 +1,13 @@
 import pino from "pino";
+import { hostname } from "os";
 import type { LogConfig } from "./config.js";
 import { resolveDataPath } from "./paths.js";
 import { installConsoleShim } from "../shims/console.js";
 import { redactLogArgs } from "./log-redact.js";
 import { broadcastEntry, levelNumToName } from "./log-broadcast.js";
+import { VERSION } from "./version.js";
+
+const VERSION_PREFIX = "{if version}v{version} {end}";
 
 function getTransport(
   config: LogConfig,
@@ -24,8 +28,9 @@ function getTransport(
           target: "pino-pretty",
           options: {
             colorize: true,
-            ignore: "pid,hostname,time,stack,err,error",
+            ignore: "pid,hostname,version,time,stack,err,error",
             messageFormat:
+              VERSION_PREFIX +
               "{if msg}{msg}{end}{if error.message}{if msg}: {end}{error.message}{end}",
             destination: 2, // stderr
           },
@@ -41,8 +46,9 @@ function getTransport(
     options: {
       colorize: true,
       translateTime: "HH:MM:ss",
-      ignore: "pid,hostname",
+      ignore: "pid,hostname,version",
       singleLine: true,
+      messageFormat: VERSION_PREFIX + "{if msg}{msg}{end}",
     },
   };
 }
@@ -50,6 +56,7 @@ function getTransport(
 export function createLogger(config: LogConfig): pino.Logger {
   return pino({
     level: config.level,
+    base: { pid: process.pid, hostname: hostname(), version: VERSION },
     transport: getTransport(config),
     // The codebase uses `error` (not `err`) for error objects in log calls.
     // Pino only auto-serializes the `err` key, so we register the same
