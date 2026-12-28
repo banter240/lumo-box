@@ -94,6 +94,7 @@ const logConfigSchema = z.object({
   target: z.enum(ENUMS.LOG_TARGETS),
   filePath: z.string(),
   messageContent: z.boolean(),
+  versionPrefix: z.boolean(),
   dumpApiPath: z.string(),
   streamDebug: z.boolean(),
 });

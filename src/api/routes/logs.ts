@@ -91,6 +91,7 @@ export function createLogsRouter() {
       }
       .log-entry:last-child { border-bottom: 0; }
       .log-meta { color: var(--muted); white-space: nowrap; }
+      .log-ver { color: var(--muted); font-size: 0.72rem; }
       .log-level { font-weight: 700; min-width: 3.2rem; }
       .log-level.trace { color: var(--muted); }
       .log-level.debug { color: var(--muted); }
@@ -149,7 +150,8 @@ export function createLogsRouter() {
             if (e.fields) {
               fieldsHtml = '<div class="log-fields"><pre>' + esc(JSON.stringify(e.fields, null, 2)) + '</pre></div>';
             }
-            div.innerHTML = '<div class="log-meta"><span class="log-level log-level-' + e.level + '">' + e.level.toUpperCase() + '</span> ' + time + '</div><div class="log-msg">' + esc(e.msg || '') + '</div>' + fieldsHtml;
+            const ver = e.version ? ' <span class="log-ver">v' + esc(e.version) + '</span>' : '';
+            div.innerHTML = '<div class="log-meta"><span class="log-level log-level-' + e.level + '">' + e.level.toUpperCase() + '</span> ' + time + ver + '</div><div class="log-msg">' + esc(e.msg || '') + '</div>' + fieldsHtml;
             return div;
           }
 

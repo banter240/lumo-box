@@ -649,6 +649,11 @@ const COPY: Record<string, FieldCopy> = {
     hint: "If on, user/assistant text is written to the log. Off keeps chats private.",
     more: "Off redacts user/assistant text. Turn on only on a machine you control, for debugging a specific client.",
   },
+  "log.versionPrefix": {
+    label: "Show version in logs",
+    hint: "Prefix every log line with the running version (v1.2.3).",
+    more: "The version is also part of every JSON record (version field) and the startup line. Turn off if the prefix clutters log excerpts; issue reports stay easier with it on.",
+  },
   "log.dumpApiPath": {
     label: "Dump Proton API calls",
     hint: "If set, append one JSON line per Proton API call (no auth headers). Empty = off.",

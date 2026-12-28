@@ -110,6 +110,8 @@ log:
   filePath: "lumo-box.log"
   # Log user/assistant message content (privacy-sensitive, keep off unless debugging)
   messageContent: false
+  # Prefix every log line and record with the running version (v1.2.3 …)
+  versionPrefix: true
   # If set, append one JSON line per Proton API call (no auth headers). Empty = off.
   dumpApiPath: ""
   # Stream-lifecycle logging: every SSE write (box->client) and every

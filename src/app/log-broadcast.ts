@@ -14,7 +14,15 @@ export interface LogEntry {
   time: string;
   level: string;
   msg: string;
+  version?: string;
   fields?: Record<string, unknown>;
+}
+
+/** Version of the running process, shown on every live-log entry. */
+let entryVersion: string | undefined;
+
+export function setLogEntryVersion(version: string | undefined): void {
+  entryVersion = version;
 }
 
 const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'] as const;
@@ -58,6 +66,7 @@ function toEntry(level: string, args: unknown[]): LogEntry {
     level,
     msg,
   };
+  if (entryVersion) entry.version = entryVersion;
   if (Object.keys(fields).length > 0) entry.fields = fields;
   return entry;
 }

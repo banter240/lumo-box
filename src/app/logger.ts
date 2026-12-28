@@ -4,14 +4,25 @@ import type { LogConfig } from "./config.js";
 import { resolveDataPath } from "./paths.js";
 import { installConsoleShim } from "../shims/console.js";
 import { redactLogArgs } from "./log-redact.js";
-import { broadcastEntry, levelNumToName } from "./log-broadcast.js";
+import {
+  broadcastEntry,
+  levelNumToName,
+  setLogEntryVersion,
+} from "./log-broadcast.js";
 import { VERSION } from "./version.js";
 
 const VERSION_PREFIX = "{if version}v{version} {end}";
 
+/** Whether the version is shown (default on; off turns off the pretty prefix
+ * and the version field in the record and live-log entries). */
+function showsVersion(config: LogConfig): boolean {
+  return config.versionPrefix !== false;
+}
+
 function getTransport(
   config: LogConfig,
 ): pino.TransportSingleOptions | pino.TransportMultiOptions {
+  const prefix = showsVersion(config) ? VERSION_PREFIX : "";
   if (config.target === "file") {
     return {
       targets: [
@@ -30,7 +41,7 @@ function getTransport(
             colorize: true,
             ignore: "pid,hostname,version,time,stack,err,error",
             messageFormat:
-              VERSION_PREFIX +
+              prefix +
               "{if msg}{msg}{end}{if error.message}{if msg}: {end}{error.message}{end}",
             destination: 2, // stderr
           },
@@ -48,7 +59,7 @@ function getTransport(
       translateTime: "HH:MM:ss",
       ignore: "pid,hostname,version",
       singleLine: true,
-      messageFormat: VERSION_PREFIX + "{if msg}{msg}{end}",
+      messageFormat: prefix + "{if msg}{msg}{end}",
     },
   };
 }
@@ -56,7 +67,11 @@ function getTransport(
 export function createLogger(config: LogConfig): pino.Logger {
   return pino({
     level: config.level,
-    base: { pid: process.pid, hostname: hostname(), version: VERSION },
+    base: {
+      pid: process.pid,
+      hostname: hostname(),
+      ...(showsVersion(config) ? { version: VERSION } : {}),
+    },
     transport: getTransport(config),
     // The codebase uses `error` (not `err`) for error objects in log calls.
     // Pino only auto-serializes the `err` key, so we register the same
@@ -83,6 +98,7 @@ let _logger: pino.Logger;
 
 // Must be called early in entry point, before other modules use logger
 export function initLogger(config: LogConfig): void {
+  setLogEntryVersion(showsVersion(config) ? VERSION : undefined);
   _logger = createLogger(config);
   installConsoleShim(_logger);
 }
