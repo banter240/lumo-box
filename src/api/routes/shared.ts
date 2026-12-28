@@ -232,6 +232,9 @@ export interface RequestContext {
   hasCustomTools: boolean;
   commandContext: CommandContext;
   requestTitle: boolean;
+  /** Origin the client used to reach the box; generated image links point
+   * at `${imageBaseUrl}/images/...` when present. */
+  imageBaseUrl?: string;
 }
 /** OpenAI-style usage passthrough; prompt_tokens is the estimate fallback
  * when Proton's usage chunk carried none. `promptTokens` overrides the
@@ -267,6 +270,7 @@ export function buildRequestContext(
   deps: EndpointDependencies,
   conversationId: ConversationId | undefined,
   tools?: OpenAITool[],
+  imageBaseUrl?: string,
 ): RequestContext {
   const serverToolsConfig = getCustomToolsConfig();
   return {
@@ -277,7 +281,35 @@ export function buildRequestContext(
       authManager: deps.authManager,
     },
     requestTitle: shouldRequestTitle(deps, conversationId),
+    imageBaseUrl: safeImageBaseUrl(imageBaseUrl),
   };
+}
+
+/** Only a plain scheme://host[:port] origin (plus an optional path prefix)
+ * is accepted into a markdown link; anything else (spaces, quotes, parens)
+ * could break the markdown or smuggle markup into the reply. */
+function safeImageBaseUrl(origin: string | undefined): string | undefined {
+  if (!origin) return undefined;
+  return /^https?:\/\/[A-Za-z0-9.\-:\[\]]+(?:\/[A-Za-z0-9._\-/]*)?$/.test(origin)
+    ? origin
+    : undefined;
+}
+
+/** Origin the browser used to reach the box, behind a reverse proxy too:
+ * X-Forwarded-Host/-Prefix when present, else the request's own origin. The
+ * ingress front (HA app) sets both, so generated-image links stay clickable
+ * in the Home Assistant panel. */
+export function imageBaseUrlFor(req: {
+  headers: Record<string, string | string[] | undefined>;
+}): string {
+  const first = (v: string | string[] | undefined) =>
+    (Array.isArray(v) ? v[0] : v)?.split(",")[0]?.trim() ?? "";
+  const host = first(req.headers["x-forwarded-host"]) ||
+    first(req.headers.host);
+  const proto = first(req.headers["x-forwarded-proto"]) || "http";
+  const prefix = first(req.headers["x-forwarded-prefix"]).replace(/\/+$/, "");
+  if (!host) return "";
+  return `${proto}://${host}${prefix}`;
 }
 
 /** Run the queued completion and persist title + assistant turn.
@@ -337,6 +369,7 @@ export async function runCompletionAndPersist(
         conversationId: options.conversationId ?? conversationId ?? undefined,
         signal: options.signal,
         clientCompacted: options.clientCompacted,
+        imageBaseUrl: ctx.imageBaseUrl,
         // Per-identity pacing: a bucket-routed request paces on ITS
         // account's lane so two concurrent serving accounts never
         // interleave each other's burst state.

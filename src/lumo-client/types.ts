@@ -165,6 +165,8 @@ export interface LumoUsage {
   prompt_tokens_details?: { cached_tokens?: number } | null;
   /** Which tier bucket the request was billed against ('lite' | 'max'). */
   applied_limit_category?: string;
+  /** Image allowance was charged for this completion. */
+  image_limit_applied?: boolean;
   /** Remaining per-bucket limits (lite/max/images), or null on unlimited plans. */
   remaining_limits?: Record<string, number | null> | null;
   /** Serving model id (hashed for encrypted requests). */
@@ -232,6 +234,10 @@ export interface LumoClientOptions {
   clientCompacted?: boolean;
   /** Internal: set on the single retry after a context-length overflow. */
   overflowRetried?: boolean;
+  /** Origin (scheme://host[:port]) the client used to reach the box. Generated
+   * image links point at `${imageBaseUrl}/images/<file>` so they are clickable
+   * instead of a file:// path only the box's own filesystem can open. */
+  imageBaseUrl?: string;
 }
 
 /** Result from a chat request. */

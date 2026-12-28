@@ -11,6 +11,7 @@ import {
   stableImageId,
   imagePayloadChars,
   selectImageTools,
+  lumoImageMarker,
 } from "../../src/proton/image-encryption.js";
 import {
   selectNativeTools,
@@ -320,6 +321,27 @@ describe("limitImages", () => {
     expect(ids.slice(-5)).toEqual(["b0", "b1", "b2", "b3", "b4"]);
     expect(ids[0]).toBe("a3");
     expect(limited[0].content).toBe("old");
+  });
+
+  it("replaces the marker of a dropped image with the omitted placeholder", () => {
+    const turns: Turn[] = [
+      {
+        role: Role.User,
+        content: [
+          "look at these",
+          lumoImageMarker("a0", "user"),
+          lumoImageMarker("a1", "user"),
+        ].join("\n"),
+        images: [img("a0"), img("a1")],
+      },
+    ];
+    const limited = limitImages(turns, 1);
+    expect(
+      limited[0].images?.map((i: { image_id: string }) => i.image_id),
+    ).toEqual(["a1"]);
+    expect(limited[0].content).not.toContain('id="a0"');
+    expect(limited[0].content).toContain(lumoImageMarker("a1", "user"));
+    expect(limited[0].content).toContain("Image omitted to save context size");
   });
 
   it("stripImages removes all images", () => {

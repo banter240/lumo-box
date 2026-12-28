@@ -48,6 +48,7 @@ import {
   mapClientToolCalls,
   runWithQuotaFailover,
   attachDisconnectAbort,
+  imageBaseUrlFor,
   quotaExhaustedErrorBody,
   serverThrottledErrorBody,
   SERVER_THROTTLED_MESSAGE,
@@ -282,7 +283,12 @@ async function handleChatRequest(
     enableReasoning,
     surfaceThinking,
   } = resolveRequestTier(request.model, request.reasoning_effort);
-  const ctx = buildRequestContext(deps, conversationId, effectiveTools);
+  const ctx = buildRequestContext(
+    deps,
+    conversationId,
+    effectiveTools,
+    imageBaseUrlFor(req),
+  );
   let jsonMode = false;
   try {
     jsonMode = !!parseResponseFormat(request.response_format);

@@ -6,6 +6,8 @@
  */
 
 import { Router, type Request, type Response } from "express";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { getEnableImageTools } from "../../app/config.js";
 import { getMetrics } from "../../app/metrics.js";
 import { logger } from "../../app/logger.js";
@@ -16,6 +18,9 @@ import {
   extractGeneratedImages,
   parseImageUrl,
   lumoImageMarker,
+  isServedImageFile,
+  imageMimeForFile,
+  imagesDir,
 } from "../../proton/image-encryption.js";
 import { nowEpoch } from "./shared.js";
 import {
@@ -109,7 +114,12 @@ export function createImagesRouter(deps: EndpointDependencies): Router {
     const body = (req.body ?? {}) as GenerationsRequestBody;
     const n = body.n ?? 1;
     if (!Number.isInteger(n) || n < 1 || n > 10) {
-      sendInvalidRequestWithStatus(res, 400, "n must be an integer between 1 and 10", "n");
+      sendInvalidRequestWithStatus(
+        res,
+        400,
+        "n must be an integer between 1 and 10",
+        "n",
+      );
       return;
     }
 
@@ -148,7 +158,12 @@ export function createImagesRouter(deps: EndpointDependencies): Router {
     const body = (req.body ?? {}) as EditsRequestBody;
     const parsed = parseImageUrl(body.image);
     if (!parsed.ok) {
-      sendInvalidRequestWithStatus(res, 400, `image: ${parsed.reason}`, "image");
+      sendInvalidRequestWithStatus(
+        res,
+        400,
+        `image: ${parsed.reason}`,
+        "image",
+      );
       return;
     }
     // Same shape the message converter builds: marker names the image for
@@ -174,6 +189,27 @@ export function createImagesRouter(deps: EndpointDependencies): Router {
       created: nowEpoch(),
       data: outcome.images.map((b64) => ({ url: "", b64_json: b64 })),
     });
+  });
+
+  // Clickable delivery for generated images: the reply's markdown link points
+  // here (see LumoClientOptions.imageBaseUrl), so opening it shows the picture
+  // instead of a file:// path only the box's own machine can resolve. Only
+  // names inside the images dir are served, by exact file name.
+  router.get("/images/:file", (req: Request, res: Response) => {
+    const file = String(req.params.file ?? "");
+    if (!isServedImageFile(file)) {
+      res.status(404).type("text/plain").send("Not found");
+      return;
+    }
+    const path = join(imagesDir(), file);
+    try {
+      const bytes = readFileSync(path);
+      res.setHeader("Content-Type", imageMimeForFile(file));
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.end(bytes);
+    } catch {
+      res.status(404).type("text/plain").send("Not found");
+    }
   });
 
   return router;

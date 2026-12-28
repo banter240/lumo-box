@@ -36,7 +36,8 @@ function isOpenUiPath(path: string): boolean {
     path === "/v1/update" ||
     path === "/v1/shutdown" ||
     path === "/logs" ||
-    path === "/v1/logs"
+    path === "/v1/logs" ||
+    path.startsWith("/images/")
   );
 }
 

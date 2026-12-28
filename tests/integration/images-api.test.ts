@@ -67,6 +67,36 @@ describe("/v1/images", () => {
     });
   });
 
+  describe("GET /images/:file", () => {
+    let ts: TestServer;
+
+    beforeAll(async () => {
+      ts = await createTestServer("imageGeneration");
+    });
+    afterAll(async () => {
+      await ts.close();
+    });
+
+    it("serves a persisted generated image by file name", async () => {
+      const { persistGeneratedImage } = await import(
+        "../../src/app/generated-images.js"
+      );
+      const file = persistGeneratedImage("served-1", PNG_B64);
+      expect(file).toBeTruthy();
+      const res = await fetch(`${ts.baseUrl}/images/served-1.png`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("image/png");
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(PNG_BYTES);
+    });
+
+    it("refuses traversal and unknown files with 404", async () => {
+      for (const name of ["..%2Fsecret.png", "missing-99.png", "x.txt"]) {
+        const res = await fetch(`${ts.baseUrl}/images/${name}`);
+        expect(res.status, name).toBe(404);
+      }
+    });
+  });
+
   describe("edits", () => {
     let ts: TestServer;
 

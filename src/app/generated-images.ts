@@ -19,14 +19,11 @@
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { logger } from "./logger.js";
-import { imagesDir, inferImageMimeType } from "../proton/image-encryption.js";
-
-const EXT_BY_MIME: Record<string, string> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/gif": "gif",
-  "image/webp": "webp",
-};
+import {
+  imagesDir,
+  inferImageMimeType,
+  IMAGE_EXT_BY_MIME,
+} from "../proton/image-encryption.js";
 
 /** Sanitize the id so it can never traverse out of the images dir. */
 function safeId(id: string): string {
@@ -44,7 +41,7 @@ export function persistGeneratedImage(
   const id = safeId(imageId);
   if (!id || !base64) return undefined;
 
-  const ext = EXT_BY_MIME[inferImageMimeType(base64)] ?? "png";
+  const ext = IMAGE_EXT_BY_MIME[inferImageMimeType(base64)] ?? "png";
   const path = join(imagesDir(), `${id}.${ext}`);
 
   try {

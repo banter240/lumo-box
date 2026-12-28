@@ -6,6 +6,7 @@
  * detects native tool calls, and bounces misrouted custom tools.
  */
 
+import { basename } from "node:path";
 import { decryptString, decryptUint8Array } from "@lumo/crypto/index.js";
 import {
   DEFAULT_LUMO_PUB_KEY,
@@ -461,6 +462,8 @@ export class LumoClient {
       /** Privacy guard (outbound masking ran on this request): restores
        * placeholders in streamed text, reasoning and tool-call arguments. */
       privacyRestorer?: PrivacyRestorer;
+      /** Origin for clickable generated-image links; absent = file:// path. */
+      imageBaseUrl?: string;
     },
   ): Promise<CompletionResult> {
     const reader = stream.getReader();
@@ -663,9 +666,15 @@ export class LumoClient {
           if (!suppressChunks) {
             const useReference =
               getImagesDelivery() === "reference" && !!onDisk;
+            // Clickable link when the caller told us its origin; the
+            // /images route serves the same file by id. file:// stays as the
+            // fallback for callers that only read the filesystem (CLI).
+            const referenceUrl = opts.imageBaseUrl
+              ? `${opts.imageBaseUrl.replace(/\/$/, "")}/images/${basename(onDisk!)}`
+              : `file://${onDisk}`;
             opts.onChunk?.(
               useReference
-                ? generatedImageReference(msg.image_id, `file://${onDisk}`)
+                ? generatedImageReference(msg.image_id, referenceUrl)
                 : generatedImageMarkdown(msg.image_id, base64),
             );
             // The file path is appended AFTER the model's reply: image markdown
@@ -1016,6 +1025,8 @@ export class LumoClient {
        * -> postWithRetry -> protonApi -> fetch. Title/bounce completions
        * inherit it — a disconnected client wants the whole turn dead. */
       signal?: AbortSignal;
+      /** Origin for clickable generated-image links; absent = file:// path. */
+      imageBaseUrl?: string;
     },
   ): Promise<CompletionResult> {
     let processedTurns = turns;
@@ -1179,6 +1190,7 @@ export class LumoClient {
           // so web_search & co. render live (ThinkingPath behavior).
           onNativeActivity: params.onReasoning,
           privacyRestorer,
+          imageBaseUrl: params.imageBaseUrl,
         });
 
         if (params.target === "message")
@@ -1272,7 +1284,7 @@ export class LumoClient {
    * explicit `tools: []` (a bounce/title request must never advertise
    * tools), no bounce repair, aux plan, same pacer lane as the serving
    * account. One call shape for both consumers. */
-  private runAuxCompletion(
+  private async runAuxCompletion(
     content: string,
     opts: {
       endpoint: string;
@@ -1280,9 +1292,10 @@ export class LumoClient {
       target: "message" | "title";
       pacerLane?: string;
       signal?: AbortSignal;
+      onUsage?: (usage: LumoUsage) => void;
     },
   ): Promise<CompletionResult> {
-    return this.runCompletion([{ role: Role.User, content }], {
+    const result = await this.runCompletion([{ role: Role.User, content }], {
       endpoint: opts.endpoint,
       tier: "lumo-lite",
       enableReasoning: false,
@@ -1294,6 +1307,12 @@ export class LumoClient {
       pacerLane: opts.pacerLane,
       signal: opts.signal,
     });
+    // Aux completions bill too when Proton reports a category; they are box
+    // traffic, so the burn ledger counts them like any other completion.
+    if (result.usage) {
+      opts.onUsage?.(result.usage);
+    }
+    return result;
   }
 
   private async bounceOnce(
@@ -1374,6 +1393,7 @@ export class LumoClient {
       signal,
       clientCompacted = false,
       overflowRetried = false,
+      imageBaseUrl,
     } = options;
 
     const coldCache = conversationId
@@ -1806,6 +1826,7 @@ export class LumoClient {
             target: "message",
             pacerLane: options.pacerLane,
             signal,
+            onUsage,
           },
         );
         const text = (result.content ?? "").trim();
@@ -1923,6 +1944,7 @@ export class LumoClient {
             target: "title",
             pacerLane: options.pacerLane,
             signal,
+            onUsage,
           }).catch((error) => {
             logger.warn({ error }, "Title generation failed");
             return null;
@@ -1946,6 +1968,7 @@ export class LumoClient {
         pacerLane: options.pacerLane,
         conversationId,
         signal,
+        imageBaseUrl,
       },
     ).catch((error) => {
       // HTTP-level quota rejection (Code 2028 on the POST itself, never a
@@ -1990,7 +2013,9 @@ export class LumoClient {
     // Quota sensor: report the usage chunk upward (remaining_limits covers
     // ALL buckets regardless of the serving tier — any completion is a
     // full sensor for the tracker/UI).
-    if (main.usage) onUsage?.(main.usage);
+    if (main.usage) {
+      onUsage?.(main.usage);
+    }
 
     // Proton server-side throttle: the canned abort arrived as ordinary
     // assistant content ("...repeated errors while using my tools...").

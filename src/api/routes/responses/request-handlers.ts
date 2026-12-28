@@ -37,6 +37,7 @@ import {
   serverThrottledErrorBody,
   SERVER_THROTTLED_MESSAGE,
   runWithQuotaFailover,
+  imageBaseUrlFor,
   type QuotaFailoverCallbacks,
   type ToolCallForPersistence,
 } from "../shared.js";
@@ -212,7 +213,12 @@ export async function handleRequest(
     enableReasoning,
     surfaceThinking,
   } = resolveRequestTier(request.model, request.reasoning?.effort);
-  const ctx = buildRequestContext(deps, conversationId, request.tools);
+  const ctx = buildRequestContext(
+    deps,
+    conversationId,
+    request.tools,
+    imageBaseUrlFor(req),
+  );
 
   // Streaming setup
   const emitter = streaming ? new ResponseEventEmitter(res) : null;

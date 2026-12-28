@@ -53,6 +53,18 @@ describe("GET /v1/models", () => {
     expect(body.data[0].owned_by).toBe("proton");
   });
 
+  it("advertises image input capability on every model", async () => {
+    const res = await fetch(`${ts.baseUrl}/v1/models`);
+    const body = await res.json();
+    for (const model of body.data) {
+      expect(model.capabilities).toEqual({
+        completion_chat: true,
+        function_calling: true,
+        vision: true,
+      });
+    }
+  });
+
   it("advertises the tier models from config.allowedModels", async () => {
     const res = await fetch(`${ts.baseUrl}/v1/models`);
     const body = await res.json();

@@ -36,6 +36,14 @@ function modelCard(id: string) {
     // ping-pong loop.
     max_context_length: rawWindow,
     max_tokens: MODELS.MAX_OUTPUT_TOKENS,
+    // Same capability block Proton's own models endpoint carries
+    // (lumo-api-client LumoApiModel). Lumo Code gates its image tools on
+    // capabilities.vision and treats a missing field as "ask the API".
+    capabilities: {
+      completion_chat: true,
+      function_calling: true,
+      vision: true,
+    },
   };
 }
 

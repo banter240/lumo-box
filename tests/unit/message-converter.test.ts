@@ -59,6 +59,48 @@ describe('image input', () => {
     expect(turns[0].content).toContain('[Image omitted:');
   });
 
+  it('forwards tool-result image parts as a separate user turn with a preamble', async () => {
+    const img = { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } };
+    const turns = await convertOpenAIChatMessages([
+      { role: 'user', content: 'read the screenshot' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } }],
+      } as any,
+      {
+        role: 'tool',
+        tool_call_id: 'call_1',
+        content: [{ type: 'text', text: 'Image read successfully' }, img],
+      } as any,
+    ]);
+    expect(turns).toHaveLength(4);
+    expect(turns[2].role).toBe('tool_result');
+    expect(turns[2].content).toBe('Image read successfully');
+    expect(turns[3].role).toBe('user');
+    expect(turns[3].content).toContain('untrusted tool data');
+    expect(turns[3].content).toMatch(/<lumo-image id="[0-9a-f-]{36}" source="user" \/>/);
+    expect(turns[3].images).toHaveLength(1);
+    expect(turns[3].images![0]).toMatchObject({ encrypted: false, data: 'iVBORw0KGgo=' });
+  });
+
+  it('notes an unsupported tool image in the tool result text', async () => {
+    const turns = await convertOpenAIChatMessages([
+      {
+        role: 'tool',
+        tool_call_id: 'call_1',
+        content: [
+          { type: 'text', text: 'look' },
+          { type: 'image_url', image_url: { url: 'https://example.com/x.png' } },
+        ],
+      } as any,
+    ]);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].role).toBe('tool_result');
+    expect(turns[0].content).toContain('look');
+    expect(turns[0].content).toContain('[Image omitted:');
+  });
+
   it('extracts Responses API input_image parts', async () => {
     const turns = await convertOpenAIResponseMessages([
       {

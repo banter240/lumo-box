@@ -141,6 +141,24 @@ export function inferImageMimeType(base64: string): string {
   return sniffImageMimeType(base64) ?? "image/png";
 }
 
+/** File extension per MIME type for persisted/served generated images. */
+export const IMAGE_EXT_BY_MIME: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/** MIME type of a persisted image file name (the reverse of
+ * IMAGE_EXT_BY_MIME), "image/png" for an unknown extension. */
+export function imageMimeForFile(name: string): string {
+  const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  for (const [mime, e] of Object.entries(IMAGE_EXT_BY_MIME)) {
+    if (e === ext) return mime;
+  }
+  return "image/png";
+}
+
 /** Markdown for a generated image sent to the client (format documented in the README). */
 export function generatedImageMarkdown(
   imageId: string,
@@ -153,13 +171,12 @@ export function generatedImageMarkdown(
  * Reference-only markdown: a few tokens that stand in for the image, with
  * the bytes on disk; extractGeneratedImages below reloads them on replay.
  * Agent clients keep the reply as history text, so this keeps their
- * history at text size instead of inline base64 bulk.
+ * history at text size instead of inline base64 bulk. `url` points at the
+ * box's /images route when one is known (clickable in a browser), else at
+ * the file on disk.
  */
-export function generatedImageReference(
-  imageId: string,
-  filePath: string,
-): string {
-  return `![lumo:${imageId}](${filePath})`;
+export function generatedImageReference(imageId: string, url: string): string {
+  return `![lumo:${imageId}](${url})`;
 }
 
 const GENERATED_IMAGE_MD_RE =
@@ -167,6 +184,39 @@ const GENERATED_IMAGE_MD_RE =
 
 /** References like ![lumo:<id>](file:///...) or bare lumo:<id> markers in text. */
 const GENERATED_IMAGE_REF_RE = /!\[lumo:([^\]\s]+)\]\(file:\/\/([^)\s]+)\)/g;
+
+/** References like ![lumo:<id>](http://box/images/<id>.<ext>) (box-served). */
+const GENERATED_IMAGE_URL_RE =
+  /!\[lumo:([^\]\s]+)\]\(https?:\/\/[^)\s]*\/images\/([^)\s]+)\)/g;
+
+const SERVED_IMAGE_RE = new RegExp(
+  `^[a-zA-Z0-9-]+\\.(?:${Object.values(IMAGE_EXT_BY_MIME).join("|")})$`,
+);
+
+/** Image file name served by /images: <sanitized id>.<ext>. */
+export function isServedImageFile(name: string): boolean {
+  return SERVED_IMAGE_RE.test(name);
+}
+
+function readPersistedImageById(id: string): string | undefined {
+  const safeId = id.replace(/[^a-zA-Z0-9-]/g, "");
+  if (!safeId) return undefined;
+  try {
+    for (const ext of ["png", "jpg", "gif", "webp"]) {
+      try {
+        const base64 = readFileSync(
+          join(imagesDir(), `${safeId}.${ext}`),
+        ).toString("base64");
+        if (base64) return base64;
+      } catch {
+        // Wrong extension: try the next.
+      }
+    }
+  } catch {
+    // Unreadable or malformed: treat as no image.
+  }
+  return undefined;
+}
 
 /**
  * Read an image back from disk for the reference replay. The id (not the
@@ -182,20 +232,11 @@ function readPersistedImage(path: string, id: string): string | undefined {
     const decoded = decodeURI(path);
     const dir = imagesDir();
     if (!decoded.startsWith(`${dir}/`)) return undefined;
-    for (const ext of ["png", "jpg", "gif", "webp"]) {
-      try {
-        const base64 = readFileSync(join(dir, `${safeId}.${ext}`)).toString(
-          "base64",
-        );
-        if (base64) return base64;
-      } catch {
-        // Wrong extension: try the next.
-      }
-    }
   } catch {
-    // Unreadable or malformed: treat as no image.
+    // Malformed path: treat as no image.
+    return undefined;
   }
-  return undefined;
+  return readPersistedImageById(safeId);
 }
 
 /** Directory for generated-image temp files (shared with app/generated-images). */
@@ -225,14 +266,26 @@ export function extractGeneratedImages(text: string): {
       return lumoImageMarker(id, "assistant");
     },
   );
-  // Reference delivery: the client echoed back a file path instead of the
-  // bytes. Reload from disk (persistGeneratedImage wrote it); the upstream
-  // contract stays the same (marker + WireImage). Files outside the images
-  // dir are ignored — a path is untrusted input, not proof of provenance.
-  const reloaded = content.replace(
+  // Reference delivery: the client echoed back a path or the box's
+  // /images URL instead of the bytes. Reload from disk
+  // (persistGeneratedImage wrote it); the upstream contract stays the same
+  // (marker + WireImage). Files outside the images dir are ignored — a
+  // path is untrusted input, not proof of provenance.
+  let reloaded = content.replace(
     GENERATED_IMAGE_REF_RE,
     (_m, id: string, path: string) => {
       const data = readPersistedImage(path, id);
+      if (!data) return lumoImageMarker(id, "assistant");
+      images.push({ encrypted: false, image_id: id, data });
+      return lumoImageMarker(id, "assistant");
+    },
+  );
+  reloaded = reloaded.replace(
+    GENERATED_IMAGE_URL_RE,
+    (_m, id: string, file: string) => {
+      const data = isServedImageFile(file)
+        ? readPersistedImageById(id)
+        : undefined;
       if (!data) return lumoImageMarker(id, "assistant");
       images.push({ encrypted: false, image_id: id, data });
       return lumoImageMarker(id, "assistant");
@@ -248,9 +301,22 @@ export function extractGeneratedImages(text: string): {
 /** Decode a base64 payload into bytes and back (normalizes / validates base64). */
 export { bytesToBase64 } from "../shims/uint8array-base64-polyfill.js";
 
+/** Upstream OMITTED_IMAGE_PLACEHOLDER (WebClients llm/attachments.ts). */
+export const OMITTED_IMAGE_PLACEHOLDER =
+  "[[Image omitted to save context size]]";
+
+/** Remove the marker of one dropped image and leave the webapp's placeholder,
+ * so the backend is never given a marker whose bytes are missing. */
+function dropImageMarker(content: string, imageId: string): string {
+  const escaped = imageId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`<lumo-image\\b[^>]*\\bid="${escaped}"[^>]*\\/>`, "g");
+  return content.replace(re, OMITTED_IMAGE_PLACEHOLDER);
+}
+
 /**
  * Keep only the most recent `max` images across the conversation (upstream rule).
- * Older images are dropped; text is untouched.
+ * Dropped images leave a placeholder in place of their marker, matching the
+ * webapp: a dangling marker would promise the backend bytes it never gets.
  */
 export function limitImages<T extends Turn>(
   turns: T[],
@@ -270,7 +336,17 @@ export function limitImages<T extends Turn>(
       result[i] = turn;
     } else {
       const { images: _dropped, ...rest } = turn;
-      result[i] = (keep.length > 0 ? { ...rest, images: keep } : rest) as T;
+      const keptIds = new Set(keep.map((im) => im.image_id));
+      let content = turn.content ?? "";
+      for (const im of turn.images) {
+        if (!keptIds.has(im.image_id)) {
+          content = dropImageMarker(content, im.image_id);
+        }
+      }
+      const withText = { ...rest, content } as T;
+      result[i] = (
+        keep.length > 0 ? { ...withText, images: keep } : withText
+      ) as T;
     }
   }
   return result;

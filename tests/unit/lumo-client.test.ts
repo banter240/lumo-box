@@ -112,6 +112,27 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     expect(res.message.content).not.toContain(png);
   });
 
+  it("links a generated image through the box origin when the caller names it", async () => {
+    const { client } = makeClient(() => [
+      cc({ content: "Voici :" }),
+      {
+        object: "lumo.image_data",
+        image: { id: "img-9", data: "iVBORw0KGgo=" },
+      },
+    ]);
+    const chunks: string[] = [];
+    await client.chatWithHistory(
+      [{ role: Role.User, content: "draw" }],
+      (c) => chunks.push(c),
+      { imageBaseUrl: "http://127.0.0.1:3003" },
+    );
+    const streamed = chunks.join("");
+    expect(streamed).toContain(
+      "![lumo:img-9](http://127.0.0.1:3003/images/img-9.png)",
+    );
+    expect(streamed).not.toContain("file://");
+  });
+
   it("treats image tools as native (no misrouted-tool bounce)", async () => {
     const { client, api } = makeClient(() => [
       {
@@ -830,6 +851,33 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     } finally {
       Object.assign(getServerConfig(), original);
     }
+  });
+
+  it("hands the usage chunk to onUsage without any routing label", async () => {
+    const seen: Array<{ model?: string; args: number }> = [];
+    const { client } = makeClient(
+      () => [
+        cc({ content: "x" }),
+        {
+          object: "CompletionChunk",
+          model: "b1c5fed5",
+          choices: [],
+          usage: { completion_tokens: 2, applied_limit_category: "max" },
+        },
+      ],
+      {
+        modelTier: "lumo-max",
+        enableReasoning: true,
+        onUsage: (...args: unknown[]) => {
+          const usage = args[0] as { model?: string };
+          seen.push({ model: usage.model, args: args.length });
+        },
+      },
+    );
+    await client.chatWithHistory([{ role: Role.User, content: "hi" }]);
+    // Only the upstream usage chunk: the box's own tier label is not passed
+    // along (it is a routing label, not a Proton model).
+    expect(seen).toEqual([{ model: "b1c5fed5", args: 1 }]);
   });
 });
 

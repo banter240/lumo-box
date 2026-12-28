@@ -51,6 +51,7 @@ describe("extractGeneratedImages with references", () => {
   afterEach(() => {
     rmSync(join(realDir, "real-img.png"), { force: true });
     rmSync(join(realDir, "gone-img.png"), { force: true });
+    rmSync(join(realDir, "url-img.png"), { force: true });
   });
 
   it("reloads bytes from disk for in-dir references", () => {
@@ -86,6 +87,20 @@ describe("extractGeneratedImages with references", () => {
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it("reloads bytes from a box /images URL (clickable reference)", () => {
+    writeFileSync(
+      join(realDir, "url-img.png"),
+      Buffer.from(PNG_B64, "base64"),
+    );
+    const text = `![lumo:url-img](http://127.0.0.1:3003/images/url-img.png)`;
+    const { content, images } = extractGeneratedImages(text);
+    expect(images).toHaveLength(1);
+    expect(images[0].image_id).toBe("url-img");
+    expect(images[0].data).toBe(PNG_B64);
+    expect(content).toContain('<lumo-image id="url-img"');
+    expect(content).not.toContain("/images/");
   });
 
   it("still parses inline data URLs (old clients, data-url mode)", () => {
