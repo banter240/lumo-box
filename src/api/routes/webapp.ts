@@ -334,21 +334,30 @@ export function webappHostRefusalPage(host: string): string {
  * everything else stays upstream. Foreign deployment hosts never hit the
  * shim condition, so Proton's own deployment is unaffected.
  *
- * The compiled text above is stable across builds so far (webpack module
- * body of packages/shared/lib/apps/helper.ts); the matcher anchors on
+ * The compiled text is the webpack module body of
+ * packages/shared/lib/apps/helper.ts; the matcher anchors on
  * `lastIndexOf(".")`+`indexOf(".")`+`substr(`+`.join(".")` co-occurrence.
+ * Minifier output varies between builds: either the location fields are
+ * destructured (`{hostname:u,...}=c(o),p=u.lastIndexOf(".")`) or copied
+ * into locals (`m=d.hostname,f=d.protocol,p=d.port,A=m.lastIndexOf(".")`).
  * If a bundle update drifts, the anchor misses and the chunk passes through
  * unpatched (fail-open: upstream behavior, logged once).
  */
 const APP_HREF_HOST_ANCHOR_RE =
   /\{hostname:(\w+),protocol:(\w+),port:(\w+)\}=\w+\(\w+\),(\w+)=\1\.lastIndexOf\("\."\),(\w+)=\1\.indexOf\("\."\)/;
 
+/** Later minifier form: the location fields are copied into locals first. */
+const APP_HREF_HOST_MEMBER_ANCHOR_RE =
+  /(\w+)=\w+\.hostname,(\w+)=\w+\.protocol,(\w+)=\w+\.port,(\w+)=\1\.lastIndexOf\("\."\),(\w+)=\1\.indexOf\("\."\)/;
+
 /** Patch one JS chunk body. Returns the body unchanged when it does not
  * contain the compiled getAppHref (pure — unit-tested against the minified
  * minified shape). */
 
 export function patchAppHrefHostRewrite(js: string): string {
-  const m = APP_HREF_HOST_ANCHOR_RE.exec(js);
+  const destructured = APP_HREF_HOST_ANCHOR_RE.exec(js);
+  const member = destructured ? null : APP_HREF_HOST_MEMBER_ANCHOR_RE.exec(js);
+  const m = destructured ?? member;
   if (!m) return js;
   // Compiled element 1 of the g array (live shape, chunk 5510.*):
   //   [sub, p!==f?u.substr(f+1):u].filter(r.A).join(".")+(A.length>0?`...`:"")

@@ -118,16 +118,21 @@ describe("installUrlClamp (Node URL prototype)", () => {
     expect(u.hostname).toBe("proton.me");
   });
 
-  it("skips install on single-label hosts (path-prefix mode)", () => {
+  it("clamps localhost fabrications (lumo.localhost, account.localhost)", () => {
     const win = {
       __boxUrlClamp: undefined,
       location: new URL("http://localhost:18080/"),
       URL,
     } as unknown as ClampWin;
     installUrlClamp(win);
-    const u = new URL("http://localhost:18080/x");
-    u.hostname = "anything.example";
-    expect(u.hostname).toBe("anything.example");
+    const u = new URL("http://localhost:18080/guest");
+    u.hostname = "lumo.localhost";
+    expect(u.hostname).toBe("localhost");
+    expect(u.port).toBe("18080");
+    expect(u.pathname).toBe("/guest");
+    const v = new URL("http://localhost:18080/");
+    v.hostname = "anything.example";
+    expect(v.hostname).toBe("anything.example");
   });
 
   it("is idempotent", () => {

@@ -3,9 +3,8 @@
  *
  * After /auth the lumo_box session can PRODUCE a fork for the proxied web app
  * instead of routing the user through account.proton.me a second time:
- * pushForkSession with Independent:1 mints a fresh, separate session for
- * the web app (mirrors upstream fork/produce.ts), so server and app never
- * share rotating refresh tokens.
+ * pushForkSession mints a session for the web app (mirrors upstream
+ * fork/produce.ts), so the user lands signed in.
  *
  * Upstream mirror: WebClients packages/shared/lib/authentication/fork/{blob,produce}.ts,
  * sessionBlobCryptoHelper.ts (V3 blob: AES-GCM, 12-byte IV, AD "fork").
@@ -19,9 +18,10 @@ import type { ProtonApi } from "../lumo-client/types.js";
  * ChildClientID must stay web-lumo (the web app's own fork client); a
  * mismatch surfaces as "Invalid selector" at redemption. */
 export const FORK_CHILD_CLIENT_ID = "web-lumo";
-/** Independent:1 mints a separate session for the app — server and app
- * never share rotating refresh tokens. */
-export const FORK_INDEPENDENT = 1;
+/** The API refuses Independent:1 for a lumo session token (Code 2000
+ * "Cannot fork session for this application"); the web app's own fork
+ * path (externalSession.ts) uses 0. */
+export const FORK_INDEPENDENT = 0;
 /** Fork payload V3 AD and shape, upstream fork/blob.ts. */
 const FORK_AD = new TextEncoder().encode("fork");
 type ForkBlob = { type: "default"; keyPassword: string };

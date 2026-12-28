@@ -227,7 +227,7 @@ export function observeAppSignOut(target: URL): void {
 
 /**
  * Single sign-in: mint the webapp fork from the RUNNING lumo_box session
- * (pushForkSession, Independent:1 — separate app tokens, no refresh race)
+ * (pushForkSession, Independent:0 — the API refuses 1 for a lumo token)
  * and hand the browser straight to the app's /login#selector&sk redemption.
  * Falls back to /start (account.proton.me round trip) when the server has
  * no valid session.

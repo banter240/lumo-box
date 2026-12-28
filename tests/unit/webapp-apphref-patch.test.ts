@@ -95,9 +95,34 @@ function evaluate(
   );
 }
 
+/** Minifier form with the location fields copied into locals first. */
+const memberChunk = [
+  "let o=arguments.length>3&&void 0!==arguments[3]?arguments[3]:l.A.location,",
+  "u=i.gn[t].subdomain,d=c(o),m=d.hostname,f=d.protocol,p=d.port,",
+  'A=m.lastIndexOf("."),g=m.indexOf("."),',
+  'h=[[u,A!==g?m.substr(g+1):m].filter(r.A).join(".")+(p.length>0?`:${p}`:""),',
+  '(0,s.NB)(""),(0,n.eG)(a),(0,s.NB)((0,n.qB)(e))].filter(r.A).join("/");',
+  "return`${f}//${h}`}",
+].join("");
+
 describe("patchAppHrefHostRewrite (execution contract)", () => {
   it("changes the compiled chunk", () => {
     expect(patchAppHrefHostRewrite(liveChunk)).not.toBe(liveChunk);
+  });
+
+  it("patches the member-assignment form and evaluates to our host", () => {
+    const patched = patchAppHrefHostRewrite(memberChunk);
+    expect(patched).not.toBe(memberChunk);
+    expect(
+      evaluate(patched, { sub: "lumo", hostname: "127.0.0.1", port: "18080" }),
+    ).toBe("http://127.0.0.1:18080");
+    expect(
+      evaluate(patched, {
+        sub: "lumo",
+        hostname: "localhost",
+        port: "18081",
+      }),
+    ).toBe("http://localhost:18081");
   });
 
   it("evaluates to OUR host on serving hosts (regression: lumo.127.0.0.1)", () => {

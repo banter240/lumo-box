@@ -80,14 +80,11 @@ export const withoutPort = (host: string): string => {
 
 type WindowWithClamp = typeof globalThis & { __boxUrlClamp?: boolean };
 
-/** Install the prototype clamp. Idempotent; browser top windows only.
- * No-op on single-label hosts (upstream path-prefix mode is same-origin
- * there already — zero behavioral delta). */
+/** Install the prototype clamp. Idempotent; browser top windows only. */
 export function installUrlClamp(win: WindowWithClamp = window): void {
   if (win.__boxUrlClamp) return;
   win.__boxUrlClamp = true;
   const ourHost = win.location.hostname;
-  if (!firstLabelTail(ourHost)) return;
 
   type WrappedDesc = PropertyDescriptor & { __boxClamped?: boolean };
   for (const prop of ["hostname", "host"] as const) {

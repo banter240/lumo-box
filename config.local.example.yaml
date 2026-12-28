@@ -8,7 +8,7 @@
 # Logs: .local/lumo-box.log
 
 auth:
-  method: browser
+  method: login
   vault:
     # Local file when the OS keychain is missing. Create with: openssl rand 32 > .local/vault-key
     keyFilePath: ".local/vault-key"
