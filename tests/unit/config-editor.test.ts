@@ -236,13 +236,19 @@ describe("config cleanup (prune unknown keys)", () => {
   it("drops unknown keys and empty parents, keeps known overrides", () => {
     const { config, removed } = pruneUnknownConfig(
       {
-        auth: { method: "login", multiAccount: { strategy: "balanced", routing: "bucket" } },
+        auth: {
+          method: "login",
+          multiAccount: { strategy: "balanced", routing: "bucket" },
+        },
         server: { port: 4000, nope: 1 },
       },
       defs,
     );
     expect(removed).toEqual(["auth.multiAccount", "server.nope"]);
-    expect(config).toEqual({ auth: { method: "login" }, server: { port: 4000 } });
+    expect(config).toEqual({
+      auth: { method: "login" },
+      server: { port: 4000 },
+    });
   });
 
   it("keeps arbitrary keys in open-record maps", () => {
@@ -277,13 +283,29 @@ describe("config cleanup (prune unknown keys)", () => {
     });
   });
 
+  it("accepts server.pacing against defaults that keep it under server", () => {
+    const shippedDefaults = {
+      ...defs,
+      server: { ...defs.server, pacing: { enabled: true } },
+    };
+    const { config, removed } = pruneUnknownConfig(
+      { server: { pacing: { enabled: false } } },
+      shippedDefaults,
+    );
+    expect(removed).toEqual([]);
+    expect(config).toEqual({ pacing: { enabled: false } });
+  });
+
   it("document cleanup matches the object cleanup and keeps comments", () => {
     const doc = parseDocument(
       "# keep me\nauth:\n  method: login\n  legacyKey: x\nserver:\n  port: 4100\n",
     );
     const removed = cleanupConfigDocument(doc, defs);
     expect(removed).toEqual(["auth.legacyKey"]);
-    expect(doc.toJS()).toEqual({ auth: { method: "login" }, server: { port: 4100 } });
+    expect(doc.toJS()).toEqual({
+      auth: { method: "login" },
+      server: { port: 4100 },
+    });
     expect(doc.toString()).toContain("# keep me");
   });
 });

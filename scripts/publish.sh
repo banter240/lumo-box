@@ -21,6 +21,22 @@ writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
 
 echo "package.json set to ${VERSION}"
 
+# The Home Assistant app manifest pulls the image tagged with its own version.
+node --input-type=module -e '
+import { readFileSync, writeFileSync } from "fs";
+const version = process.argv[1];
+const file = "ha-addon/lumo-box/config.yaml";
+const text = readFileSync(file, "utf8");
+const next = text.replace(/^version: ".*"$/m, `version: "${version}"`);
+if (next === text && !text.includes(`version: "${version}"`)) {
+  console.error(`could not set version in ${file}`);
+  process.exit(1);
+}
+writeFileSync(file, next);
+' "$VERSION"
+
+echo "ha-addon/lumo-box/config.yaml set to ${VERSION}"
+
 if [ -z "${GITHUB_ACTIONS:-}" ]; then
   echo "Not in CI — skip Docker push"
   exit 0

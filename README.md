@@ -285,7 +285,10 @@ Following API clients have been tested and are known to work.
 
 ### Home Assistant
 
-See the [full guide](docs/howto-home-assistant.md). TLDR:
+As a Home Assistant app (one-click install from this repository): see
+[Home Assistant app](docs/home-assistant-app.md).
+
+Otherwise see the [full guide](docs/howto-home-assistant.md). TLDR:
 
 - Pass the environment variable `OPENAI_BASE_URL=http://yourhost:3003/v1` to Home Assistant.
 - Add the OpenAI integration and create a new Voice Assistant that uses it.
@@ -453,6 +456,7 @@ See [docs/](docs/) for detailed documentation:
 - [Conversations](docs/conversations.md): Conversation persistence and sync
 - [Custom Tools](docs/custom-tools.md): Tool support for API clients
 - [Home Assistant Guide](docs/howto-home-assistant.md): Use Lumo as your Voice Assistant
+- [Home Assistant app](docs/home-assistant-app.md): Install lumo-box as a Home Assistant app
 - [OpenClaw](docs/openclaw.md) / [OpenCode](docs/opencode.md): Client config snippets
 - [Local Actions](docs/local-actions.md): CLI file operations and code execution
 - [Development](docs/development.md): Development setup and workflow

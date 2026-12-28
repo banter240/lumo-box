@@ -333,6 +333,11 @@ export function pruneUnknownConfig(
 ): { config: Record<string, unknown>; removed: string[] } {
   const config = structuredClone(user);
   liftLegacyObject(config);
+  // Lift the legacy keys in the defaults too: a section whose defaults sit
+  // under server: (pacing, compaction, …) is called by its lifted name in
+  // the cleaned user config and would otherwise look unknown.
+  const liftedDefaults = structuredClone(defaults);
+  liftLegacyObject(liftedDefaults);
   const removed: string[] = [];
 
   function walk(
@@ -358,7 +363,7 @@ export function pruneUnknownConfig(
     }
   }
 
-  walk(config, defaults, "");
+  walk(config, liftedDefaults, "");
   return { config, removed };
 }
 
@@ -426,7 +431,9 @@ export function cleanupConfigDocument(
       walk(path, (defNode as Record<string, unknown>)[key]);
     }
   }
-  walk([], defaults);
+  const liftedDefaults = structuredClone(defaults);
+  liftLegacyObject(liftedDefaults);
+  walk([], liftedDefaults);
   return removed;
 }
 

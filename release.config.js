@@ -56,7 +56,7 @@ export default {
       "@semantic-release/git",
       {
         message: "chore(release): publish ${nextRelease.version}\n\n${nextRelease.notes}\n\n[skip ci]",
-        assets: ["CHANGELOG.md", "package.json"]
+        assets: ["CHANGELOG.md", "package.json", "ha-addon/lumo-box/config.yaml"]
       }
     ],
     "./scripts/sr-github-release.js"

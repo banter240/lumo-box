@@ -1,6 +1,9 @@
 node_modules/
 dist/
 config.yaml
+
+# Home Assistant app manifest (the HA config schema, not a local box config)
+!ha-addon/lumo-box/config.yaml
 *.log
 .DS_Store
 sessions/

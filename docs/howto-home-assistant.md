@@ -231,9 +231,30 @@ lumo-box acts as an OpenAI compatible server, so we'll use an OpenAI integration
 | Installation      | Method                                                                          |
 | ----------------- | ------------------------------------------------------------------------------- |
 | Docker / Core     | [Configure OpenAI using an environment variable](#standard-openai-conversation) |
-| Home Assistant OS | [Configure Extended OpenAI Conversation](#extended-openai-conversation)         |
+| Home Assistant OS | [Configure the native LiteLLM integration](#litellm-integration)                |
 
-> **Note:** Extended OpenAI Conversation has its own custom tool support which hasn't been tested thoroughly with lumo-box. If you can set environment variables, the standard OpenAI integration is recommended.
+> **Note:** Home Assistant OS doesn't support setting environment variables for the standard OpenAI integration. Use the native **LiteLLM** integration, which takes a custom base URL and needs no custom component or HACS. [Extended OpenAI Conversation](#extended-openai-conversation) remains an alternative if you already have it or need its `ai_task.generate_data` support.
+
+---
+
+### LiteLLM integration
+
+Home Assistant ships the **LiteLLM** integration, which accepts any OpenAI-compatible base URL — no HACS, no custom component.
+
+#### Step 1: Add the integration
+
+1. Go to **Settings** > **Devices & Services**
+2. Click **Add Integration** and select **LiteLLM**
+3. Configure:
+   - **URL:** `http://YOUR_SERVER_IP:3003` (the integration appends `/v1`; use `:3004` if Home Assistant rejects the self-signed cert on 3003)
+   - **API Key:** Your lumo-box API key
+4. Click **Submit** — the box's model names (`lumo`, `lumo-max`, ...) appear in the model lists.
+
+#### Step 2: Add the conversation agent
+
+On the LiteLLM integration page, add a **Conversation agent** subentry with model `lumo` (or `lumo-max`) and device control **Assist**. Optionally add an **AI task evaluation** subentry. Leave speech-to-text and text-to-speech out — lumo-box has no audio endpoints.
+
+The LiteLLM AI task covers `ai_task.evaluate` (typed questions). For `ai_task.generate_data` (the "Suggest" button, structured data in automations), use Extended OpenAI Conversation below.
 
 ![OpenAI integrations in Home Assistant](images/ha-openai-integrations.png)
 
@@ -273,7 +294,7 @@ If you see an error, check that:
 
 ### Extended OpenAI Conversation
 
-Home Assistant OS doesn't support setting environment variables, so we use the [Extended OpenAI Conversation](https://github.com/jekalmin/extended_openai_conversation) integration which allows configuring a custom base URL directly.
+An alternative to LiteLLM: [Extended OpenAI Conversation](https://github.com/jekalmin/extended_openai_conversation) is a HACS custom component with a custom base URL, and it provides `ai_task.generate_data`.
 
 #### Step 1: Install HACS (if not already installed)
 

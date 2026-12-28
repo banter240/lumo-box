@@ -1,0 +1,29 @@
+name: Lumo-Box
+description: Proton Lumo as an OpenAI-compatible API for Home Assistant Assist
+version: "1.2.0-dev.6"
+slug: lumo_box
+url: https://github.com/banter240/lumo-box/tree/dev/ha-addon/lumo-box
+arch:
+  - amd64
+  - aarch64
+startup: application
+init: false
+ports:
+  3003/tcp: 3003
+  3004/tcp: 3004
+ports_description:
+  3003/tcp: "Web UI and API (https, self-signed certificate)"
+  3004/tcp: "Plain-HTTP API endpoint for Home Assistant"
+map:
+  - type: homeassistant_config
+    read_only: false
+ingress: true
+ingress_port: 8099
+panel_title: "Lumo-Box"
+panel_icon: mdi:cat
+panel_admin: true
+watchdog: "http://[HOST]:[PORT:3004]/health"
+options:
+  apiKey: ""
+schema:
+  apiKey: password
