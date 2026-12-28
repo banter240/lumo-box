@@ -347,6 +347,39 @@ describe("registry policy routing", () => {
     expect(reg.manifests().every((m) => m.enabled === false)).toBe(true);
   });
 
+  it("autoApprove bypasses ask policies but not disable", async () => {
+    const asked: ApprovalRequest[] = [];
+    const askedReg = registry((request) => asked.push(request), {
+      bashPolicy: "ask",
+    });
+    // No autoApprove: policy ask routes through the approval gate (times out).
+    await expectConnectorError(
+      askedReg.invoke("bash", "run", { command: "echo x" }),
+      "denied",
+    );
+    expect(asked).toHaveLength(1);
+    // Unattended run: ask is granted up front, never prompted.
+    const result = (await askedReg.invoke(
+      "bash",
+      "run",
+      { command: "echo x" },
+      { autoApprove: true },
+    )) as { toolName: string };
+    expect(result.toolName).toBe("run");
+    expect(asked).toHaveLength(1);
+    // Disable policy still blocks even with autoApprove.
+    const disabledWrite = registry(undefined, { write: "disable" });
+    await expectConnectorError(
+      disabledWrite.invoke(
+        "filesystem",
+        "fs_write",
+        { path: "x.txt", content: "x" },
+        { autoApprove: true },
+      ),
+      "denied",
+    );
+  });
+
   it("disabled connectors refuse invocation even with a good tool name", async () => {
     const reg = registry(undefined, { filesystemEnabled: false });
     await expectConnectorError(

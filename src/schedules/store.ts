@@ -11,6 +11,7 @@ import type {
   ScheduleDefinition,
   ScheduleRun,
   ScheduleRunStatus,
+  ScheduleTaskFields,
   StoredSchedule,
 } from "./types.js";
 
@@ -52,11 +53,13 @@ export class ScheduleStore {
     return this.data.schedules.find((s) => s.id === scheduleId);
   }
 
-  /** Insert or update; a timing change bumps timingRevision. */
-  put(def: ScheduleDefinition): StoredSchedule {
+  /** Insert or update; a timing change bumps timingRevision. Task fields
+   *  absent from the incoming definition keep their stored values. */
+  put(def: ScheduleDefinition & Partial<ScheduleTaskFields>): StoredSchedule {
     const existing = this.get(def.id);
     const next: StoredSchedule = existing
       ? {
+          ...existing,
           ...def,
           createdAt: existing.createdAt,
           timingRevision:

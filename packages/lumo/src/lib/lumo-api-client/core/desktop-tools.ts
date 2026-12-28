@@ -28,3 +28,34 @@ export function createDesktopClientToolExecutor(): ClientToolExecutor {
       })),
   };
 }
+
+// Schedule scoping consumers in vendored services/schedules/restrictedTools.ts
+// import these from this shim; the headless box has no desktop bridge, so tool
+// search names are never advertised and scoped tools stay connector-only.
+export const DESKTOP_TOOL_SEARCH_TOOLS = [
+  "tool_search__search_tools",
+  "tool_search__call_tool",
+];
+
+export function supportsDesktopScheduleScopedTools(): boolean {
+  return false;
+}
+
+/** Manifest shape consumed by restrictScheduleTools (subset of upstream). */
+export type DesktopConnector = {
+  id: string;
+  display_name?: string;
+  enabled?: boolean;
+  read_only?: boolean;
+  readiness?: { state: "ready" } | { state: "blocked"; reason: string };
+  status?:
+    | { state: "ready" }
+    | { state: "warning"; error: string }
+    | { state: "not_ready"; reason: string };
+  tools?: {
+    name: string;
+    title?: string;
+    description?: string;
+    read_only?: boolean;
+  }[];
+};

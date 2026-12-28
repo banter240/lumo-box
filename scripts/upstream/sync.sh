@@ -168,6 +168,7 @@ LUMO_FILES=(
     services/reconcileProjectSearchIndex.ts
     services/removeIndexedContentForSpace.ts
     services/schedules/types.ts
+    services/schedules/restrictedTools.ts
     types/documents.ts
     util/conversationTitle.ts
     util/dictationLanguages.ts

@@ -26,6 +26,47 @@ export interface ConnectorManifest {
   tools: ConnectorTool[];
 }
 
+/**
+ * Manifest in the desktop bridge's readiness/status vocabulary, shared by
+ * get_tool_registry and schedule tool scoping so both describe it the same way.
+ */
+export function upstreamConnectorManifest(m: ConnectorManifest): {
+  id: string;
+  display_name: string;
+  version: string;
+  enabled: boolean;
+  readiness: { state: "ready" } | { state: "blocked"; reason: string };
+  status:
+    | { state: "ready" }
+    | { state: "warning"; error: string }
+    | { state: "not_ready"; reason: string };
+  tools: ConnectorTool[];
+} {
+  return {
+    id: m.id,
+    display_name: m.display_name,
+    version: m.version,
+    enabled: m.enabled,
+    readiness:
+      m.readiness.state === "ready"
+        ? { state: "ready" }
+        : {
+            state: "blocked",
+            reason: m.readiness.detail ?? m.readiness.state,
+          },
+    status:
+      m.status.state === "ready"
+        ? { state: "ready" }
+        : m.status.state === "error"
+          ? { state: "warning", error: m.status.detail ?? m.status.state }
+          : {
+              state: "not_ready",
+              reason: m.status.detail ?? m.status.state,
+            },
+    tools: m.tools,
+  };
+}
+
 export class ConnectorError extends Error {
   constructor(
     message: string,

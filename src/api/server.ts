@@ -67,7 +67,7 @@ import type { QuotaTracker } from "../auth/accounts/quota-tracker.js";
 import { readManifest } from "../auth/accounts/manifest.js";
 import { EVT_ACCOUNT_SWITCHED } from "../webapp/bridge-constants.js";
 import type { ScheduleRunner } from "../schedules/coordinator.js";
-import type { StoredSchedule } from "../schedules/types.js";
+import { runScheduleChat } from "../schedules/runner.js";
 import { setGitRestartHook, startUpdateChecker } from "../app/updates.js";
 import { EndpointDependencies, RequestAccountResolution } from "./types.js";
 import { RequestQueue } from "./queue.js";
@@ -403,8 +403,8 @@ export class APIServer {
       }),
     );
 
-    // Scheduled runs go through the plain completion path: no custom-tool
-    // world, no native tools — deterministic output for the Schedules UI.
+    // Scheduled runs: without attached connectors a plain completion (no
+    // native tools); with connectors, the scoped tool loop in the runner.
     const scheduleRunner: ScheduleRunner | undefined = (() => {
       if (!safeConfig(() => getWebappConfig().schedules.enabled, false)) {
         return undefined;
@@ -413,20 +413,13 @@ export class APIServer {
         if (!this.app.isAuthenticated()) {
           throw new Error("Not authenticated — log in at /auth first");
         }
-        // prompt is a documented lumo_box extension on the stored record; the
-        // desktop wire contract never carries it.
-        const prompt = (
-          schedule as StoredSchedule & { prompt?: string }
-        ).prompt?.trim();
-        if (!prompt) {
-          throw new Error("Schedule has no prompt text");
-        }
-        const client = this.app.getLumoClient();
-        const result = await client.chat(prompt, undefined, {
-          useNativeTools: false,
-          requestTitle: false,
-        });
-        return result.message.content;
+        // Prompt and task fields live on the stored record; the desktop wire
+        // contract carries timing only.
+        return runScheduleChat(
+          this.app.getLumoClient(),
+          schedule,
+          this.bridgeRegistry?.(),
+        );
       };
     })();
 

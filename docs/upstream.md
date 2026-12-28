@@ -101,7 +101,7 @@ src/
 
 ## Current State
 
-- **100 files** synced from `applications/lumo/src/app/` (`LUMO_FILES`); all but the
+- **101 files** synced from `applications/lumo/src/app/` (`LUMO_FILES`); all but the
   handful listed under Patched Files below are upstream-verbatim
 - **34 moved files** synced from `packages/lumo-api-client/` via the `PKG_FILE_MAP` in `sync.sh`
   (mapped to `packages/lumo/src/lib/lumo-api-client/…` and `packages/lumo/src/keys.ts` / `types-api.ts`,

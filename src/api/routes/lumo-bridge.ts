@@ -29,9 +29,9 @@ import { setSSEHeaders } from "./shared.js";
 import { ConnectorRegistry } from "../../connectors/registry.js";
 import { SkillCache } from "../../skills/skill-cache.js";
 import { skillAccountScope } from "../../skills/account-scope.js";
-import type {
-  ApprovalRequest,
-  ConnectorManifest,
+import {
+  upstreamConnectorManifest,
+  type ApprovalRequest,
 } from "../../connectors/types.js";
 import type { ConnectorsConfig } from "../../app/config.js";
 import {
@@ -187,25 +187,6 @@ function approvalRequestPayload(
     tool_name: request.toolName,
     input: request.input,
     conversation_id: request.conversationId ?? null,
-  };
-}
-
-/** Upstream ConnectorManifest readiness/status vocab differs from ours. */
-function upstreamManifest(m: ConnectorManifest): Record<string, unknown> {
-  return {
-    id: m.id,
-    display_name: m.display_name,
-    version: m.version,
-    readiness:
-      m.readiness.state === "ready"
-        ? { state: "ready" }
-        : { state: "blocked", reason: m.readiness.detail ?? "setup" },
-    status:
-      m.status.state === "ready"
-        ? { state: "ready" }
-        : { state: "not_ready", reason: m.status.detail ?? "setup" },
-    enabled: m.enabled,
-    tools: m.tools,
   };
 }
 
@@ -418,7 +399,8 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       ctx: { isLocal: boolean },
     ) => unknown | Promise<unknown>
   > = {
-    get_tool_registry: () => bridge.sync().manifests().map(upstreamManifest),
+    get_tool_registry: () =>
+      bridge.sync().manifests().map(upstreamConnectorManifest),
     get_builtin_tools: () => [],
     get_desktop_feature_flags: () => ({ experimentalConnectors: false }),
     set_desktop_feature_flags: () => ({}),
@@ -695,9 +677,7 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
       try {
         dirents = readdirSync(abs, { withFileTypes: true });
       } catch (error) {
-        throw new Error(
-          `Cannot read ${abs}: ${errorMessage(error)}`,
-        );
+        throw new Error(`Cannot read ${abs}: ${errorMessage(error)}`);
       }
       const entries = dirents
         .filter((d) => d.isDirectory() && !d.name.startsWith("."))

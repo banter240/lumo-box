@@ -1,0 +1,199 @@
+/**
+ * Vendored upstream restrictedTools.ts (packages/lumo/src/services/schedules)
+ * over a fake ClientToolExecutor: same cases as upstream
+ * restrictedTools.test.ts, minus the desktop-only tool-search branch
+ * (supportsDesktopScheduleScopedTools() is false in the headless box).
+ */
+
+import { describe, it, expect, vi } from "vitest";
+import type {
+  ClientToolExecutor,
+  ClientToolResult,
+  PendingClientToolCall,
+} from "@lumo/lib/lumo-api-client/core/client-tools.js";
+import type { DesktopConnector } from "@lumo/lib/lumo-api-client/core/desktop-tools.js";
+import { restrictScheduleTools } from "@lumo/services/schedules/restrictedTools.js";
+
+function setup(readOnlyConnectorIds: string[] = []) {
+  const manifests: DesktopConnector[] = [
+    {
+      id: "calendar",
+      display_name: "Calendar",
+      enabled: true,
+      status: { state: "ready" },
+      tools: [{ name: "read" }],
+    },
+    {
+      id: "calendar__other",
+      display_name: "Other",
+      enabled: true,
+      status: { state: "ready" },
+      tools: [{ name: "write" }],
+    },
+  ];
+  const execute = vi.fn<
+    (calls: PendingClientToolCall[]) => Promise<ClientToolResult[]>
+  >(async () => [{ content: "ok" }]);
+  const base: ClientToolExecutor = {
+    getClientTools: async () =>
+      manifests
+        .flatMap((item) =>
+          (item.tools ?? []).map((tool) => `${item.id}__${tool.name}`),
+        )
+        .map((name) => ({
+          type: "function" as const,
+          function: { name, parameters: { type: "object", properties: {} } },
+        })),
+    canExecute: () => true,
+    normalizeCalls: (calls) =>
+      calls.map((call) => ({
+        ...call,
+        name: call.name === "alias" ? "calendar__other__write" : call.name,
+      })),
+    execute,
+  };
+  const guard = vi.fn();
+  return {
+    manifests,
+    execute,
+    guard,
+    tools: restrictScheduleTools(
+      base,
+      ["calendar"],
+      async () => manifests,
+      guard,
+      readOnlyConnectorIds,
+    ),
+  };
+}
+
+describe("restrictScheduleTools", () => {
+  it("advertises only exact tools attached to selected connectors", async () => {
+    const h = setup();
+    expect(
+      (await h.tools.getClientTools!()).map((i) => i.function.name),
+    ).toEqual(["calendar__read"]);
+    expect(h.tools.canExecute("calendar__other__write")).toBe(false);
+  });
+
+  it("prefix overlap and aliases cannot bypass execution restrictions", async () => {
+    const h = setup();
+    const results = await h.tools.execute([
+      { id: "1", name: "alias", arguments: "{}" },
+      { id: "2", name: "calendar__read", arguments: "{}" },
+    ]);
+    expect(results[0]!.is_error).toBe(true);
+    expect(h.execute).toHaveBeenCalledTimes(1);
+    expect(h.execute.mock.calls[0]![0]![0]!.name).toBe("calendar__read");
+  });
+
+  it("revoking a connector after advertisement blocks execution", async () => {
+    const h = setup();
+    await h.tools.getClientTools!();
+    h.manifests[0]!.enabled = false;
+    expect(
+      (
+        await h.tools.execute([
+          { id: "1", name: "calendar__read", arguments: "{}" },
+        ])
+      )[0]!.is_error,
+    ).toBe(true);
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+
+  it("expired session prevents connector dispatch", async () => {
+    const h = setup();
+    h.guard.mockImplementation(() => {
+      throw new DOMException("expired", "AbortError");
+    });
+    await expect(
+      h.tools.execute([{ id: "1", name: "calendar__read", arguments: "{}" }]),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+
+  it("an omitted enabled flag uses the manifest default of enabled", async () => {
+    const h = setup();
+    delete h.manifests[0]!.enabled;
+    expect(
+      (await h.tools.getClientTools!()).map((i) => i.function.name),
+    ).toEqual(["calendar__read"]);
+    await h.tools.execute([
+      { id: "1", name: "calendar__read", arguments: "{}" },
+    ]);
+    expect(h.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("a connector becoming blocked prevents dispatch after advertisement", async () => {
+    const h = setup();
+    await h.tools.getClientTools!();
+    h.manifests[0]!.readiness = { state: "blocked", reason: "Setup required" };
+    expect(
+      (
+        await h.tools.execute([
+          { id: "1", name: "calendar__read", arguments: "{}" },
+        ])
+      )[0]!.is_error,
+    ).toBe(true);
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+
+  it("read-only schedules advertise and execute only tools classified as reads", async () => {
+    const h = setup(["calendar"]);
+    h.manifests[0]!.tools = [
+      { name: "read", read_only: true },
+      { name: "write", read_only: false },
+      { name: "unknown" },
+    ];
+    expect(
+      (await h.tools.getClientTools!()).map((i) => i.function.name),
+    ).toEqual(["calendar__read"]);
+    const results = await h.tools.execute(
+      ["write", "unknown", "read"].map((name) => ({
+        id: name,
+        name: `calendar__${name}`,
+        arguments: "{}",
+      })),
+    );
+    expect(results.map((r) => r.is_error === true)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(h.execute).toHaveBeenCalledTimes(1);
+    h.manifests[0]!.tools[0]!.read_only = false;
+    expect(
+      (
+        await h.tools.execute([
+          { id: "read", name: "calendar__read", arguments: "{}" },
+        ])
+      )[0]!.is_error,
+    ).toBe(true);
+    expect(h.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("unrestricted schedules keep write tools and tools without classification", async () => {
+    const h = setup();
+    h.manifests[0]!.tools = [
+      { name: "write", read_only: false },
+      { name: "unknown" },
+    ];
+    expect(
+      (await h.tools.getClientTools!()).map((i) => i.function.name),
+    ).toEqual(["calendar__write", "calendar__unknown"]);
+  });
+
+  it("connector-level read-only restrictions are respected even by unrestricted schedules", async () => {
+    const h = setup();
+    h.manifests[0]!.read_only = true;
+    expect(await h.tools.getClientTools!()).toEqual([]);
+    expect(
+      (
+        await h.tools.execute([
+          { id: "read", name: "calendar__read", arguments: "{}" },
+        ])
+      )[0]!.is_error,
+    ).toBe(true);
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+});

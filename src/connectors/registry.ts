@@ -263,6 +263,10 @@ export class ConnectorRegistry {
       /** The namespaced tool list offered the model included tools from
        * unvetted (hand-added) MCP servers (desktop offers_unvetted_tools). */
       offeredUnvetted?: boolean;
+      /** Unattended run (scheduled task, upstream task.autoApprove): there is
+       * no approval UI to answer "ask" policies or exposure asks. Still bound
+       * by "disable" policies and exposure refusals. */
+      autoApprove?: boolean;
     },
   ): Promise<unknown> {
     const backend = this.backends.find((b) => b.id === connectorId);
@@ -313,8 +317,11 @@ export class ConnectorRegistry {
       );
     }
     const exposureAsk = exposure?.startsWith("ask:") ?? false;
+    // Unattended scheduled runs pass autoApprove=true: nobody is watching an
+    // approval prompt, so asks are granted up front (disable/refuse still hold).
+    const autoApprove = context?.autoApprove === true;
 
-    if (policy === "ask" || exposureAsk) {
+    if ((policy === "ask" || exposureAsk) && !autoApprove) {
       // A prior "Always allow" settles asks for the
       // connector+tool pair without prompting again — session pin first,
       // then the persisted, fingerprint-checked one (which lapses when an

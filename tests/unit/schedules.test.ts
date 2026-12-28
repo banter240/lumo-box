@@ -324,3 +324,326 @@ describe("ScheduleCoordinator", () => {
     expect(run.error).toContain("boom");
   });
 });
+
+describe("ScheduleStore task fields", () => {
+  it("round-trips task fields through the file", () => {
+    const file = join(dir, "store-task.json");
+    const a = new ScheduleStore(file);
+    a.put({
+      ...def({
+        id: "t1",
+        timing: { kind: "once", at: "2026-12-01T00:00:00Z" },
+      }),
+      prompt: "summarize the inbox",
+      name: "Inbox digest",
+      notifyOnComplete: true,
+      connectorIds: ["mail"],
+      readOnlyConnectorIds: ["calendar"],
+      autoApprove: false,
+      modelTier: "lumo-max",
+      enableReasoning: true,
+    });
+    const reloaded = new ScheduleStore(file).get("t1");
+    expect(reloaded).toMatchObject({
+      prompt: "summarize the inbox",
+      name: "Inbox digest",
+      notifyOnComplete: true,
+      connectorIds: ["mail"],
+      readOnlyConnectorIds: ["calendar"],
+      autoApprove: false,
+      modelTier: "lumo-max",
+      enableReasoning: true,
+    });
+  });
+
+  it("keeps stored task fields when a replace omits them", () => {
+    const store = new ScheduleStore(join(dir, "store-task-keep.json"));
+    store.put({
+      ...def({
+        id: "t2",
+        timing: { kind: "once", at: "2026-12-01T00:00:00Z" },
+      }),
+      prompt: "keep me",
+      connectorIds: ["mail"],
+      modelTier: "lumo-lite",
+    });
+    store.put(
+      def({ id: "t2", timing: { kind: "once", at: "2026-12-02T00:00:00Z" } }),
+    );
+    const kept = store.get("t2")!;
+    expect(kept.prompt).toBe("keep me");
+    expect(kept.connectorIds).toEqual(["mail"]);
+    expect(kept.modelTier).toBe("lumo-lite");
+  });
+});
+
+describe("schedule runner task resolution", () => {
+  it("resolves the trimmed task prompt and fails without one", async () => {
+    const { resolveSchedulePrompt } =
+      await import("../../src/schedules/runner.js");
+    const base = {
+      ...def({ id: "r1" }),
+      createdAt: 0,
+      prompt: "  do the thing  ",
+    };
+    expect(resolveSchedulePrompt(base)).toBe("do the thing");
+    expect(() =>
+      resolveSchedulePrompt({ ...def({ id: "r2" }), createdAt: 0 }),
+    ).toThrow("Schedule has no prompt text");
+  });
+
+  it("passes task modelTier and reasoning through to chat options", async () => {
+    const { scheduleChatOptions } =
+      await import("../../src/schedules/runner.js");
+    const base = { ...def({ id: "r3" }), createdAt: 0 };
+    // Absent task fields: exactly the plain-completion options.
+    expect(scheduleChatOptions(base)).toEqual({
+      useNativeTools: false,
+      requestTitle: false,
+    });
+    expect(
+      scheduleChatOptions({
+        ...base,
+        modelTier: "lumo-max",
+        enableReasoning: true,
+      }),
+    ).toEqual({
+      useNativeTools: false,
+      requestTitle: false,
+      modelTier: "lumo-max",
+      enableReasoning: true,
+    });
+  });
+});
+
+describe("runScheduleChat tool loop", () => {
+  type FakeChat = {
+    calls: Array<{ turns: unknown[]; options: Record<string, unknown> }>;
+    chat: ReturnType<typeof vi.fn>;
+    chatWithHistory: ReturnType<typeof vi.fn>;
+  };
+  function fakeClient(responses: Array<Record<string, unknown>>) {
+    const fake: FakeChat = {
+      calls: [],
+      chat: vi.fn(
+        async () => responses.shift() ?? { message: { content: "" } },
+      ),
+      chatWithHistory: vi.fn(async (turns, _onChunk, options) => {
+        fake.calls.push({ turns: [...turns], options: options ?? {} });
+        return responses.shift() ?? { message: { content: "" } };
+      }),
+    };
+    return fake;
+  }
+
+  function scheduleWith(
+    over: Record<string, unknown> = {},
+  ): import("../../src/schedules/types.js").StoredSchedule {
+    return {
+      ...def({ id: "rs1" }),
+      createdAt: 0,
+      prompt: "summarise mail",
+      ...over,
+    } as import("../../src/schedules/types.js").StoredSchedule;
+  }
+
+  function fakeRegistry() {
+    const invoke = vi.fn(
+      async (
+        connectorId: string,
+        toolName: string,
+        input: unknown,
+        _context?: { autoApprove?: boolean },
+      ) => ({
+        connectorId,
+        toolName,
+        input,
+      }),
+    );
+    const registry = {
+      manifests: () => [
+        {
+          id: "mail",
+          display_name: "Mail",
+          version: "1.0.0",
+          readiness: { state: "ready" },
+          status: { state: "ready" },
+          enabled: true,
+          tools: [
+            {
+              name: "search",
+              description: "search mail",
+              input_schema: { type: "object" },
+            },
+            {
+              name: "send",
+              description: "send mail",
+              input_schema: { type: "object" },
+            },
+          ],
+        },
+        {
+          id: "calendar",
+          display_name: "Calendar",
+          version: "1.0.0",
+          readiness: { state: "ready" },
+          status: { state: "ready" },
+          enabled: true,
+          tools: [
+            {
+              name: "read",
+              description: "read",
+              input_schema: { type: "object" },
+            },
+          ],
+        },
+      ],
+      namespacedTools: () => [
+        {
+          name: "mail__search",
+          description: "search mail",
+          parameters: { type: "object" },
+        },
+        {
+          name: "mail__send",
+          description: "send mail",
+          parameters: { type: "object" },
+        },
+        {
+          name: "calendar__read",
+          description: "read",
+          parameters: { type: "object" },
+        },
+      ],
+      invoke,
+    };
+    return { registry: registry as never, invoke };
+  }
+
+  it("keeps the plain single-shot path without connectors or registry", async () => {
+    const { runScheduleChat } = await import("../../src/schedules/runner.js");
+    const client = fakeClient([{ message: { content: "plain answer" } }]);
+    expect(await runScheduleChat(client as never, scheduleWith())).toBe(
+      "plain answer",
+    );
+    expect(client.chat).toHaveBeenCalledTimes(1);
+    expect(client.chatWithHistory).not.toHaveBeenCalled();
+    expect(client.chat.mock.calls[0]![2]).toEqual({
+      useNativeTools: false,
+      requestTitle: false,
+    });
+    // connectorIds present but no registry: still the plain path.
+    const client2 = fakeClient([{ message: { content: "plain answer" } }]);
+    expect(
+      await runScheduleChat(
+        client2 as never,
+        scheduleWith({ connectorIds: ["mail"] }),
+        undefined,
+      ),
+    ).toBe("plain answer");
+    expect(client2.chatWithHistory).not.toHaveBeenCalled();
+  });
+
+  it("executes allowed calls and feeds ToolCall/ToolResult turns back", async () => {
+    const { runScheduleChat } = await import("../../src/schedules/runner.js");
+    const { registry, invoke } = fakeRegistry();
+    const client = fakeClient([
+      {
+        message: { content: "" },
+        clientToolCalls: [
+          { name: "mail__search", arguments: { query: "inbox" } },
+        ],
+      },
+      { message: { content: "done" }, clientToolCalls: [] },
+    ]);
+    const out = await runScheduleChat(
+      client as never,
+      scheduleWith({ connectorIds: ["mail"], autoApprove: true }),
+      registry,
+    );
+    expect(out).toBe("done");
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls[0]![0]).toBe("mail");
+    expect(invoke.mock.calls[0]![1]).toBe("search");
+    expect(invoke.mock.calls[0]![2]).toEqual({ query: "inbox" });
+    expect(invoke.mock.calls[0]![3]).toEqual({ autoApprove: true });
+    expect(client.chatWithHistory).toHaveBeenCalledTimes(2);
+    const firstOptions = client.calls[0]!.options as {
+      clientTools?: Array<{ function: { name: string } }>;
+      useNativeTools?: boolean;
+    };
+    // Only the attached connector's tools are advertised.
+    expect(firstOptions.clientTools!.map((t) => t.function.name)).toEqual([
+      "mail__search",
+      "mail__send",
+    ]);
+    expect(firstOptions.useNativeTools).toBe(false);
+    const secondTurns = client.calls[1]!.turns as Array<{
+      role: string;
+      content?: string;
+    }>;
+    expect(secondTurns.map((t) => t.role)).toEqual([
+      "user",
+      "tool_call",
+      "tool_result",
+    ]);
+    expect(JSON.parse(secondTurns[1]!.content!).name).toBe("mail__search");
+    expect(secondTurns[2]!.content).toContain("inbox");
+  });
+
+  it("a disallowed connector call never reaches registry.invoke", async () => {
+    const { runScheduleChat } = await import("../../src/schedules/runner.js");
+    const { registry, invoke } = fakeRegistry();
+    const client = fakeClient([
+      {
+        message: { content: "" },
+        clientToolCalls: [
+          { name: "calendar__read", arguments: {} },
+          { name: "mail__search", arguments: {} },
+        ],
+      },
+      { message: { content: "final" } },
+    ]);
+    const out = await runScheduleChat(
+      client as never,
+      scheduleWith({ connectorIds: ["mail"] }),
+      registry,
+    );
+    expect(out).toBe("final");
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls[0]![0]).toBe("mail");
+    const turns = client.calls[1]!.turns as Array<{
+      role: string;
+      content?: string;
+    }>;
+    const results = turns.filter((t) => t.role === "tool_result");
+    expect(results).toHaveLength(2);
+    expect(results[0]!.content).toContain("not attached");
+    const callNames = turns
+      .filter((t) => t.role === "tool_call")
+      .map((t) => JSON.parse(t.content!).name);
+    expect(callNames).toEqual(["calendar__read", "mail__search"]);
+  });
+
+  it("stops at the round cap and returns the last message", async () => {
+    const { runScheduleChat, MAX_SCHEDULE_TOOL_ROUNDS } =
+      await import("../../src/schedules/runner.js");
+    const { registry, invoke } = fakeRegistry();
+    const looping = () => ({
+      message: { content: "" },
+      clientToolCalls: [{ name: "mail__search", arguments: {} }],
+    });
+    const client = fakeClient(
+      Array.from({ length: MAX_SCHEDULE_TOOL_ROUNDS + 3 }, looping),
+    );
+    await runScheduleChat(
+      client as never,
+      scheduleWith({ connectorIds: ["mail"] }),
+      registry,
+    );
+    expect(invoke).toHaveBeenCalledTimes(MAX_SCHEDULE_TOOL_ROUNDS);
+    expect(client.chatWithHistory).toHaveBeenCalledTimes(
+      MAX_SCHEDULE_TOOL_ROUNDS + 1,
+    );
+  });
+});

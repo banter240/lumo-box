@@ -18,6 +18,7 @@ import {
   generateCallId,
 } from "../api/tools/call-id.js";
 import type { FunctionTool } from "../proton/chat-completions-body.js";
+import { registryClientTools } from "../connectors/openai-tools.js";
 import type { MessageForStore } from "../conversations/types.js";
 import { Role } from "../lumo-client/index.js";
 
@@ -110,14 +111,5 @@ export async function runCliToolCalls(
 export function cliClientTools(registry: ConnectorRegistry): {
   tools: FunctionTool[];
 } {
-  return {
-    tools: registry.namespacedTools().map((t) => ({
-      type: "function" as const,
-      function: {
-        name: t.name,
-        description: t.description,
-        parameters: t.parameters as FunctionTool["function"]["parameters"],
-      },
-    })),
-  };
+  return { tools: registryClientTools(registry) };
 }
