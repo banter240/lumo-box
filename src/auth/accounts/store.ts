@@ -33,10 +33,7 @@ import {
   resolveServingMap,
   type ServingMap,
 } from "./serving.js";
-import {
-  readJsonFile,
-  writeJsonFileAtomic,
-} from "../../app/json-file.js";
+import { readJsonFile, writeJsonFileAtomic } from "../../app/json-file.js";
 import {
   emptyPrefsFile,
   prefsKeysFor,
@@ -85,6 +82,30 @@ export class MaxAccountsError extends Error {
 /** Derive the account id: userKeys[0].ID when present, else uid. */
 export function accountIdFromTokens(tokens: StoredTokens): string {
   return sanitizeAccountId(tokens.userKeys?.[0]?.ID ?? tokens.uid);
+}
+
+/** Identities a set of tokens proves: Proton UserID, EVERY PGP key id the
+ * login returned (a re-login can add a new primary key, so only the first
+ * is not enough) and the session uid. */
+export function tokenIdentities(tokens: StoredTokens): Set<string> {
+  const ids = [
+    tokens.protonUserId,
+    ...(tokens.userKeys ?? []).map((k) => k.ID),
+    tokens.uid,
+  ];
+  return new Set(
+    ids.filter((v): v is string => typeof v === "string" && v.length > 0),
+  );
+}
+
+/** Narrow a manifest entry to identities it can prove on its own. */
+function entryIdentities(entry: {
+  protonUserId?: string;
+  userId?: string;
+}): string[] {
+  return [entry.protonUserId, entry.userId].filter(
+    (v): v is string => typeof v === "string" && v.length > 0,
+  );
 }
 
 /**
@@ -290,7 +311,9 @@ export class AccountStore {
   /** Persist an account's current prefs under every hashed identity it
    * carries, so a later re-add (or re-login after a tombstone) restores
    * them even when only one identity is known at that point. */
-  private rememberPrefs(entry: AccountMeta & { uid?: string; userKeys?: { ID?: string }[] }): void {
+  private rememberPrefs(
+    entry: AccountMeta & { uid?: string; userKeys?: { ID?: string }[] },
+  ): void {
     const keys = prefsKeysFor(entry);
     if (!keys.length) return;
     const file = this.readPrefsFile();
@@ -461,8 +484,8 @@ export class AccountStore {
       candidate !== entry.id &&
       manifest.accounts.some((a) => a.id === candidate && !isDeadAccount(a));
     const nextAlive =
-      manifest.accounts.find((a) => a.id !== entry.id && !isDeadAccount(a))?.id ??
-      null;
+      manifest.accounts.find((a) => a.id !== entry.id && !isDeadAccount(a))
+        ?.id ?? null;
     if (manifest.activeId === entry.id) manifest.activeId = nextAlive;
     if (manifest.activeId && !isAlive(manifest.activeId)) {
       manifest.activeId = nextAlive;
@@ -482,7 +505,10 @@ export class AccountStore {
       if (!manifest || !entry) return;
       this.tombstoneEntry(manifest, entry, reason);
       writeManifest(this.paths.manifestPath, manifest);
-      logger.warn({ accountId: id, activeId: manifest.activeId }, "Account marked dead");
+      logger.warn(
+        { accountId: id, activeId: manifest.activeId },
+        "Account marked dead",
+      );
     });
   }
 
@@ -507,9 +533,7 @@ export class AccountStore {
     if (active && !isDeadAccount(active)) return active.id;
     // Dead or dangling active pointer: the first alive account is the
     // active one (a dead account never holds the home pointer).
-    return (
-      manifest.accounts.find((a) => !isDeadAccount(a))?.id ?? null
-    );
+    return manifest.accounts.find((a) => !isDeadAccount(a))?.id ?? null;
   }
 
   /** Fully derived serving map (absent/partial keys collapse to activeId —
@@ -547,11 +571,22 @@ export class AccountStore {
   ): Promise<SaveAccountResult> {
     return this.enqueue(async () => {
       await this.ensureMigrated();
+      const manifest = readManifest(this.paths.manifestPath) ?? emptyManifest();
       const id = reuseId
         ? sanitizeAccountId(reuseId)
         : accountIdFromTokens(tokens);
-      const manifest = readManifest(this.paths.manifestPath) ?? emptyManifest();
-      const existing = manifest.accounts.find((a) => a.id === id);
+      // A login is the same account when ANY identity matches (Proton
+      // UserID, any PGP key id, uid), not only when the derived directory
+      // id collides: Proton hands out a fresh primary key on re-login, which
+      // would otherwise land a second slot for the same account.
+      const matches = reuseId
+        ? manifest.accounts.filter((a) => a.id === id)
+        : manifest.accounts.filter(
+            (a) => a.id === id || this.tokenMatchesEntry(a, tokens),
+          );
+      const existing = this.pickIdentityOwner(matches, id);
+      const duplicates = matches.filter((a) => a !== existing);
+      const targetId = existing?.id ?? id;
 
       if (
         !existing &&
@@ -562,7 +597,7 @@ export class AccountStore {
       }
 
       if (!existing) {
-        const entry = this.manifestEntryFromTokens(id, tokens);
+        const entry = this.manifestEntryFromTokens(targetId, tokens);
         // Re-adding a previously removed account (same Proton identity):
         // restore label / floors / failover from the hashed prefs file.
         const saved = this.savedPrefsFor({
@@ -577,12 +612,15 @@ export class AccountStore {
         }
         manifest.accounts.push(entry);
         if (!manifest.activeId) {
-          manifest.activeId = id;
+          manifest.activeId = targetId;
         }
       } else {
         existing.method = tokens.method;
         existing.lastRefreshAt = tokens.extractedAt;
         if (tokens.protonUserId) existing.protonUserId = tokens.protonUserId;
+        if (!existing.userId && tokens.userKeys?.[0]?.ID) {
+          existing.userId = tokens.userKeys[0].ID;
+        }
         delete existing.lastRefreshFailure;
         // Re-login (upsert path): fresh tokens revive the account — the
         // dead tombstone and the dead-vault breaker reset IMMEDIATELY.
@@ -594,15 +632,169 @@ export class AccountStore {
         delete existing.breakerRetryAt;
       }
 
-      const slotPath = this.vaultPathFor(id);
+      // Identity-matched duplicates are the same Proton account (an older
+      // login whose derived id drifted from the current key id): fold them
+      // into the surviving entry and delete their slots so the roster never
+      // shows one account twice.
+      let folded = false;
+      for (const dup of duplicates) {
+        await this.foldIdentityDuplicate(manifest, existing!, dup);
+        folded = true;
+      }
+
+      const slotPath = this.vaultPathFor(targetId);
       await writeVault(slotPath, tokens, this.keyConfig());
       writeManifest(this.paths.manifestPath, manifest);
       logger.info(
-        { accountId: id, isNew: !existing, slotPath },
+        { accountId: targetId, isNew: !existing, folded, slotPath },
         "Account tokens saved",
       );
-      return { id, isNew: !existing };
+      return { id: targetId, isNew: !existing };
     });
+  }
+
+  /** True when the tokens prove an identity the entry carries. */
+  private tokenMatchesEntry(entry: AccountMeta, tokens: StoredTokens): boolean {
+    const ids = tokenIdentities(tokens);
+    return entryIdentities(entry).some((id) => ids.has(id));
+  }
+
+  /** Which of several identity matches keeps the entry: the default
+   * account, then a user-given label, then floors, then the id the login
+   * derives today, then the oldest slot. Metadata outranks the id so a
+   * re-login with a fresh key does not bury the labelled entry. */
+  private pickIdentityOwner<T extends AccountMeta>(
+    matches: T[],
+    preferredId: string,
+  ): T | undefined {
+    if (matches.length <= 1) return matches[0];
+    const score = (a: T): number =>
+      (a.primary ? 8 : 0) +
+      (a.label && a.label !== defaultLabelFor(a.id) ? 4 : 0) +
+      (a.floors ? 2 : 0) +
+      (a.id === preferredId ? 1 : 0);
+    return [...matches].sort(
+      (a, b) => score(b) - score(a) || a.createdAt.localeCompare(b.createdAt),
+    )[0];
+  }
+
+  /**
+   * Boot-time heal for duplicate entries of one Proton identity (a
+   * re-login that issued a new primary PGP key lands a second slot).
+   * Entries are grouped by every identity they carry — manifest
+   * fields plus the user keys inside their vault — and each group folds
+   * into one winner: the preferred entry keeps its label/floors/primary,
+   * the freshest login's tokens win; the loser's slot is deleted.
+   */
+  async reconcileIdentities(): Promise<string[]> {
+    return this.enqueue(async () => {
+      await this.ensureMigrated();
+      const manifest = readManifest(this.paths.manifestPath);
+      if (!manifest || manifest.accounts.length < 2) return [];
+
+      const identityOf = async (entry: AccountMeta): Promise<Set<string>> => {
+        const ids = new Set(entryIdentities(entry));
+        const tokens = await this.readVaultFor(entry.id).catch(() => null);
+        if (tokens) for (const id of tokenIdentities(tokens)) ids.add(id);
+        return ids;
+      };
+
+      const identities = await Promise.all(
+        manifest.accounts.map((entry) => identityOf(entry)),
+      );
+      // Group entries that share any identity (transitive via union-find).
+      const parent = manifest.accounts.map((_, i) => i);
+      const find = (i: number): number =>
+        parent[i] === i ? i : (parent[i] = find(parent[i]));
+      for (let i = 0; i < manifest.accounts.length; i++) {
+        for (let j = i + 1; j < manifest.accounts.length; j++) {
+          if ([...identities[i]].some((id) => identities[j].has(id))) {
+            parent[find(j)] = find(i);
+          }
+        }
+      }
+      const groups = new Map<number, AccountMeta[]>();
+      manifest.accounts.forEach((entry, i) => {
+        const root = find(i);
+        groups.set(root, [...(groups.get(root) ?? []), entry]);
+      });
+      const folded: string[] = [];
+      for (const group of groups.values()) {
+        if (group.length < 2) continue;
+        const winner = this.pickIdentityOwner(group, group[0].id)!;
+        // The winner's metadata survives; the freshest ALIVE login's tokens
+        // win. A dead winner does not outrank a live sibling's session.
+        const freshest = [...group].sort(
+          (a, b) =>
+            Number(isDeadAccount(a)) - Number(isDeadAccount(b)) ||
+            b.lastRefreshAt.localeCompare(a.lastRefreshAt),
+        )[0];
+        const winnerTokens = await this.readVaultFor(winner.id).catch(
+          () => null,
+        );
+        const freshTokens =
+          freshest === winner
+            ? null
+            : await this.readVaultFor(freshest.id).catch(() => null);
+        if (freshTokens && (!winnerTokens || isDeadAccount(winner))) {
+          await writeVault(
+            this.vaultPathFor(winner.id),
+            freshTokens,
+            this.keyConfig(),
+          );
+          if (!isDeadAccount(freshest)) {
+            delete winner.dead;
+            delete winner.deadAt;
+            delete winner.deadReason;
+          }
+        }
+        for (const loser of group.filter((a) => a !== winner)) {
+          await this.foldIdentityDuplicate(manifest, winner, loser);
+          folded.push(loser.id);
+        }
+      }
+      if (!folded.length) return [];
+      writeManifest(this.paths.manifestPath, manifest);
+      return folded;
+    });
+  }
+
+  /** Fold a duplicate slot into the entry that keeps one Proton identity:
+   * migrate the pointers and metadata the survivor lacks, then delete the
+   * duplicate's vault and directory. */
+  private async foldIdentityDuplicate(
+    manifest: AccountsManifest,
+    winner: AccountMeta,
+    loser: AccountMeta,
+  ): Promise<void> {
+    winner.floors ??= loser.floors;
+    winner.primary = winner.primary || loser.primary;
+    winner.plan ??= loser.plan;
+    winner.protonUserId ??= loser.protonUserId;
+    if (
+      winner.label === defaultLabelFor(winner.id) &&
+      loser.label !== defaultLabelFor(loser.id)
+    ) {
+      winner.label = loser.label;
+    }
+    manifest.accounts = manifest.accounts.filter((a) => a !== loser);
+    if (manifest.activeId === loser.id) manifest.activeId = winner.id;
+    if (manifest.serving) {
+      for (const bucket of QUOTA_BUCKETS) {
+        if (manifest.serving[bucket] === loser.id) {
+          manifest.serving[bucket] = winner.id;
+        }
+      }
+    }
+    await deleteVault(this.vaultPathFor(loser.id));
+    rmSync(join(this.paths.accountsDir, loser.id), {
+      recursive: true,
+      force: true,
+    });
+    logger.warn(
+      { accountId: loser.id, mergedInto: winner.id },
+      "Duplicate account slot folded into the same Proton identity",
+    );
   }
 
   async deleteAccount(id: string): Promise<void> {
@@ -732,7 +924,10 @@ export class AccountStore {
   }
 
   /** Set the Proton UserID on an account (manifest metadata only). */
-  async setAccountProtonUserId(id: string, protonUserId: string): Promise<void> {
+  async setAccountProtonUserId(
+    id: string,
+    protonUserId: string,
+  ): Promise<void> {
     await this.withManifestEntry(
       id,
       (entry) => {

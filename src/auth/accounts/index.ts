@@ -1,4 +1,3 @@
-
 export {
   AccountStore,
   MaxAccountsError,
@@ -25,6 +24,8 @@ export {
   type AccountMeta,
   type AccountsManifest,
 } from "./manifest.js";
+export { resolveBootSession, type BootSession } from "./boot.js";
+export { shouldActivateOnSignIn } from "./sign-in-activation.js";
 export { decideFailover, type FailoverDecision } from "./failover.js";
 export {
   setAccountSwitchBroadcaster,

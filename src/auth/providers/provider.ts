@@ -204,6 +204,23 @@ export class AuthProvider implements IAuthProvider {
   }
 
   async refresh(): Promise<void> {
+    // Another rotation (inactive-account refresh, pooled session, re-login)
+    // may have replaced the pair in the vault since this provider was
+    // constructed. Refreshing with our superseded refresh token is what
+    // Proton answers with 10013; adopt the vault's pair instead.
+    const onDisk = await readVault(
+      this.config.vaultPath,
+      this.config.keyConfig,
+    ).catch(() => null);
+    if (onDisk?.accessToken && onDisk.accessToken !== this.tokens.accessToken) {
+      this.tokens = onDisk;
+      logger.info(
+        { method: this.method },
+        "Token refresh: adopted the vault's newer tokens",
+      );
+      return;
+    }
+
     if (!canRefreshWithToken(this.tokens)) {
       throw new Error("No refresh token available");
     }

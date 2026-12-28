@@ -79,7 +79,7 @@ describe("auth page", () => {
     expect(body.success).toBe(true);
   });
 
-  it("binds Log out on the signed-in page and still signs out if Proton revoke throws", async () => {
+  it("has no Log out button on the signed-in page and still signs out if Proton revoke throws", async () => {
     const app = express();
     app.use(express.json());
     app.use(
@@ -101,8 +101,8 @@ describe("auth page", () => {
     try {
       const page = await fetch(`${baseUrl}/auth`);
       const html = await page.text();
-      expect(html).toContain('id="logout"');
-      expect(html).toContain("fetch('/auth/logout'");
+      expect(html).not.toContain('id="logout"');
+      expect(html).not.toContain("fetch('/auth/logout'");
       const res = await fetch(`${baseUrl}/auth/logout`, { method: "POST" });
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ success: true });
@@ -161,14 +161,18 @@ describe("auth page", () => {
     try {
       const page = await fetch(`${baseUrl}/auth`);
       const html = await page.text();
-      expect(html).toContain('class="accounts accounts-single');
-      // The binds ship inert handlers; assert rendered buttons, not
-      // handler strings.
+      // Solo renders the same board as multi-account, holding one account.
+      expect(html).toContain('class="accounts ab-root"');
       expect(html).not.toContain("addAccountBtn");
       expect(html).not.toContain("+ Add account");
       expect(html).not.toContain(">Use</button>");
-      expect(html).toContain('id="logout"');
-      expect(html).toContain('class="accounts accounts-single');
+      expect(html).not.toContain('id="logout"');
+      expect(html).toContain('data-act="rename"');
+      expect(html).toContain("ab-rank");
+      expect(html).toContain('<span class="acct-count">1 / 1</span>');
+      expect(html).toContain("ab-detail");
+      expect(html).toContain("data-burn-for");
+      expect(html).not.toContain("ab-burn-row");
     } finally {
       await closeServer(server);
     }

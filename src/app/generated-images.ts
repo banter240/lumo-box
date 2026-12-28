@@ -23,12 +23,8 @@ import {
   imagesDir,
   inferImageMimeType,
   IMAGE_EXT_BY_MIME,
+  safeImageId,
 } from "../proton/image-encryption.js";
-
-/** Sanitize the id so it can never traverse out of the images dir. */
-function safeId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9-]/g, "");
-}
 
 /**
  * Write a generated image's bytes into os.tmpdir()/lumo-box-images/.
@@ -38,7 +34,7 @@ export function persistGeneratedImage(
   imageId: string,
   base64: string,
 ): string | undefined {
-  const id = safeId(imageId);
+  const id = safeImageId(imageId);
   if (!id || !base64) return undefined;
 
   const ext = IMAGE_EXT_BY_MIME[inferImageMimeType(base64)] ?? "png";

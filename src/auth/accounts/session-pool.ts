@@ -21,7 +21,8 @@ import type { AccountStore } from "./store.js";
 import { LumoClient } from "../../lumo-client/index.js";
 import type { ProtonApi } from "../../lumo-client/types.js";
 import type { StoredTokens } from "../types.js";
-import type { SessionApi } from "./plans.js";
+import type { QuotaBucketName, SessionApi } from "./plans.js";
+import { boxBurnBuckets } from "./burn-ledger.js";
 
 interface PooledSession {
   accountId: string;
@@ -47,6 +48,12 @@ export interface SessionPoolDeps {
     limits: Record<string, number | null>,
   ) => void;
   markDepletedWithLocks: (accountId: string, bucket: string) => void;
+  /** Exact box burn: one completion this pooled client sent. */
+  recordBoxBurn: (
+    accountId: string,
+    buckets: QuotaBucketName[],
+    options?: { count?: number },
+  ) => void;
   probeAccountQuota: (
     accountId: string,
   ) => Promise<Record<string, number | null> | null>;
@@ -84,6 +91,7 @@ export class AccountSessionPool {
     const frozenAccountId = accountId;
     const client = new LumoClient(api as unknown as ProtonApi, {
       onUsage: (usage) => {
+        this.deps.recordBoxBurn(frozenAccountId, boxBurnBuckets(usage));
         if (!usage.remaining_limits) return;
         this.deps.observeQuota(frozenAccountId, usage.remaining_limits);
       },

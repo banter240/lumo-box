@@ -31,8 +31,8 @@ import {
 import {
   AccountStore,
   accountIdFromTokens,
-  chooseBootAccountId,
   accountStorePaths,
+  resolveBootSession,
   readManifest,
   isBreakerTripped,
   isBreakerCooldownElapsed,
@@ -72,6 +72,7 @@ import {
   type SessionApi,
 } from "../auth/accounts/plans.js";
 import { feedPlanCatalogTotals } from "../auth/accounts/quota-tracker.js";
+import { boxBurnBuckets } from "../auth/accounts/burn-ledger.js";
 import {
   isBucketServedBy,
   servingFromActive,
@@ -131,6 +132,7 @@ export class Application {
   private catalogFed = false;
   private cleanupFetchAdapter?: () => void;
   private onSessionInvalidCb?: () => void;
+  private onSessionRecoveredCb?: () => void;
   /** Server hook: re-activate a recovered account after a re-probe find. */
   onQuotaSwap?: (id: string) => Promise<void>;
   /** Server hook: a stored account's session was tombstoned (dead refresh
@@ -203,6 +205,11 @@ export class Application {
    * inactive-refresh rotation (their tokens age under load, faster than
    * the idle horizon). Collapses to activeId under account routing. */
   async isServingAccount(accountId: string): Promise<boolean> {
+    // The session's booted account is always serving: under bucket
+    // routing its id can sit in activeId with every pointer moved to
+    // another account, and the session's provider holds the tokens the
+    // inactive rotation would race.
+    if (accountId === this.activeAccountId) return true;
     const routing = getMultiAccountConfig().routing;
     const state = await this.getServingState();
     return MESSAGE_BUCKETS.some((b) =>
@@ -289,9 +296,7 @@ export class Application {
       if (!isRecoverableAuthError(error)) throw error;
       const refreshDead =
         isPermanentRefreshFailure(error) ||
-        isRefreshDeadMessage(
-          errorMessage(error),
-        );
+        isRefreshDeadMessage(errorMessage(error));
       if (refreshDead) {
         try {
           await deleteTokenCache(resolveDataPath(authConfig.vault.path));
@@ -326,7 +331,8 @@ export class Application {
     const manifest = safeReadManifest(manifestPath);
     if (manifest?.accounts?.length) {
       return manifest.accounts.some(
-        (a) => !isDeadAccount(a) && existsSync(join(accountsDir, a.id, "vault.enc")),
+        (a) =>
+          !isDeadAccount(a) && existsSync(join(accountsDir, a.id, "vault.enc")),
       );
     }
     return existsSync(resolveDataPath(authConfig.vault.path));
@@ -449,6 +455,42 @@ export class Application {
     this.onSessionInvalidCb = cb;
   }
 
+  /** Set callback for when another alive account took over after an
+   * invalidated session (called from APIServer after the new session is
+   * booted, so the routes follow the fresh AuthManager). */
+  setOnSessionRecovered(cb: () => void): void {
+    this.onSessionRecoveredCb = cb;
+  }
+
+  /** Tombstone the account whose session just died and, when another
+   * alive account remains, boot it — the end state a restart reaches.
+   * The server bindings are refreshed after the boot so /auth follows
+   * the new session instead of the dead manager. */
+  private async recoverAfterSessionInvalid(
+    deadAccountId: string,
+    reason?: string,
+  ): Promise<void> {
+    try {
+      await this.multiAccountStore().markDead(
+        deadAccountId,
+        reason ?? SESSION_EXPIRED_NOTICE,
+      );
+      logger.info(
+        { accountId: deadAccountId },
+        "Account marked dead (session invalid)",
+      );
+      const alive = await this.multiAccountStore().listAlive();
+      if (!alive.length) return;
+      await this.applyVaultAuth();
+      this.onSessionRecoveredCb?.();
+    } catch (error) {
+      logger.warn(
+        { error, accountId: deadAccountId },
+        "Could not mark the invalidated account dead",
+      );
+    }
+  }
+
   /** Set callback for when a stored account is tombstoned as dead. */
   setOnAccountDead(cb: (accountId: string) => void): void {
     this.accountDeadCb = cb;
@@ -508,34 +550,35 @@ export class Application {
       // choosing a target so a dead entry can neither block boot nor stay
       // routable — it remains on the board (with Relogin) until re-added.
       await store.pruneDeadAccounts();
+      // Duplicate slots for one Proton identity (a re-login with a new
+      // primary key lands a second entry) fold back into one.
+      await store.reconcileIdentities().catch((error) => {
+        logger.warn({ error }, "Account identity reconcile failed");
+      });
       const requestedId = this.pendingAccountId;
       this.pendingAccountId = undefined;
-      const targetId = chooseBootAccountId(
-        await store.listAlive(),
-        await store.getActiveAccountId(),
-        (id) => store.hasVault(id),
-        requestedId,
+      // A dead refresh token on the chosen slot must not strand the whole
+      // roster: the helper tombstones that account (it keeps its board row
+      // with Relogin) and boots the next alive one.
+      const boot = await resolveBootSession(
+        store,
+        (t, path) => AuthProvider.createFromTokens(t, path),
+        { requestedId },
       );
-      if (requestedId && targetId !== requestedId) {
-        logger.warn(
-          { requestedId, targetId },
-          "Requested account vault missing; falling back to the next readable slot",
-        );
-      }
-      if (targetId) {
-        if ((await store.getActiveAccountId()) !== targetId) {
-          await store.activate(targetId);
-        }
-        tokens = await store.readVaultFor(targetId);
-        vaultPath = store.vaultPathFor(targetId);
-        this.activeAccountId = targetId;
-        bootedSlotId = targetId;
+      if (boot) {
+        tokens = boot.tokens;
+        vaultPath = boot.vaultPath;
+        this.activeAccountId = boot.accountId;
+        bootedSlotId = boot.accountId;
+        this.authProvider = boot.provider;
       }
     }
 
-    this.authProvider = tokens
-      ? await AuthProvider.createFromTokens(tokens, vaultPath)
-      : await createAuthProvider();
+    if (!this.authProvider) {
+      this.authProvider = tokens
+        ? await AuthProvider.createFromTokens(tokens, vaultPath)
+        : await createAuthProvider();
+    }
 
     const autoRefreshConfig = authConfig.autoRefresh;
 
@@ -557,26 +600,7 @@ export class Application {
         // visible with a Relogin button. Re-logging in with the same
         // account (id match) clears the tombstone via saveAccount.
         if (deadAccountId) {
-          void this.multiAccountStore()
-            .markDead(deadAccountId, reason ?? SESSION_EXPIRED_NOTICE)
-            .then(async () => {
-              logger.info(
-                { accountId: deadAccountId },
-                "Account marked dead (session invalid)",
-              );
-              // Same end state a restart would reach: if another alive
-              // account remains, boot it instead of sitting logged out.
-              const alive = await this.multiAccountStore().listAlive();
-              if (alive.length) {
-                await this.applyVaultAuth();
-              }
-            })
-            .catch((error) => {
-              logger.warn(
-                { error, accountId: deadAccountId },
-                "Could not mark the invalidated account dead",
-              );
-            });
+          void this.recoverAfterSessionInvalid(deadAccountId, reason);
         }
       },
     });
@@ -603,6 +627,9 @@ export class Application {
         // Observe under the reserved pseudo-id when no manifest id
         // exists (single-account mode).
         const id = bootedAccountId ?? SINGLE_ACCOUNT_LEDGER_ID;
+        // Exact box-attributed burn: the usage chunk names the billed buckets,
+        // and this box routed the completion. No category → nothing recorded.
+        this.quotaTracker?.recordBoxBurn(id, boxBurnBuckets(usage));
         if (!usage.remaining_limits) return;
         this.observeQuota(id, usage.remaining_limits);
       },
@@ -1097,6 +1124,16 @@ export class Application {
     this.markDepletedWithLocks(accountId, bucket);
   }
 
+  /** Exact box-burn seam for the session pool (credits the account whose
+   * vault the pooled client runs on). */
+  recordBoxBurnPublic(
+    accountId: string,
+    buckets: QuotaBucketName[],
+    options?: { count?: number },
+  ): void {
+    this.quotaTracker?.recordBoxBurn(accountId, buckets, options);
+  }
+
   /** Stored-token SessionApi with 401 self-heal, public seam for the
    * session pool (same builder the probe pipeline uses). */
   sessionApiForStoredTokens(
@@ -1188,8 +1225,8 @@ export class Application {
    * auto-detection.
    */
   private async exploreEntitlements(): Promise<void> {
-   const store = this.multiAccountStore();
-   const metas = await store.listAlive().catch(() => []);
+    const store = this.multiAccountStore();
+    const metas = await store.listAlive().catch(() => []);
     for (const meta of metas) {
       try {
         const api = (await this.probeVaultAccount(meta.id, (api) =>

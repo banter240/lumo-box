@@ -12,6 +12,13 @@ import {
 } from "../../auth/accounts/plans.js";
 import { isDeadAccount, type AccountMeta } from "../../auth/accounts/index.js";
 import type { TrackerBucketView } from "../../auth/accounts/quota-tracker.js";
+import type { BurnSeriesView } from "../../auth/accounts/burn-ledger.js";
+import {
+  BURN_GRAPH_CSS,
+  MAX_BURN_ZOOM,
+  renderBurnGraph,
+  renderBurnGraphAll,
+} from "./burn-graph.js";
 
 /** Snapshot subset the board reads (same shape the /auth hook provides). */
 export interface BoardSnapshot {
@@ -19,6 +26,7 @@ export interface BoardSnapshot {
   checkError?: string | null;
   checkErrorAt?: number;
   buckets: Partial<Record<string, TrackerBucketView>>;
+  burn?: BurnSeriesView;
 }
 
 export interface AccountBoardOptions {
@@ -27,9 +35,19 @@ export interface AccountBoardOptions {
   maxAccounts: number;
   singleMode: boolean;
   showAddForm: boolean;
+  /** Nobody is signed in: rows stay visible (a dead account keeps its
+   * Relogin button) but session-bound actions are hidden. */
+  signedOut?: boolean;
   quota: ((id: string) => BoardSnapshot | null) | null;
   serving: Record<string, string | null> | null;
   routing: "account" | "bucket";
+}
+
+/** UID shown masked until the user clicks it: keeps shoulder-surfing and
+ * screenshots free of the account identifier without hiding it entirely. */
+export function maskUid(id: string): string {
+  if (id.length <= 4) return "••••";
+  return `${id.slice(0, 2)}${"•".repeat(Math.min(12, id.length - 4))}${id.slice(-2)}`;
 }
 
 export function boardBucketBar(
@@ -50,17 +68,14 @@ export function boardBucketBar(
   return `<span class="ab-q-cell"><b class="ab-rem ab-rem-${bucket}">${q.remaining}</b><span class="ab-mini${locked ? " ab-mini-locked" : ""}" title="${escapeHtml(title)}"><span class="ab-mini-fill ${cls}" style="width:${Math.max(0, Math.min(100, pct))}%"></span></span></span>`;
 }
 
-export function boardMiniBars(snap: BoardSnapshot | null): string {
-  if (!snap) return "";
-  return QUOTA_BUCKETS.map((b) => boardBucketBar(snap, b)).join(" ");
-}
-
 export function boardChecked(snap: BoardSnapshot | null): string {
   if (!snap) return `<span class="ab-dim">—</span>`;
   if (snap.checkError) {
     const triedAt = snap.checkErrorAt ?? 0;
     const tried =
-      triedAt > 0 ? ` Last try: ${new Date(triedAt).toLocaleString()}.` : " Last try: unknown.";
+      triedAt > 0
+        ? ` Last try: ${new Date(triedAt).toLocaleString()}.`
+        : " Last try: unknown.";
     return `<span class="ab-err" title="Last check failed.${escapeHtml(tried)}">✕ ${escapeHtml(snap.checkError.slice(0, 44))}</span>`;
   }
   const checkedAt = snap.checkedAt ?? 0;
@@ -93,15 +108,21 @@ function servingCell(
     .join("");
 }
 
-function accountCell(a: AccountMeta, active: boolean, order: number, multi: boolean): string {
-  const rank = multi ? `<span class="ab-rank" title="Failover rotation position: the box moves to the next account in this order">#${order}</span>` : "";
+function accountCell(a: AccountMeta, active: boolean, order: number): string {
+  const rank = `<span class="ab-rank" title="Failover rotation position: Lumo-Box moves to the next account in this order">#${order}</span>`;
   const badges = [
     a.plan
       ? `<span class="ab-pill ab-plan" title="Auto-detected from your Proton entitlements">${escapeHtml(a.plan)}</span>`
       : "",
-    active ? `<span class="ab-pill ab-webapp" title="Used by the web app">webapp</span>` : "",
-    a.primary ? `<span class="ab-pill ab-def" title="Default account: first failover target">default</span>` : "",
-    a.failover === false ? `<span class="ab-pill ab-nofail" title="Failover disabled for this account">no failover</span>` : "",
+    active
+      ? `<span class="ab-pill ab-webapp" title="Used by the web app">webapp</span>`
+      : "",
+    a.primary
+      ? `<span class="ab-pill ab-def" title="Default account: first failover target">default</span>`
+      : "",
+    a.failover === false
+      ? `<span class="ab-pill ab-nofail" title="Failover disabled for this account">no failover</span>`
+      : "",
   ].join("");
   const badgeRow = badges ? `<span class="ab-badges">${badges}</span>` : "";
   return `<span class="ab-acct-line"><span class="ab-acct-id">${rank}<span class="ab-name">${escapeHtml(a.label)}</span></span>${badgeRow}</span>`;
@@ -109,28 +130,48 @@ function accountCell(a: AccountMeta, active: boolean, order: number, multi: bool
 
 function actionsCell(
   a: AccountMeta,
-  active: boolean,
   singleMode: boolean,
+  signedOut: boolean,
   dead: boolean,
   first: boolean,
   last: boolean,
 ): string {
+  const id = escapeHtml(a.id);
+  const detailBtn = `<button type="button" class="ab-btn ab-icon-btn ab-detail-btn" data-act="toggle" data-id="${id}" aria-label="Show details" aria-expanded="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>`;
+  const relogin = dead
+    ? `<button type="button" class="ab-btn ab-btnerr ab-actbtn" data-act="relogin" data-id="${id}">Relogin</button>`
+    : "";
+  // Signed out: the roster is informational (who is stored, who needs a
+  // re-login). Only Relogin makes sense — every other action needs a live
+  // session or a booted roster.
+  if (signedOut) {
+    return relogin;
+  }
   if (singleMode) {
-    return `<button type="button" class="secondary ab-btn" data-act="rename" data-id="${escapeHtml(a.id)}">Rename</button> <button type="button" class="secondary" id="logout" title="Log out (revokes the session)">Log out</button>`;
+    // Roster actions need a roster to act on; a lone account keeps relogin
+    // and the detail toggle (rename sits in the detail row).
+    return relogin + detailBtn;
   }
   const arrow = (act: string, title: string, path: string, disabled: boolean) =>
-    `<button type="button" class="ab-btn ab-icon-btn" data-act="${act}" data-id="${escapeHtml(a.id)}" title="${title}" aria-label="${title}"${disabled ? " disabled" : ""}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg></button>`;
+    `<button type="button" class="ab-btn ab-icon-btn" data-act="${act}" data-id="${id}" title="${title}" aria-label="${title}"${disabled ? " disabled" : ""}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg></button>`;
   return (
     `<span class="ab-actgroup">` +
     arrow("up", "Move up", "M6 15l6-6 6 6", first) +
     arrow("down", "Move down", "M6 9l6 6 6-6", last) +
     `</span><span class="ab-order-sep" aria-hidden="true"></span>` +
-    (dead ? `<button type="button" class="ab-btn ab-btnerr ab-actbtn" data-act="relogin" data-id="${escapeHtml(a.id)}">Relogin</button>` : "") +
-    `<button type="button" class="ab-btn ab-icon-btn ab-detail-btn" data-act="toggle" data-id="${escapeHtml(a.id)}" aria-label="Show details" aria-expanded="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>`
+    relogin +
+    detailBtn
   );
 }
 
-function detailsRow(a: AccountMeta, routing: "account" | "bucket", active: boolean): string {
+function detailsRow(
+  a: AccountMeta,
+  routing: "account" | "bucket",
+  active: boolean,
+  singleMode: boolean,
+  signedOut: boolean,
+  burn?: BurnSeriesView,
+): string {
   const floorInput = (bucket: string, value: number | undefined) =>
     `<label class="ab-floor"><span class="ab-floor-lbl">${bucket.toUpperCase()} floor</span><input class="ab-input usage-floor-input" data-bucket="${bucket}" inputmode="numeric" value="${value ?? 0}" data-prev="${value ?? 0}" min="0" step="1" autocomplete="off"></label>`;
   const id = escapeHtml(a.id);
@@ -148,16 +189,30 @@ function detailsRow(a: AccountMeta, routing: "account" | "bucket", active: boole
     "",
     active ? " disabled" : "",
   );
+  // Rename works in both modes; the remaining roster actions need multiple
+  // accounts to act on. Floors, failover and the graph work in both modes.
+  // Signed out there is no session to switch, so the action row is hidden.
+  // "Log out" revokes the Proton session and deletes the stored tokens; in
+  // single-account mode it signs the lone account out via /auth/logout.
+  const logoutBtn = actBtn("logout", "Log out", "ab-btnerr ab-act-logout");
+  const detailActs = signedOut
+    ? ""
+    : `<div class="ab-detail-acts">${
+        singleMode
+          ? `${actBtn("rename", "rename")}${logoutBtn}`
+          : `${actBtn("primary", a.primary ? "default \u2713" : "make default", "", a.primary ? " disabled" : "")}${activeBtn}${serve}${actBtn("rename", "rename")}${logoutBtn}`
+      }</div>`;
   return `<tr class="ab-detail" hidden data-detail="${id}"><td colspan="7">
 <div class="ab-detail-grid">
-  <span class="ab-detail-uid" title="${id}"><span class="ab-uid-lbl">uid</span><code>${id}</code> <button type="button" class="ab-btn ab-copy" data-act="copyuid" data-id="${id}" title="Copy uid" aria-label="Copy uid"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></span>
+  <span class="ab-detail-uid"><span class="ab-uid-lbl">uid</span><button type="button" class="ab-uid-reveal" data-act="revealuid" data-id="${escapeHtml(id)}" aria-label="Show account uid" title="Click to show uid" aria-expanded="false"><code class="ab-uid-mask" data-uid="${escapeHtml(id)}" data-mask="${escapeHtml(maskUid(id))}">${escapeHtml(maskUid(id))}</code></button> <button type="button" class="ab-btn ab-copy" data-act="copyuid" data-id="${escapeHtml(id)}" title="Copy uid" aria-label="Copy uid"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></span>
   ${floorInput("max", a.floors?.max)}
   ${floorInput("lite", a.floors?.lite)}
   ${floorInput("images", a.floors?.images)}
   <label class="ab-floor ab-floor-failover" title="Unchecked: this account stays out of failover and recovery hunt — its quota stays yours alone (phone app, web)"><input type="checkbox" class="usage-failover-input" ${a.failover === false ? "" : "checked"}> <span class="ab-floor-lbl">failover</span></label>
   <span class="usage-saved" hidden>Saved</span>
 </div>
-<div class="ab-detail-acts">${actBtn("primary", a.primary ? "default \u2713" : "make default", "", a.primary ? " disabled" : "")}${activeBtn}${serve}${actBtn("rename", "rename")}${actBtn("remove", "remove", "ab-btnerr ab-act-remove")}</div>
+<div class="ab-burn-host" data-burn-for="${id}">${renderBurnGraph(burn)}</div>
+${detailActs}
 </td></tr>`;
 }
 
@@ -170,6 +225,33 @@ export function accountErrorState(
   return isDeadAccount(a) || !!snap?.checkError;
 }
 
+/** The all-accounts graph body: every account's series as its own layer, so
+ * the stacked bars add up and hover/chips still name the accounts. Returns
+ * "" when no account has burn history. */
+export function allBurnGraphBody(
+  accounts: AccountMeta[],
+  quota: AccountBoardOptions["quota"],
+): string {
+  const layers = accounts
+    .map((a) => ({
+      label: a.label,
+      series: quota ? quota(a.id)?.burn : undefined,
+    }))
+    .filter((l): l is { label: string; series: BurnSeriesView } => !!l.series);
+  if (!layers.length) return "";
+  return renderBurnGraphAll(layers);
+}
+
+/** The combined graph host below the table (SSR); the live poll replaces its
+ * innerHTML with the rebuilt body. */
+export function allBurnGraph(
+  accounts: AccountMeta[],
+  quota: AccountBoardOptions["quota"],
+): string {
+  const body = allBurnGraphBody(accounts, quota);
+  return body ? `<div class="ab-burn-all" data-burn-all>${body}</div>` : "";
+}
+
 export function renderAccountBoard(opts: AccountBoardOptions): string {
   const rows = opts.accounts
     .map((a, idx) => {
@@ -177,36 +259,42 @@ export function renderAccountBoard(opts: AccountBoardOptions): string {
       const snap = opts.quota ? opts.quota(a.id) : null;
       const dead = accountErrorState(a, snap);
       return `<tr class="ab-row${active ? " ab-active" : ""}${dead ? " ab-errrow" : ""}" data-id="${escapeHtml(a.id)}" data-label="${escapeHtml(a.label)}">
-<td class="ab-acct" data-label="account">${accountCell(a, active, idx + 1, !opts.singleMode)}</td>
+<td class="ab-acct" data-label="account">${accountCell(a, active, idx + 1)}</td>
 <td class="ab-q ab-q-bucket" data-label="max">${boardBucketBar(snap, "max")}</td>
 <td class="ab-q ab-q-bucket" data-label="lite">${boardBucketBar(snap, "lite")}</td>
 <td class="ab-q ab-q-bucket" data-label="img">${boardBucketBar(snap, "images")}</td>
 <td class="ab-serving" data-label="serving">${servingCell(a, opts.serving)}</td>
 <td class="ab-checked" data-label="checked" data-checked="${escapeHtml(a.id)}">${boardChecked(snap)}</td>
-<td class="ab-actions" data-label="">${actionsCell(a, active, opts.singleMode, dead, idx === 0, idx === opts.accounts.length - 1)}</td>
-</tr>${opts.singleMode ? "" : detailsRow(a, opts.routing, active)}`;
+<td class="ab-actions" data-label="">${actionsCell(a, opts.singleMode, opts.signedOut === true, dead, idx === 0, idx === opts.accounts.length - 1)}</td>
+</tr>${detailsRow(a, opts.routing, active, opts.singleMode, opts.signedOut === true, snap?.burn)}`;
     })
     .join("\n");
+  // Only multi-account has something to add up; a single account already
+  // shows exactly the same numbers in its own graph.
+  const allGraph = opts.singleMode
+    ? ""
+    : allBurnGraph(opts.accounts, opts.quota);
   const full = opts.maxAccounts > 0 && opts.accounts.length >= opts.maxAccounts;
   const addTitle = full
     ? `Account limit reached (${opts.maxAccounts}). Remove an account first.`
     : "Sign in with another Proton account";
   const add =
-    opts.singleMode
+    opts.singleMode || opts.signedOut
       ? ""
       : opts.showAddForm
-        ? `<p class="hint ab-add-hint" style="margin:0.6rem 0 0">Sign in below with the new account — it becomes the active one; switch back anytime via the board.</p>`
+        ? `<p class="hint ab-add-hint" style="margin:0.6rem 0 0">Sign in below with the new account — the active one keeps serving; switch to it anytime via the board.</p>`
         : `<button type="button" class="secondary acct-add" id="addAccountBtn" style="margin-top:0.6rem"${full ? " disabled" : ""} title="${escapeHtml(addTitle)}">+ Add account</button>`;
-  const heading = opts.singleMode
-    ? `<div class="acct-head"><span>Account · quota &amp; reservation</span><span class="acct-count">${opts.accounts.length}</span></div>`
-    : `<div class="acct-head"><span>Accounts · quota &amp; reservation</span><span class="acct-count">${opts.accounts.length}${opts.maxAccounts > 0 ? ` / ${opts.maxAccounts}` : ""}</span></div>`;
-  return `<div class="accounts${opts.singleMode ? " accounts-single" : ""} ab-root" data-routing="${escapeHtml(opts.routing)}">
+  // One board for both modes: single-account is a roster of one, rendered
+  // with the same heading, rank, detail row and count as multi-account.
+  const heading = `<div class="acct-head"><span>Accounts · quota &amp; reservation</span><span class="acct-count">${opts.accounts.length}${opts.maxAccounts > 0 ? ` / ${opts.maxAccounts}` : ""}</span></div>`;
+  return `<div class="accounts ab-root" data-routing="${escapeHtml(opts.routing)}"${opts.singleMode ? ` data-single="1"` : ""}>
 ${heading}
-<p class="hint ab-intro" style="margin:0.3rem 0 0.5rem"><details class="quota-explain"><summary>How quota, floors &amp; locks work</summary><p>Every account has a limit on how many messages you can send to each model tier — <strong>MAX</strong> (the strongest models), <strong>LITE</strong> (the faster ones) and <strong>IMG</strong> (image generation) — each counted separately. It is not one message per prompt: <strong>everything Lumo does costs one</strong> — reading files, running commands, thinking, each answer, every round of tool use. Proton frees each of them again <strong>24 hours after it was sent</strong> (a rolling window, not a daily reset at midnight) — images after 1 week. So usage trickles back all day and the bars refill gradually.</p><p><strong>Floors</strong> make the box stop early: it leaves the last N messages of a tier untouched, so you can still chat in the Proton app or on the web. At or below the floor the box treats the tier as exhausted and fails over, as if Proton had sent a rate-limit error.</p><p>Once a tier hits its floor it stays <strong>locked</strong> (amber bar) until it recovers to the configured resume percent of the total, so the trickle is not burned the moment it arrives.</p></details></p>
+<p class="hint ab-intro" style="margin:0.3rem 0 0.5rem"><details class="quota-explain"><summary>How quota, floors &amp; locks work</summary><p>Every account has a limit on how many messages you can send to each model tier — <strong>MAX</strong> (the strongest models), <strong>LITE</strong> (the faster ones) and <strong>IMG</strong> (image generation) — each counted separately. It is not one message per prompt: <strong>everything Lumo does costs one</strong> — reading files, running commands, thinking, each answer, every round of tool use. Proton frees each of them again <strong>24 hours after it was sent</strong> (a rolling window, not a daily reset at midnight) — images after 1 week. So usage trickles back all day and the bars refill gradually.</p><p><strong>Floors</strong> make Lumo-Box stop early: it leaves the last N messages of a tier untouched, so you can still chat in the Proton app or on the web. At or below the floor Lumo-Box treats the tier as exhausted and fails over, as if Proton had sent a rate-limit error.</p><p>Once a tier hits its floor it stays <strong>locked</strong> (amber bar) until it recovers to the configured resume percent of the total, so the trickle is not burned the moment it arrives.</p></details></p>
 <table class="ab-table"><thead><tr><th>ACCOUNT</th><th>MAX</th><th>LITE</th><th>IMG</th><th>SERVING</th><th>CHECKED</th><th></th></tr></thead>
 <tbody>
 ${rows}
 </tbody></table>
+${allGraph}
 ${add}
 </div>`;
 }
@@ -234,6 +322,15 @@ export const ACCOUNT_BOARD_CSS = `
 .ab-row.ab-active td { border-top: 1px solid var(--ok); border-bottom: 1px solid var(--ok); }
 .ab-row.ab-active td:first-child { border-left: 1px solid var(--ok); }
 .ab-row.ab-active td:last-child { border-right: 1px solid var(--ok); }
+/* The table clips its corners (10px radius + overflow: hidden). When the
+   active row is the last one (single-account board, or the active account
+   sorted last) its green frame meets those clipped corners, so the cells
+   carry the inner radius themselves (10px outside - 1px border) or the
+   green bottom border is cut off where the table rounds. */
+.ab-row.ab-active:not(:has(~ .ab-row)):has(+ .ab-detail[hidden]) td:last-child { border-bottom-right-radius: 9px; }
+/* The left corner is only ever the table's corner when the active row is
+   the only row (single-account board): elsewhere the table edge runs on. */
+.ab-table tbody > .ab-row:first-child.ab-active:not(:has(~ .ab-row)):has(+ .ab-detail[hidden]) td:first-child { border-bottom-left-radius: 9px; }
 .ab-row.ab-errrow td { background: color-mix(in srgb, var(--err) 9%, transparent); }
 /* The account column hugs its nowrap name line (1% min-content trick); the
    quota columns share the remaining width. */
@@ -301,15 +398,27 @@ export const ACCOUNT_BOARD_CSS = `
 .ab-icon-btn[aria-expanded="true"] { color: var(--purple); border-color: var(--purple); }
 .ab-icon-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
 .ab-btnerr { border-color: var(--err) !important; color: var(--err) !important; }
-.ab-detail td { background: color-mix(in srgb, var(--line) 28%, transparent); border-bottom: 1px solid var(--line); padding: 0.75rem 0.8rem; }
+/* One surface for the graph: inside a detail cell and as the combined card
+   below the table. */
+.ab-detail td, .ab-burn-all { background: color-mix(in srgb, var(--line) 28%, transparent); padding: 0.75rem 0.8rem; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
+.ab-detail td { border-bottom: 1px solid var(--line); }
+/* A scroll container inside a table cell must not widen the table to its
+   content: the auto layout would grow the column to the full timeline and
+   the plot would never scroll (nor visibly zoom). Width 0 keeps the
+   intrinsic contribution zero while min-width 100% fills the cell. */
+.ab-burn-host { width: 0; min-width: 100%; }
+.ab-burn-all { margin-top: 0.9rem; border: 1px solid var(--line); border-radius: 10px; box-sizing: border-box; }
 .ab-detail-grid { display: flex; flex-wrap: wrap; gap: 0.9rem 1.15rem; align-items: flex-end; }
 .ab-detail-uid { font-size: 0.68rem; color: var(--muted); align-self: center; display: flex; align-items: center; gap: 0.35rem; max-width: 16rem; min-width: 0; }
 .ab-detail-uid code { color: var(--text); user-select: all; font-size: 0.7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ab-uid-reveal { background: none; border: 0; padding: 0; margin: 0; font: inherit; cursor: pointer; min-width: 0; display: inline-flex; align-items: center; border-radius: 4px; }
+.ab-uid-reveal:hover code, .ab-uid-reveal:focus-visible code { color: var(--purple); }
+.ab-uid-reveal:focus-visible { outline: 2px solid var(--purple); outline-offset: 1px; }
 .ab-uid-lbl { font-size: 0.58rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); flex: none; }
 .ab-copy { padding: 0.22rem 0.34rem; flex: none; display: inline-flex; }
 .ab-detail-acts { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px solid var(--line); align-items: stretch; }
 .ab-detail-acts .ab-btn { flex: 0 0 auto; min-width: 6.8rem; padding: 0.36rem 0.7rem; line-height: 1.35; white-space: nowrap; justify-content: center; }
-.ab-detail-acts .ab-act-remove { margin-left: auto; }
+.ab-detail-acts .ab-act-logout { margin-left: auto; }
 .card { position: relative; }
 .signin-close { position: absolute; top: 0.7rem; right: 0.75rem; width: 1.75rem; height: 1.75rem; padding: 0; display: inline-flex; align-items: center; justify-content: center; font: 400 1.05rem/1 system-ui, sans-serif; border: 0; border-radius: 6px; background: transparent; color: var(--muted); box-shadow: none; }
 .signin-close:hover { background: var(--purple-soft); color: var(--text); }
@@ -328,7 +437,7 @@ export const ACCOUNT_BOARD_CSS = `
    so between the phone stack (760px) and that width it would push the page
    sideways. Tighten the columns before stacking wins the width back. */
 @media (max-width: 1100px) {
-  .ab-table { font-size: 11px; }
+  .ab-table, .ab-burn-all { font-size: 11px; }
   .ab-table th, .ab-table td { padding: 0.5rem 0.5rem; }
   .ab-table th:nth-child(6) { width: 7.2rem; }
   .ab-table th:nth-child(7) { width: 8rem; }
@@ -373,7 +482,8 @@ export const ACCOUNT_BOARD_CSS = `
      fills (basis rules would paint them per cell). */
   .ab-table .ab-row.ab-active { outline: 1px solid var(--ok); outline-offset: -1px; border-radius: 10px; }
   .ab-table .ab-row.ab-active td { border: 0; background: transparent; }
-  .ab-detail td { display: block; padding: 0.5rem 0.65rem; }
+  .ab-detail td { display: block; }
+  .ab-detail td, .ab-burn-all { padding: 0.5rem 0.65rem; }
   .ab-table .ab-detail td { background: transparent; border: 0; }
   /* Mobile detail panel: UID on its own row, the three floors plus the
      failover toggle side by side underneath. Equal columns with inputs that
@@ -388,9 +498,11 @@ export const ACCOUNT_BOARD_CSS = `
   .ab-detail .usage-saved { grid-column: 1 / -1; }
   .ab-rank { margin-right: 0.3rem; }
 }
-`;
+${BURN_GRAPH_CSS}`;
 
 export const ACCOUNT_BOARD_BIND = `(function(){
+var BUCKETS = ${JSON.stringify(QUOTA_BUCKETS)};
+var MAX_BURN_ZOOM = ${MAX_BURN_ZOOM};
 function post(id,action,body,onError){
   var opt = body
     ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}
@@ -457,7 +569,6 @@ root.addEventListener('change', function(ev){
 document.addEventListener('click', function(ev){
   var btn = ev.target.closest ? ev.target.closest('button[data-act]') : null;
   if (!btn) return;
-  if (ev.target.closest('#logout')) return;
   ev.stopPropagation();
   var id = btn.getAttribute('data-id');
   if (!id) return;
@@ -467,6 +578,18 @@ document.addEventListener('click', function(ev){
   if (act === 'serve') {
     btn.disabled = true;
     post(id, 'serve', { buckets: btn.getAttribute('data-buckets').split(',') }, function(){ btn.disabled = false; });
+    return;
+  }
+  if (act === 'revealuid') {
+    var code = btn.querySelector('.ab-uid-mask');
+    if (!code) return;
+    var shown = btn.getAttribute('aria-expanded') === 'true';
+    code.textContent = shown
+      ? code.getAttribute('data-mask') || ''
+      : code.getAttribute('data-uid') || '';
+    btn.setAttribute('aria-expanded', shown ? 'false' : 'true');
+    btn.setAttribute('aria-label', shown ? 'Show account uid' : 'Hide account uid');
+    btn.setAttribute('title', shown ? 'Click to show uid' : 'Click to hide uid');
     return;
   }
   if (act === 'copyuid') {
@@ -496,10 +619,14 @@ document.addEventListener('click', function(ev){
     btn.setAttribute('aria-expanded', det.hidden ? 'false' : 'true');
     return;
   }
-  if (act === 'remove') {
+  if (act === 'logout') {
     var label = row ? row.getAttribute('data-label') : id;
-    if (!confirm('Remove ' + label + ' from lumo-box? Its Proton session is revoked and its stored tokens are deleted.')) return;
-    post(id, 'remove');
+    if (!confirm('Log out ' + label + '? Its Proton session is revoked and its stored tokens are deleted.')) return;
+    if (root.getAttribute('data-single') === '1') {
+      fetch('/auth/logout', { method: 'POST' }).catch(function(){}).then(function(){ location.href = '/auth'; });
+      return;
+    }
+    post(id, 'logout');
     return;
   }
   if (act === 'relogin') {
@@ -543,11 +670,300 @@ function applyLive(d){
     var c = row.querySelector('.ab-checked');
     if (c && list[i].chk !== undefined) c.innerHTML = list[i].chk;
     if (list[i].err !== undefined) row.classList.toggle('ab-errrow', !!list[i].err);
+    if (list[i].burn !== undefined) {
+      swapBurn(document.querySelector('.ab-burn-host[data-burn-for="' + id + '"]'), list[i].burn);
+    }
+  }
+  if (d.burnAll !== undefined) {
+    swapBurn(document.querySelector('.ab-burn-all'), d.burnAll);
+  }
+}
+// Replace a graph's markup in place. Compare against the last written string,
+// not innerHTML: browsers normalize markup, so innerHTML would never equal the
+// source and the graph would be rebuilt (killing a hover tooltip) every poll.
+// Zoom and scroll position survive so the 10s refresh does not snap the view
+// back to the full 48h.
+function swapBurn(host, html){
+  if (!host || host.__burn === html) return;
+  var sc0 = host.querySelector('.ab-burn-scroll');
+  var pos0 = sc0 ? sc0.scrollLeft : 0;
+  var zoom0 = sc0 ? (Number(sc0.getAttribute('data-zoom')) || 1) : 1;
+  var pinned = [];
+  var oldChips = host.querySelectorAll('.ab-burn-chip[aria-pressed="true"]');
+  for (var p = 0; p < oldChips.length; p++) pinned.push(chipKey(oldChips[p]));
+  host.innerHTML = html;
+  host.__burn = html;
+  var sc1 = host.querySelector('.ab-burn-scroll');
+  if (sc1 && sc1.clientWidth) {
+    if (zoom0 > 1) setBurnZoom(sc1, zoom0);
+    sc1.scrollLeft = pos0;
+  }
+  // Pinned legend chips survive the 10s refresh like zoom and scroll.
+  if (pinned.length) {
+    var graph = host.querySelector('.ab-burn');
+    var chips = graph ? graph.querySelectorAll('.ab-burn-chip') : [];
+    for (var c = 0; c < chips.length; c++) {
+      if (pinned.indexOf(chipKey(chips[c])) !== -1) chips[c].setAttribute('aria-pressed', 'true');
+    }
+    applyChipFilter(graph, null);
   }
 }
 function tick(){
   fetch('/auth/quota-live').then(function(r){ return r.ok ? r.json() : null; }).then(applyLive).catch(function(){});
 }
+function showBurnAt(svg, clientX){
+  var graph = svg.closest('.ab-burn');
+  if(!graph) return;
+  var readout = graph.querySelector('.ab-burn-readout');
+  if(!readout) return;
+  var ticks = Number(graph.getAttribute('data-ticks'));
+  var clocks = (graph.getAttribute('data-clock') || '').split(' ');
+  if(!ticks || clocks.length < ticks) return;
+  var r = svg.getBoundingClientRect();
+  if(r.width <= 0) return;
+  var frac = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+  var slot = Math.min(ticks - 1, Math.floor(frac * ticks));
+  var g = svg.querySelector('g[data-slot="' + slot + '"]');
+  var at = clocks[slot];
+  var future = slot >= Number(graph.getAttribute('data-now-slot') || ticks);
+  var parts = g && g.getAttribute('data-tip') ? g.getAttribute('data-tip').split(' \u00b7 ') : [];
+  parts.shift();
+  readout.textContent = '';
+  var time = document.createElement('span');
+  time.className = 'ab-burn-rd-seg ab-burn-rd-time';
+  time.textContent = at;
+  readout.appendChild(time);
+  if (!parts.length) parts = [future ? 'no return' : 'no burn'];
+  for (var i = 0; i < parts.length; i++) {
+    var seg = document.createElement('span');
+    var first = parts[i].charAt(0);
+    seg.className = 'ab-burn-rd-seg' + (first === '+' || parts[i].indexOf('back ') === 0 ? ' ab-burn-rd-back' : '');
+    burnSegText(seg, parts[i]);
+    readout.appendChild(seg);
+  }
+}
+// A tooltip segment is plain text ("est max 5", "RA max 2, lite 1"); the
+// readout paints each bucket count in its bucket color like the header.
+function burnSegText(el, text){
+  var words = text.split(' ');
+  var buf = '';
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i];
+    var next = words[i + 1];
+    var comma = next !== undefined && next.charAt(next.length - 1) === ',';
+    var n = next === undefined ? '' : (comma ? next.slice(0, -1) : next);
+    var counted = BUCKETS.indexOf(w) !== -1 && n !== '' && /^\\d+$/.test(n);
+    if (!counted) { buf += w + (i + 1 < words.length ? ' ' : ''); continue; }
+    el.appendChild(document.createTextNode(buf + w + ' '));
+    var b = document.createElement('b');
+    b.className = 'ab-burn-num-' + w;
+    b.textContent = n;
+    el.appendChild(b);
+    buf = comma ? ', ' : (i + 2 < words.length ? ' ' : '');
+    i++;
+  }
+  if (buf) el.appendChild(document.createTextNode(buf));
+}
+root.addEventListener('mousemove', function(ev){
+  var svg = ev.target && ev.target.closest ? ev.target.closest('.ab-burn-svg') : null;
+  if(svg) showBurnAt(svg, ev.clientX);
+});
+root.addEventListener('touchstart', function(ev){
+  var svg = ev.target && ev.target.closest ? ev.target.closest('.ab-burn-svg') : null;
+  if(svg && ev.touches && ev.touches[0]) showBurnAt(svg, ev.touches[0].clientX);
+}, {passive: true});
+// The default view is the whole 48h fitted into the card (no scroll, no
+// hidden part). Zooming scales the canvas beyond the card until it scrolls;
+// wheel and pinch zoom around the cursor, Shift+wheel pans.
+function setBurnZoom(sc, next){
+  var cv = sc.querySelector('.ab-burn-canvas');
+  if(!cv) return;
+  next = Math.min(MAX_BURN_ZOOM, Math.max(1, next));
+  if(next <= 1){
+    cv.style.minWidth = '';
+    sc.removeAttribute('data-zoom');
+    return;
+  }
+  sc.setAttribute('data-zoom', String(next));
+  cv.style.minWidth = Math.round(sc.clientWidth * next) + 'px';
+}
+function burnZoom(sc, factor, clientX){
+  var z = Number(sc.getAttribute('data-zoom')) || 1;
+  var next = Math.min(MAX_BURN_ZOOM, Math.max(1, z * factor));
+  if(next === z) return;
+  var r = sc.getBoundingClientRect();
+  var px = Math.min(Math.max(clientX - r.left, 0), r.width);
+  var frac = (sc.scrollLeft + px) / Math.max(1, sc.scrollWidth);
+  setBurnZoom(sc, next);
+  sc.scrollLeft = frac * sc.scrollWidth - px;
+}
+// Zoomed in, the canvas overflows and can be dragged sideways with the
+// mouse (touch scrolls natively).
+var burnDrag = null;
+root.addEventListener('pointerdown', function(ev){
+  if(ev.pointerType === 'touch' || ev.button !== 0) return;
+  var sc = ev.target && ev.target.closest ? ev.target.closest('.ab-burn-scroll') : null;
+  if(!sc || sc.scrollWidth <= sc.clientWidth) return;
+  burnDrag = { sc: sc, x: ev.clientX, left: sc.scrollLeft, id: ev.pointerId };
+  sc.classList.add('ab-burn-drag');
+  if(sc.setPointerCapture) sc.setPointerCapture(ev.pointerId);
+});
+root.addEventListener('pointermove', function(ev){
+  if(!burnDrag || ev.pointerId !== burnDrag.id) return;
+  burnDrag.sc.scrollLeft = burnDrag.left - (ev.clientX - burnDrag.x);
+});
+function endBurnDrag(ev){
+  if(!burnDrag || (ev && ev.pointerId !== burnDrag.id)) return;
+  burnDrag.sc.classList.remove('ab-burn-drag');
+  burnDrag = null;
+}
+root.addEventListener('pointerup', endBurnDrag);
+root.addEventListener('pointercancel', endBurnDrag);
+root.addEventListener('wheel', function(ev){
+  var sc = ev.target && ev.target.closest ? ev.target.closest('.ab-burn-scroll') : null;
+  if(!sc || ev.ctrlKey) return;
+  if(ev.shiftKey || Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)){
+    if(sc.scrollWidth <= sc.clientWidth) return;
+    sc.scrollLeft += ev.shiftKey ? ev.deltaY : ev.deltaX;
+    ev.preventDefault();
+    return;
+  }
+  burnZoom(sc, ev.deltaY < 0 ? 1.2 : 1 / 1.2, ev.clientX);
+  ev.preventDefault();
+}, {passive: false});
+// Pinch on a touch screen zooms the timeline around the pinch midpoint.
+var pinch = null;
+function touchSpread(t){ return Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY); }
+root.addEventListener('touchstart', function(ev){
+  var sc = ev.target && ev.target.closest ? ev.target.closest('.ab-burn-scroll') : null;
+  if(!sc || !ev.touches || ev.touches.length !== 2) return;
+  pinch = { sc: sc, d: touchSpread(ev.touches) };
+}, {passive: true});
+root.addEventListener('touchmove', function(ev){
+  if(!pinch || !ev.touches || ev.touches.length !== 2) return;
+  var d = touchSpread(ev.touches);
+  if(!pinch.d || !d) return;
+  var mid = (ev.touches[0].clientX + ev.touches[1].clientX) / 2;
+  burnZoom(pinch.sc, d / pinch.d, mid);
+  pinch.d = d;
+  ev.preventDefault();
+}, {passive: false});
+function endPinch(){ pinch = null; }
+root.addEventListener('touchend', endPinch);
+root.addEventListener('touchcancel', endPinch);
+// Legend chips: hovering one keeps only the slices it stands for and dims
+// the rest — bucket chips match on the bucket, est/return flags on their
+// marker, account chips on the layer.
+function chipMatch(chip, slice){
+  var dim = chip.getAttribute('data-dim');
+  var val = chip.getAttribute('data-value');
+  if(dim === 'bucket') return slice.getAttribute('data-bucket') === val;
+  if(dim === 'est') return slice.getAttribute('data-est') === '1';
+  if(dim === 'return') return slice.getAttribute('data-return') === '1';
+  if(dim === 'acct') return slice.getAttribute('data-acct') === val;
+  return true;
+}
+function chipKey(chip){
+  return chip.getAttribute('data-dim') + '=' + chip.getAttribute('data-value');
+}
+// A clicked chip stays pinned: several chips can be pinned at once. Chips of
+// the same kind combine as "either" (two accounts), kinds narrow each other
+// (an account and the max bucket → that account's max slices). A hovered
+// chip previews on its own until the pointer leaves.
+function chipHit(groups, slice){
+  for(var d = 0; d < groups.length; d++){
+    var list = groups[d].list;
+    var any = false;
+    for(var k = 0; k < list.length && !any; k++){
+      any = chipMatch(list[k], slice);
+    }
+    if(!any) return false;
+  }
+  return true;
+}
+function addToGroup(groups, chip){
+  var dim = chip.getAttribute('data-dim');
+  for(var j = 0; j < groups.length; j++){
+    if(groups[j].dim === dim){ groups[j].list.push(chip); return; }
+  }
+  groups.push({ dim: dim, list: [chip] });
+}
+function applyChipFilter(graph, hoverChip){
+  if(!graph) return;
+  var groups = [];
+  if(hoverChip){
+    addToGroup(groups, hoverChip);
+  } else {
+    var pins = 0;
+    var chips = graph.querySelectorAll('.ab-burn-chip');
+    for(var c = 0; c < chips.length; c++){
+      if(chips[c].getAttribute('aria-pressed') === 'true'){ pins++; addToGroup(groups, chips[c]); }
+    }
+    // The clear button only appears while at least one chip is pinned.
+    graph.classList.toggle('ab-has-pins', pins > 0);
+  }
+  var slices = graph.querySelectorAll('rect[data-bucket]');
+  for(var i = 0; i < slices.length; i++){
+    var hit = groups.length > 0 && chipHit(groups, slices[i]);
+    slices[i].classList.toggle('ab-slice-dim', groups.length > 0 && !hit);
+    slices[i].classList.toggle('ab-slice-hit', hit);
+  }
+}
+function chipFrom(ev){
+  return ev.target && ev.target.closest ? ev.target.closest('.ab-burn-chip') : null;
+}
+root.addEventListener('mouseover', function(ev){
+  var chip = chipFrom(ev);
+  if(chip) applyChipFilter(chip.closest('.ab-burn'), chip);
+});
+root.addEventListener('mouseout', function(ev){
+  var chip = chipFrom(ev);
+  if(chip) applyChipFilter(chip.closest('.ab-burn'), null);
+});
+root.addEventListener('focusin', function(ev){
+  var chip = chipFrom(ev);
+  if(chip) applyChipFilter(chip.closest('.ab-burn'), chip);
+});
+root.addEventListener('focusout', function(ev){
+  var chip = chipFrom(ev);
+  if(chip) applyChipFilter(chip.closest('.ab-burn'), null);
+});
+function clearChips(graph){
+  if(!graph) return;
+  var chips = graph.querySelectorAll('.ab-burn-chip[aria-pressed="true"]');
+  for(var i = 0; i < chips.length; i++) chips[i].setAttribute('aria-pressed', 'false');
+  applyChipFilter(graph, null);
+}
+function toggleChip(chip){
+  var on = chip.getAttribute('aria-pressed') === 'true';
+  chip.setAttribute('aria-pressed', on ? 'false' : 'true');
+  // After a click the pointer still sits on the chip; show the pinned
+  // combination right away instead of the hover preview.
+  applyChipFilter(chip.closest('.ab-burn'), null);
+}
+root.addEventListener('click', function(ev){
+  var clr = ev.target && ev.target.closest ? ev.target.closest('.ab-burn-clear') : null;
+  if(clr){
+    clearChips(clr.closest('.ab-burn'));
+    return;
+  }
+  var chip = chipFrom(ev);
+  if(chip) toggleChip(chip);
+});
+root.addEventListener('keydown', function(ev){
+  if(ev.key !== 'Enter' && ev.key !== ' ') return;
+  var chip = chipFrom(ev);
+  if(!chip) return;
+  ev.preventDefault();
+  toggleChip(chip);
+});
+// The corner button appears while zoomed in and returns to the whole 48h.
+root.addEventListener('click', function(ev){
+  var btn = ev.target && ev.target.closest ? ev.target.closest('.ab-burn-zoomout') : null;
+  if(!btn) return;
+  var sc = btn.closest('.ab-burn').querySelector('.ab-burn-scroll');
+  if(sc) setBurnZoom(sc, 1);
+});
 setInterval(tick, 10000);
 tick();
 })();`;

@@ -16,8 +16,6 @@ import {
 
 const THEME_BOOT = `(function(){try{var m=localStorage.getItem('lumo-box-mode');if(m!=='light'&&m!=='dark'&&m!=='system'){m='system';}var old=localStorage.getItem('lumo-box-theme');if(m==='system'){var dark=matchMedia('(prefers-color-scheme: dark)').matches;if(old==='light'||old==='dark')dark=(old==='dark');document.documentElement.setAttribute('data-theme',dark?'dark':'light');}else{document.documentElement.setAttribute('data-theme',m);}}catch(e){document.documentElement.setAttribute('data-theme','light');}})();`;
 
-const LOGOUT_BIND = `(function(){var btn=document.getElementById('logout');if(!btn)return;btn.addEventListener('click',function(){btn.disabled=true;btn.textContent='Signing out…';fetch('/auth/logout',{method:'POST'}).catch(function(){}).then(function(){location.href='/auth';});});})();`;
-
 // Shared browser helpers: one toast implementation for all BIND scripts.
 // Shared browser helpers: the toast implementation lives in the shared
 // inline-JS fragment (webapp/toast-inline.ts) so the nav shell and the
@@ -271,7 +269,7 @@ export function htmlPage(options: {
       <a class="brand-home" href="/auth">
         <div class="mark">L</div>
         <div>
-          <h1>lumo-box</h1>
+          <h1>Lumo-Box</h1>
           <p>Unofficial Proton Lumo proxy${verTag}${buildTag}</p>
         </div>
       </a>
@@ -282,7 +280,7 @@ export function htmlPage(options: {
     </div>
   </div>
   <div id="toast-container" aria-live="polite"></div>
-  <script>${WEB_HELPERS}${NAV_MOUNT_JS}${LOGOUT_BIND}</script>
+  <script>${WEB_HELPERS}${NAV_MOUNT_JS}</script>
 </body>
 </html>`;
 }

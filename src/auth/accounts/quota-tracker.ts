@@ -12,6 +12,12 @@ import { logger } from "../../app/logger.js";
 import { readJsonFile, writeJsonFileAtomic } from "../../app/json-file.js";
 import type { AccountStorePaths } from "./store.js";
 import {
+  burnSeriesView,
+  recordBurnTick,
+  type BurnLedger,
+  type BurnSeriesView,
+} from "./burn-ledger.js";
+import {
   BUNDLE_SIGNATURE_ENTITLEMENTS,
   ENTITLEMENT_FOR_BUCKET,
   largestFittingPlan,
@@ -87,6 +93,8 @@ export interface AccountQuotaState {
    * checkError was set); lets the UI show WHEN the last try happened,
    * not just that it failed. Cleared together with checkError. */
   checkErrorAt?: number;
+  /** 5-minute burn ticks: box turns (exact) vs observed remaining drops. */
+  burn?: BurnLedger;
 }
 
 export interface QuotaLedger {
@@ -137,6 +145,8 @@ export interface TrackerSnapshotView {
   /** Epoch ms of the most recent FAILED contact attempt; 0 unknown. */
   checkErrorAt: number;
   buckets: Record<QuotaBucketName, TrackerBucketView>;
+  /** Box-attributed burn ticks over the trailing 24h (the graph). */
+  burn: BurnSeriesView;
 }
 
 const EMPTY_BUCKET = (): QuotaBucketState => ({
@@ -175,7 +185,6 @@ export {
   detectPlanFromEntitlements,
   feedPlanCatalogTotals,
 } from "./plan-detect.js";
-
 
 export class QuotaTracker {
   private ledger: QuotaLedger = { accounts: {} };
@@ -341,6 +350,19 @@ export class QuotaTracker {
           bucket.refreshingAt = now;
         } else if (value <= (bucket.remaining ?? value)) {
           bucket.refreshingAt = null;
+        }
+        // Observed decrease is the raw burn signal for the graph. Box turns
+        // recorded separately are subtracted when the series is derived, so
+        // whatever is left over stays an estimate and polls add nothing.
+        if (typeof bucket.remaining === "number" && value < bucket.remaining) {
+          account.burn ??= {};
+          recordBurnTick(
+            account.burn,
+            now,
+            "drop",
+            name,
+            bucket.remaining - value,
+          );
         }
         bucket.remaining = value;
         if (value > bucket.maxObserved) bucket.maxObserved = value;
@@ -511,6 +533,27 @@ export class QuotaTracker {
     );
   }
 
+  /** Record one completion THIS box sent against the buckets it billed. The
+   * usage chunk names the buckets; a chunk without one is not attributed
+   * (never guessed). Separate from observe() so a poll/seed crossing a tick
+   * boundary can never look like box traffic. */
+  recordBoxBurn(
+    accountId: string,
+    buckets: QuotaBucketName[],
+    options: { count?: number } = {},
+  ): void {
+    const count = options.count ?? 1;
+    if (!(count > 0) || buckets.length === 0) return;
+    this.mutate(() => {
+      const account = (this.ledger.accounts[accountId] ??= EMPTY_ACCOUNT());
+      account.burn ??= {};
+      const now = Date.now();
+      for (const bucket of buckets) {
+        recordBurnTick(account.burn, now, "box", bucket, count);
+      }
+    });
+  }
+
   /** Last healthy contact (epoch ms); 0 when the account was never
    * successfully observed. */
   lastCheckedAt(accountId: string): number {
@@ -629,6 +672,7 @@ export class QuotaTracker {
         checkError: null,
         checkErrorAt: 0,
         buckets: this.emptyBucketsView(),
+        burn: burnSeriesView(undefined),
       };
     }
     const out = {} as TrackerSnapshotView["buckets"];
@@ -664,6 +708,7 @@ export class QuotaTracker {
       checkError: account.checkError ?? null,
       checkErrorAt: account.checkErrorAt ?? 0,
       buckets: out,
+      burn: burnSeriesView(account.burn),
     };
   }
 }

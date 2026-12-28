@@ -97,16 +97,18 @@ auth:
 
 ### /auth page (HTML)
 
-When signed in and `multiAccount.enabled`:
+When signed in (both modes — the board is the same, single-account holds a
+roster of one):
 
-- Signed-in card gains an ACCOUNT LIST: each row shows label (email-ish
-  derived label or `Account <short id>`), active pill, "Use" button,
-  "Remove" button (confirm). "+" → starts the normal Proton sign-in
+- Account board: each row shows label (email-ish derived label or
+  `Account <short id>`), active pill, "Use" button, detail row with
+  "Log out" button (confirm). "+" → starts the normal Proton sign-in
   (add-account). Disabled with tooltip when `maxAccounts` reached.
 - Switch: `POST /auth/accounts/<id>/activate` (no API key, like /auth)
   → activate + `app.applyVaultAuth(id)` + bridge broadcast. Page
   reloads.
-- Remove: `POST /auth/accounts/<id>/remove` → logout semantics of the
+- Log out: `POST /auth/accounts/<id>/logout` (`/remove` stays as an
+  alias) → logout semantics of the
   user's choice ("klassisch löschen"): revoke remote session, delete
   vault slot + manifest entry. If it was active: activate next stored
   account if any, else show the login form (current behavior).

@@ -158,6 +158,21 @@ describe("multi-account routes (enabled)", () => {
     }
   });
 
+  it("logs an account out (alias remove) and reports the next active id", async () => {
+    scratch();
+    const h = await harness([account("a"), account("b")], "a");
+    try {
+      const res = await fetch(`${h.baseUrl}/auth/accounts/a/logout`, {
+        method: "POST",
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ success: true, activeId: "b" });
+      expect(h.removed).toEqual(["a"]);
+    } finally {
+      await closeServer(h.server);
+    }
+  });
+
   it("removes an account and reports the next active id", async () => {
     scratch();
     const h = await harness([account("a"), account("b")], "a");
@@ -311,7 +326,7 @@ describe("multi-account routes (enabled)", () => {
       expect(addHtml).not.toContain("+ Add account");
       expect(addHtml).toContain('class="accounts');
       expect(addHtml).toContain("signInBtn"); // sign-in card added
-      expect(addHtml).toContain("it becomes the active one");
+      expect(addHtml).toContain("the active one keeps serving");
     } finally {
       await closeServer(server);
     }
@@ -373,29 +388,19 @@ describe("multi-account routes (disabled)", () => {
       for (const path of [
         "/v1/auth/accounts",
         "/v1/auth/accounts/a/activate",
-        "/v1/auth/accounts/a/rename",
       ]) {
         const res = await fetch(`${h.baseUrl}${path}`, {
-          method:
-            path.endsWith("/activate") || path.endsWith("/rename")
-              ? "POST"
-              : "GET",
-          headers: {
-            Authorization: "Bearer test-key",
-            ...(path.endsWith("/rename")
-              ? { "Content-Type": "application/json" }
-              : {}),
-          },
-          ...(path.endsWith("/rename")
-            ? { body: JSON.stringify({ label: "x" }) }
-            : {}),
+          method: path.endsWith("/activate") ? "POST" : "GET",
+          headers: { Authorization: "Bearer test-key" },
         });
         expect(res.status, path).toBe(404);
       }
       for (const path of [
         "/auth/accounts/a/activate",
         "/auth/accounts/a/remove",
-        "/auth/accounts/a/rename",
+        "/auth/accounts/a/reorder",
+        "/auth/accounts/a/primary",
+        "/auth/accounts/a/serve",
       ]) {
         const res = await fetch(`${h.baseUrl}${path}`, { method: "POST" });
         expect(res.status, path).toBe(404);
@@ -412,9 +417,59 @@ describe("multi-account routes (disabled)", () => {
       await closeServer(h.server);
     }
   });
+
+  it("renames the lone account while multi-account is disabled", async () => {
+    let renamed: { id: string; label: string } | undefined;
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createAuthRouter(
+        { queue: new RequestQueue(1) },
+        {
+          listAccounts: async () => ({
+            accounts: [account("a")],
+            activeId: "a",
+          }),
+          onAccountRenamed: async (id, label) => {
+            renamed = { id, label };
+            return label.trim().slice(0, 60);
+          },
+        },
+      ),
+    );
+    const { server, baseUrl } = await listen(app);
+    try {
+      const res = await fetch(`${baseUrl}/auth/accounts/a/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "  Solo  " }),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        success: true,
+        id: "a",
+        label: "Solo",
+      });
+      expect(renamed).toEqual({ id: "a", label: "  Solo  " });
+    } finally {
+      await closeServer(server);
+    }
+  });
 });
 
-it("activates the freshly signed-in account (sign-in/status hands the saved id to onAuthenticated)", async () => {
+/** Minimal live-session authManager: the sign-in gate reads only isValid(). */
+function liveAuthManager() {
+  return {
+    logout: async () => {},
+    getProvider: () => ({
+      isValid: () => true,
+      supportsFullApi: () => false,
+      method: "login",
+    }),
+  } as never;
+}
+
+it("activates the freshly signed-in account on a fresh install (no live session)", async () => {
   scratch();
   const app = express();
   app.use(express.json());
@@ -447,19 +502,21 @@ it("activates the freshly signed-in account (sign-in/status hands the saved id t
   }
 });
 
-it("a re-login boots the saved account and clears its stale checkError so the board drops the red row", async () => {
+it("a re-login of the active account boots it again", async () => {
   scratch();
   const app = express();
   app.use(express.json());
-  const cleared: string[] = [];
   const booted: (string | undefined)[] = [];
   app.use(
     createAuthRouter(
-      { queue: new RequestQueue(1) },
+      { queue: new RequestQueue(1), authManager: liveAuthManager() },
       {
+        listAccounts: async () => ({
+          accounts: [account("x-relogin"), account("b")],
+          activeId: "x-relogin",
+        }),
         onAuthenticated: async (accountId?: string) => {
           booted.push(accountId);
-          if (accountId) cleared.push(accountId);
         },
       },
     ),
@@ -471,28 +528,143 @@ it("a re-login boots the saved account and clears its stale checkError so the bo
       sync: true,
       method: "login",
       accountId: "x-relogin",
-      wasNew: false,
     });
     const res = await fetch(`${baseUrl}/auth/sign-in/status?id=whatever`);
     expect(res.status).toBe(200);
     await res.json();
     expect(booted).toEqual(["x-relogin"]);
-    expect(cleared).toEqual(["x-relogin"]);
   } finally {
     vi.mocked(checkDesktopLogin).mockReset();
     await closeServer(server);
   }
 });
 
-it("add-flow does NOT clear or boot the active account (wasNew = true keeps the active put)", async () => {
+it("a re-login of a signed-out account boots it (single user back after logout)", async () => {
   scratch();
   const app = express();
   app.use(express.json());
-  const added: string[] = [];
+  const booted: (string | undefined)[] = [];
   app.use(
     createAuthRouter(
       { queue: new RequestQueue(1) },
       {
+        listAccounts: async () => ({
+          accounts: [account("solo")],
+          activeId: "solo",
+        }),
+        onAuthenticated: async (accountId?: string) => {
+          booted.push(accountId);
+        },
+      },
+    ),
+  );
+  const { server, baseUrl } = await listen(app);
+  try {
+    vi.mocked(checkDesktopLogin).mockResolvedValue({
+      ready: true,
+      sync: true,
+      method: "login",
+      accountId: "solo",
+    });
+    const res = await fetch(`${baseUrl}/auth/sign-in/status?id=whatever`);
+    expect(res.status).toBe(200);
+    await res.json();
+    expect(booted).toEqual(["solo"]);
+  } finally {
+    vi.mocked(checkDesktopLogin).mockReset();
+    await closeServer(server);
+  }
+});
+
+it("signed-out /auth keeps dead accounts on the board with a Relogin button", async () => {
+  scratch();
+  const app = express();
+  app.use(express.json());
+  app.use(
+    createAuthRouter(
+      { queue: new RequestQueue(1) },
+      {
+        listAccounts: async () => ({
+          accounts: [
+            account("ra", {
+              dead: true,
+              deadAt: "2026-01-02T00:00:00.000Z",
+              deadReason: "token refresh failed: 422",
+            }),
+            account("lu"),
+          ],
+          activeId: "ra",
+        }),
+      },
+    ),
+  );
+  const { server, baseUrl } = await listen(app);
+  try {
+    const res = await fetch(`${baseUrl}/auth`);
+    const html = await res.text();
+    expect(res.status).toBe(200);
+    expect(html).toContain('id="signInBtn"'); // sign-in card is still there
+    // Only the dead account is shown; a healthy stored one is not
+    // advertised while nobody is signed in.
+    expect(html).toContain('data-id="ra"');
+    expect(html).not.toContain('data-id="lu"');
+    expect(html).toContain('data-act="relogin"');
+    // The board sits above the sign-in card.
+    expect(html.indexOf('data-id="ra"')).toBeLessThan(
+      html.indexOf('id="signInBtn"'),
+    );
+    // Session-bound actions are not offered without a session.
+    expect(html).not.toContain('data-act="toggle"');
+    expect(html).not.toContain('data-act="up"');
+    expect(html).not.toContain('id="addAccountBtn"');
+    expect(html).not.toContain('id="logout"');
+  } finally {
+    await closeServer(server);
+  }
+});
+
+it("signed-out /auth without any dead account renders only the sign-in card", async () => {
+  scratch();
+  const app = express();
+  app.use(express.json());
+  app.use(
+    createAuthRouter(
+      { queue: new RequestQueue(1) },
+      {
+        listAccounts: async () => ({
+          accounts: [account("lu")],
+          activeId: "lu",
+        }),
+      },
+    ),
+  );
+  const { server, baseUrl } = await listen(app);
+  try {
+    const html = await (await fetch(`${baseUrl}/auth`)).text();
+    expect(html).toContain('id="signInBtn"');
+    expect(html).not.toContain('class="accounts');
+  } finally {
+    await closeServer(server);
+  }
+});
+
+it("a login while another account is serving joins the roster passively (active stays put)", async () => {
+  scratch();
+  const app = express();
+  app.use(express.json());
+  const added: string[] = [];
+  const booted: (string | undefined)[] = [];
+  app.use(
+    createAuthRouter(
+      { queue: new RequestQueue(1), authManager: liveAuthManager() },
+      {
+        listAccounts: async () => ({
+          accounts: [account("a"), account("x-added")],
+          activeId: "a",
+        }),
+        onAuthenticated: async (accountId?: string) => {
+          booted.push(accountId);
+        },
         onAccountAdded: async (id: string) => {
           added.push(id);
         },
@@ -506,12 +678,12 @@ it("add-flow does NOT clear or boot the active account (wasNew = true keeps the 
       sync: true,
       method: "login",
       accountId: "x-added",
-      wasNew: true,
     });
     const res = await fetch(`${baseUrl}/auth/sign-in/status?id=whatever`);
     expect(res.status).toBe(200);
     await res.json();
     expect(added).toEqual(["x-added"]);
+    expect(booted).toEqual([]);
   } finally {
     vi.mocked(checkDesktopLogin).mockReset();
     await closeServer(server);

@@ -25,10 +25,7 @@ import { safeConfig } from "../error-handler.js";
 import { htmlPage, escapeHtml } from "../web-ui.js";
 import { isLocalRequest } from "../access.js";
 import { VERSION } from "../../app/version.js";
-import {
-  getMultiAccountConfig,
-  getWebappConfig,
-} from "../../app/config.js";
+import { getMultiAccountConfig, getWebappConfig } from "../../app/config.js";
 import {
   getMultiAccountConfigSafe,
   isMultiAccountEnabled,
@@ -36,17 +33,21 @@ import {
 } from "../../app/multi-account-guards.js";
 import {
   renderAccountBoard,
-  boardMiniBars,
+  allBurnGraph,
+  allBurnGraphBody,
   boardBucketBar,
   boardChecked,
   accountErrorState,
   ACCOUNT_BOARD_CSS,
   ACCOUNT_BOARD_BIND,
 } from "./auth-board.js";
+import { renderBurnGraph } from "./burn-graph.js";
+import type { BurnSeriesView } from "../../auth/accounts/burn-ledger.js";
 import {
   broadcastAccountSwitched,
   aliveAccounts,
   isDeadAccount,
+  shouldActivateOnSignIn,
   type AccountMeta,
 } from "../../auth/accounts/index.js";
 import type { QuotaBucketName } from "../../auth/accounts/plans.js";
@@ -111,7 +112,6 @@ export interface AuthRouterHooks {
   }>;
 }
 
-
 /** The Proton sign-in card + its binding script. */
 /** Loose variant of the tracker's snapshot view for the /auth hooks:
  * string-keyed buckets (partial fixture maps stay assignable), per-bucket
@@ -120,6 +120,7 @@ export interface QuotaSnapLoose {
   checkedAt?: number;
   checkError?: string | null;
   buckets: Partial<Record<string, TrackerBucketView>>;
+  burn?: BurnSeriesView;
 }
 
 function renderAuthPage(state: {
@@ -132,10 +133,13 @@ function renderAuthPage(state: {
   maxAccounts?: number;
   /** Render the sign-in card under the roster (/auth?add=1). */
   showAddForm?: boolean;
-  /** Single-account mode: the roster is the WHOLE account UI — no
-   * Use/Add/reorder/failover controls, Log out rides the lone card,
-   * the card takes the full section width. */
+  /** Single-account mode: the same board as multi-account, holding the one
+   * signed-in account (no Add account; roster-only actions are hidden). */
   singleMode?: boolean;
+  /** Rendered without a live session (signed out or refused at boot):
+   * rows stay, a dead account keeps its Relogin button, session-bound
+   * actions are hidden. */
+  signedOut?: boolean;
   quota?: (
     id: string,
   ) => ReturnType<NonNullable<AuthRouterHooks["accountQuota"]>> | null;
@@ -152,20 +156,27 @@ function renderAuthPage(state: {
         maxAccounts: state.maxAccounts ?? 0,
         singleMode: state.singleMode ?? false,
         showAddForm: state.showAddForm ?? false,
+        signedOut: state.signedOut ?? false,
         quota: state.quota ?? null,
         serving: state.serving ?? null,
         routing,
       }) +
       `<script>${ACCOUNT_BOARD_BIND}</script>`
-    : `<button type="button" class="secondary" id="logout" style="margin-top:0.5rem">Log out</button>`;
+    : "";
+  // Stored accounts stay on the page even while nobody is signed in: a
+  // dead account's row carries its Relogin button instead of vanishing
+  // behind a bare sign-in card.
   const inner = state.loggedIn
     ? board +
       (state.showAddForm
-        ? signInCard(state.sessionNotice, true) + `<script>${SIGNIN_BIND}</script>`
+        ? signInCard(state.sessionNotice, true) +
+          `<script>${SIGNIN_BIND}</script>`
         : "")
-    : signInCard(state.sessionNotice) + `<script>${SIGNIN_BIND}</script>`;
+    : board +
+      signInCard(state.sessionNotice) +
+      `<script>${SIGNIN_BIND}</script>`;
   return htmlPage({
-    title: "Account · lumo-box",
+    title: "Account · Lumo-Box",
     body: inner,
     extraCss: ACCOUNT_BOARD_CSS,
     wide: true,
@@ -174,7 +185,6 @@ function renderAuthPage(state: {
     localUi: state.localUi,
   });
 }
-
 
 /** The Proton sign-in card + its binding script. Rendered standalone on the
  * logged-out page and (via /auth?add=1) below the account board to add
@@ -358,8 +368,7 @@ async function activateAccount(
     }
     return { ok: true };
   } catch (error) {
-    const message =
-      errorMessage(error, "Account activation failed");
+    const message = errorMessage(error, "Account activation failed");
     logger.error({ error, accountId: id, via }, "Account activation failed");
     return { ok: false, status: 500, error: message };
   }
@@ -400,8 +409,7 @@ async function removeAccount(
     logger.info({ accountId: id, via, nextActiveId: next }, "Account removed");
     return { ok: true, status: 200, activeId: next };
   } catch (error) {
-    const message =
-      errorMessage(error, "Account removal failed");
+    const message = errorMessage(error, "Account removal failed");
     logger.error({ error, accountId: id, via }, "Account removal failed");
     return { ok: false, status: 500, error: message };
   }
@@ -416,10 +424,7 @@ export function createAuthRouter(
   router.get("/auth", (req, res) => handleAuthPage(req, res));
   router.get("/account", (req, res) => handleAuthPage(req, res));
 
-  const handleAuthPage = async (
-    req: Request,
-    res: Response,
-  ): Promise<void> => {
+  const handleAuthPage = async (req: Request, res: Response): Promise<void> => {
     if (deps.authManager && !deps.authManager.getProvider().isValid()) {
       try {
         await deps.authManager.refreshNow();
@@ -494,9 +499,11 @@ export function createAuthRouter(
             ? {
                 accounts: accountsBlock.accounts,
                 activeId: accountsBlock.activeId,
+                // Solo is a roster of one: the count reads "1 / 1" like
+                // the multi-account board's "N / max".
                 maxAccounts: multiAccount.enabled
                   ? multiAccount.maxAccounts
-                  : 0,
+                  : 1,
                 singleMode: !multiAccount.enabled,
                 ...(hooks.accountQuota ? { quota: hooks.accountQuota } : {}),
                 ...(servingState ? { serving: servingState.serving } : {}),
@@ -510,11 +517,38 @@ export function createAuthRouter(
       return;
     }
 
+    // Signed out, but dead accounts still belong on the page: a session
+    // that died in the night leaves its account tombstoned on the board
+    // with a Relogin button instead of an empty sign-in card.
+    let signedOutAccounts: AccountMeta[] = [];
+    if (hooks.listAccounts) {
+      try {
+        signedOutAccounts = (await hooks.listAccounts()).accounts.filter((a) =>
+          isDeadAccount(a),
+        );
+      } catch (error) {
+        logger.warn({ error }, "Could not load the account list for /auth");
+      }
+    }
+    const multiAccount = getMultiAccountConfig();
+    const servingState = hooks.serving
+      ? await hooks.serving().catch(() => null)
+      : null;
     res.type("html").send(
       renderAuthPage({
         loggedIn: false,
         sessionNotice: hooks.getSessionNotice?.() ?? undefined,
         localUi: isLocalRequest(req),
+        ...(signedOutAccounts.length
+          ? {
+              accounts: signedOutAccounts,
+              activeId: null,
+              maxAccounts: multiAccount.enabled ? multiAccount.maxAccounts : 1,
+              singleMode: !multiAccount.enabled,
+              signedOut: true,
+              ...(servingState ? { serving: servingState.serving } : {}),
+            }
+          : {}),
       }),
     );
   };
@@ -589,11 +623,18 @@ export function createAuthRouter(
           "Could not persist auth.method after Proton sign-in",
         );
       }
-      // Fresh sign-in → activate the saved slot, not whatever the
-      // manifest points at. ADD keeps the previously active account
-      // serving — a free quota probe seeds the ledger so the roster
-      // shows live quota without a rename/navigate cycle.
-      if (result.wasNew && hooks.onAccountAdded) {
+      // Only the first login (no live session / no active account) or a
+      // re-login of the active account boots the saved slot. Any other
+      // login joins the roster passively: the active account keeps
+      // serving and gets only a free quota probe.
+      const activeId = (await rosterOnce(hooks)).activeId;
+      const liveSession = Boolean(deps.authManager?.getProvider().isValid());
+      const activate = shouldActivateOnSignIn({
+        liveSession,
+        activeId,
+        accountId: result.accountId ?? "",
+      });
+      if (!activate && hooks.onAccountAdded) {
         await hooks.onAccountAdded(result.accountId!);
       } else {
         await hooks.onAuthenticated?.(result.accountId);
@@ -692,7 +733,7 @@ export function createAuthRouter(
    * API surface already carried one). */
   const registerAccountAction = (
     action: string,
-    opts: { v1?: boolean },
+    opts: { v1?: boolean; singleMode?: boolean },
     run: (
       req: Request,
       res: Response,
@@ -707,9 +748,11 @@ export function createAuthRouter(
       surfaces.push(["/v1/auth", "POST /v1", openaiError]);
     }
     for (const [pathPrefix, via, shaper] of surfaces) {
+      const handler = (req: Request, res: Response) =>
+        run(req, res, via, shaper);
       router.post(
         `${pathPrefix}/accounts/:id/${action}`,
-        gatedOnMultiAccount((req, res) => run(req, res, via, shaper)),
+        opts.singleMode ? handler : gatedOnMultiAccount(handler),
       );
     }
   };
@@ -731,18 +774,23 @@ export function createAuthRouter(
       }),
   );
 
-  registerAccountAction("rename", { v1: true }, async (req, res, via, shaper) =>
-    runAccountAction(req, res, "rename", via, shaper, async (id, fail) => {
-      if (!hooks.onAccountRenamed) {
-        fail(500, "Account rename is not wired on this server");
-        return undefined;
-      }
-      const label = typeof req.body?.label === "string" ? req.body.label : "";
-      return {
-        id,
-        label: await hooks.onAccountRenamed(id, label),
-      };
-    }),
+  // Rename is a cosmetic label on the vault entry: it works with one
+  // account too (every other roster action needs a roster to act on).
+  registerAccountAction(
+    "rename",
+    { v1: true, singleMode: true },
+    async (req, res, via, shaper) =>
+      runAccountAction(req, res, "rename", via, shaper, async (id, fail) => {
+        if (!hooks.onAccountRenamed) {
+          fail(500, "Account rename is not wired on this server");
+          return undefined;
+        }
+        const label = typeof req.body?.label === "string" ? req.body.label : "";
+        return {
+          id,
+          label: await hooks.onAccountRenamed(id, label),
+        };
+      }),
   );
 
   registerAccountAction(
@@ -817,16 +865,25 @@ export function createAuthRouter(
     }),
   );
 
-  registerAccountAction("remove", {}, async (req, res, via, shaper) =>
-    runAccountAction(req, res, "remove", via, shaper, async (id, fail) => {
+  // Logout of one account: revokes its Proton session and deletes its stored
+  // tokens (the roster's "Log out" button). "remove" stays as an alias for
+  // existing callers.
+  const logoutAccount = async (
+    req: Request,
+    res: Response,
+    via: string,
+    shaper: ErrorShaper,
+  ) =>
+    runAccountAction(req, res, "logout", via, shaper, async (id, fail) => {
       const outcome = await removeAccount(id, hooks, via);
       if (!outcome.ok) {
-        fail(outcome.status, outcome.error ?? "Account removal failed");
+        fail(outcome.status, outcome.error ?? "Account logout failed");
         return undefined;
       }
       return { activeId: outcome.activeId };
-    }),
-  );
+    });
+  registerAccountAction("logout", {}, logoutAccount);
+  registerAccountAction("remove", {}, logoutAccount);
 
   // Floors work in BOTH modes: a lone account with a floor renders the
   // same 429 Proton would send, so agents back off and the reserved
@@ -925,11 +982,14 @@ export function createAuthRouter(
       serving: servingState?.serving ?? null,
       accounts: accounts.map((a) => ({
         id: a.id,
-        q: boardMiniBars(snapOf(a.id)),
         b: QUOTA_BUCKETS.map((bucket) => boardBucketBar(snapOf(a.id), bucket)),
         chk: boardChecked(snapOf(a.id)),
         err: accountErrorState(a, snapOf(a.id)),
+        burn: renderBurnGraph(snapOf(a.id)?.burn),
       })),
+      burnAll: isMultiAccountEnabled()
+        ? allBurnGraphBody(accounts, snapOf)
+        : "",
     });
   });
 

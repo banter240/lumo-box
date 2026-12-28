@@ -41,23 +41,17 @@ type Pending = {
 
 const pending = new Map<string, Pending>();
 
-// Slot id + was-new flag of the most recent forkTokens() save
-// (multi-account only). Handoff channel into checkDesktopLogin: both run
-// in the same process, strictly in save-then-consume order (status poll →
-// ready response), and consumeLastSavedAccountId resets it so a stale
-// value never leaks into a later, unrelated sign-in. `wasNew` decides the
-// post-sign-in behavior: a NEW account saved while others existed is an
-// "add" (stays passive — the active one keeps serving); otherwise the
-// sign-in is the primary act and the saved slot boots.
+// Slot id of the most recent forkTokens() save. Handoff channel into
+// checkDesktopLogin: both run in the same process, strictly in
+// save-then-consume order (status poll → ready response), and
+// consumeLastSavedAccountId resets it so a stale value never leaks into a
+// later, unrelated sign-in.
 let lastSavedAccountId: string | undefined;
-let lastSavedWasNew: boolean | undefined;
 
-function consumeLastSavedAccountId(): { id?: string; wasNew?: boolean } {
+function consumeLastSavedAccountId(): { id?: string } {
   const id = lastSavedAccountId;
-  const wasNew = lastSavedWasNew;
   lastSavedAccountId = undefined;
-  lastSavedWasNew = undefined;
-  return { id, wasNew };
+  return { id };
 }
 
 export type DesktopLoginStart = {
@@ -231,13 +225,9 @@ export async function forkTokens(
     throw new Error("persistExtractedTokens did not return an account id");
   }
   const { id, isNew } = result;
-  // Remember which slot this sign-in landed in: the caller re-boots the
-  // session onAuthenticated, and WITHOUT the id the boot falls back to
-  // manifest.activeId — activating the OLD account instead of the one
-  // the user just typed credentials for (fresh-credential logins
-  // would silently resurrect a retired account otherwise).
+  // Remember which slot this sign-in landed in: the caller decides from
+  // the id whether the slot boots or only joins the roster.
   lastSavedAccountId = id;
-  lastSavedWasNew = isNew;
   logger.info(
     { accountId: id, isNew, sync: hasProtonSyncKeys(tokens) },
     "Proton desktop login saved",
@@ -252,10 +242,6 @@ export async function checkDesktopLogin(id: string): Promise<
       sync: boolean;
       method: "login";
       accountId?: string;
-      /** True when the save CREATED the slot (an add): the caller keeps
-       * the previously active account and only seeds the new one's
-       * quota. False/undefined = first login or re-login → boot it. */
-      wasNew?: boolean;
     }
 > {
   dropExpired();
@@ -274,16 +260,14 @@ export async function checkDesktopLogin(id: string): Promise<
 
   const tokens = await forkTokens(json, item.key);
   pending.delete(id);
-  // Handoff into the sign-in route: the id tells onAuthenticated WHICH
-  // slot to boot; `wasNew` marks an ADD (active account stays put) vs
-  // a first login or re-login (boots the saved slot).
-  const { id: accountId, wasNew } = consumeLastSavedAccountId();
+  // Handoff into the sign-in route: the id names the slot the sign-in
+  // landed in; the route decides whether it boots or only joins the roster.
+  const { id: accountId } = consumeLastSavedAccountId();
   return {
     ready: true,
     sync: hasProtonSyncKeys(tokens),
     method: "login",
     accountId,
-    wasNew,
   };
 }
 

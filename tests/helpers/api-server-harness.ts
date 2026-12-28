@@ -271,6 +271,7 @@ export function createApiServerHarness(
     getAuthManager: () => undefined,
     getSessionNotice: () => null,
     setOnSessionInvalid: () => {},
+    setOnSessionRecovered: () => {},
     setOnAccountDead: () => {},
     getLumoClient: () =>
       opts.fakeClient ? ({ __fake: true } as unknown as LumoClient) : undefined,

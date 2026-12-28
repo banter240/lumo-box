@@ -267,15 +267,135 @@ describe("AccountStore.saveAccount", () => {
   });
 });
 
+describe("identity dedupe (re-login with a fresh primary key)", () => {
+  // A re-login can hand out a new primary PGP key while the old one stays
+  // on the account: same Proton account, different userKeys[0].ID.
+  function reloginTokens(
+    oldKey: string,
+    newKey: string,
+    extractedAt = "2026-02-02T00:00:00.000Z",
+  ): StoredTokens {
+    return {
+      method: "login",
+      uid: `uid-${oldKey}`,
+      accessToken: `at-${newKey}`,
+      refreshToken: `rt-${newKey}`,
+      extractedAt,
+      userKeys: [
+        { ID: newKey, PrivateKey: "", Primary: 1, Active: 1 },
+        { ID: oldKey, PrivateKey: "", Primary: 0, Active: 1 },
+      ],
+      masterKeys: [],
+    } as unknown as StoredTokens;
+  }
+
+  it("upserts a re-login onto the existing slot instead of adding a duplicate", async () => {
+    scratch();
+    const store = storeFor(5);
+    await store.saveAccount(tokensFor("oldkey", "2026-01-01T00:00:00.000Z"));
+    const result = await store.saveAccount(reloginTokens("oldkey", "newkey"));
+    expect(result).toEqual({ id: "oldkey", isNew: false });
+    const manifest = readManifest(manifestPath());
+    expect(manifest?.accounts.map((a) => a.id)).toEqual(["oldkey"]);
+    // The newer key pair is stored in the surviving slot.
+    const tokens = await readVault(
+      store.vaultPathFor("oldkey"),
+      keyConfigFor(scratchEnv.last()),
+    );
+    expect(tokens.userKeys?.[0]?.ID).toBe("newkey");
+    expect(tokens.accessToken).toBe("at-newkey");
+  });
+
+  it("revives a dead entry on re-login even when its key id drifted", async () => {
+    scratch();
+    const store = storeFor(5);
+    await store.saveAccount(tokensFor("oldkey"));
+    await store.markDead("oldkey", "token refresh failed: 422");
+    const result = await store.saveAccount(reloginTokens("oldkey", "newkey"));
+    expect(result).toEqual({ id: "oldkey", isNew: false });
+    const entry = readManifest(manifestPath())?.accounts.find(
+      (a) => a.id === "oldkey",
+    );
+    expect(entry?.dead).toBeUndefined();
+    expect(store.hasVault("newkey")).toBe(false);
+  });
+
+  it("folds an already-duplicated roster into one entry at boot", async () => {
+    scratch();
+    const store = storeFor(5);
+    // Reproduce the broken state: two slots for one Proton identity, one
+    // dead with the old label/floors, one fresh from the re-login.
+    await store.saveAccount(tokensFor("oldkey", "2026-01-01T00:00:00.000Z"));
+    await store.renameAccount("oldkey", "RA");
+    await store.setAccountFloors("oldkey", { max: 150 });
+    await store.markDead("oldkey", "token refresh failed: 422");
+    await store.saveAccount(reloginTokens("oldkey", "newkey"));
+    // Reproduce a manifest with a duplicate slot for the same identity.
+    const manifest = readManifest(manifestPath())!;
+    manifest.accounts.push({
+      ...manifest.accounts[0],
+      id: "newkey",
+      label: "Account newkey",
+      userId: "newkey",
+      dead: undefined,
+      deadAt: undefined,
+      deadReason: undefined,
+      floors: undefined,
+      createdAt: "2026-02-02T00:00:00.000Z",
+    });
+    manifest.accounts[0].dead = true;
+    manifest.accounts[0].deadAt = "2026-01-05T00:00:00.000Z";
+    manifest.accounts[0].deadReason = "token refresh failed: 422";
+    manifest.activeId = "oldkey";
+    writeManifest(manifestPath(), manifest);
+    // Give the duplicate its own vault holding the fresh login tokens.
+    await writeVault(
+      store.vaultPathFor("newkey"),
+      reloginTokens("oldkey", "newkey"),
+      keyConfigFor(scratchEnv.last()),
+    );
+
+    const folded = await store.reconcileIdentities();
+
+    expect(folded).toEqual(["newkey"]);
+    const after = readManifest(manifestPath())!;
+    expect(after.accounts.map((a) => a.id)).toEqual(["oldkey"]);
+    // The preferred entry (label, floors) survives and is alive again.
+    expect(after.accounts[0].label).toBe("RA");
+    expect(after.accounts[0].floors).toEqual({ max: 150 });
+    expect(after.accounts[0].dead).toBeUndefined();
+    // The fresh tokens moved into the surviving slot.
+    const tokens = await readVault(
+      store.vaultPathFor("oldkey"),
+      keyConfigFor(scratchEnv.last()),
+    );
+    expect(tokens.accessToken).toBe("at-newkey");
+    expect(store.hasVault("newkey")).toBe(false);
+  });
+
+  it("leaves distinct accounts alone", async () => {
+    scratch();
+    const store = storeFor(5);
+    await store.saveAccount(tokensFor("a"));
+    await store.saveAccount(tokensFor("b"));
+    expect(await store.reconcileIdentities()).toEqual([]);
+    expect(await store.list()).toHaveLength(2);
+  });
+});
+
 describe("chooseBootAccountId", () => {
   const all = (...ids: string[]) => ids.map((id) => ({ id }));
 
   it("keeps the requested id when its vault is readable", () => {
-    expect(chooseBootAccountId(all("a", "b"), "a", (id) => id === "b", "b")).toBe("b");
+    expect(
+      chooseBootAccountId(all("a", "b"), "a", (id) => id === "b", "b"),
+    ).toBe("b");
   });
 
   it("falls back to the active id when the requested vault is gone", () => {
-    expect(chooseBootAccountId(all("a", "b"), "b", (id) => id === "b", "a")).toBe("b");
+    expect(
+      chooseBootAccountId(all("a", "b"), "b", (id) => id === "b", "a"),
+    ).toBe("b");
   });
 
   it("falls back to the first readable slot when activeId's vault is gone", () => {

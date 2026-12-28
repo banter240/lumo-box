@@ -133,7 +133,7 @@ if (document.visibilityState === "visible") {
     "Waiting for Proton sign-in\u2026";
 }
 </script></div>`;
-  return minimalPage({ title: "Sign in · lumo-box", body, extraCss: css });
+  return minimalPage({ title: "Sign in · Lumo-Box", body, extraCss: css });
 }
 
 /**
@@ -163,19 +163,17 @@ export function observeForkRedemption(
     .then(async (tokens) => {
       if (getMultiAccountConfigSafe()?.enabled) {
         // Multi-account: forkTokens already routed the harvest into the
-        // account's OWN slot. When the webapp redeemed a fork for a
-        // DIFFERENT account than the box's active one, the box FOLLOWS the
-        // app (the user's invariant: whatever the webapp is signed in as
-        // is the active account) — the server.ts-wired hook activates the
-        // harvested account and broadcasts, so every other tab converges
-        // too. Same account: the hook is a no-op (already active).
+        // account's OWN slot. The server.ts-wired hook decides whether the
+        // harvested account becomes active (only when nothing is served
+        // yet) or just joins the roster while the active account keeps
+        // serving.
         const harvestedId = tokens.userKeys?.[0]?.ID ?? tokens.uid;
         logger.info(
           {
             harvestedId,
             sync: hasProtonSyncKeys(tokens),
           },
-          "webapp signin: fork harvested; following the app's account",
+          "webapp signin: fork harvested",
         );
         await onHarvestedAccount?.(harvestedId);
         return;

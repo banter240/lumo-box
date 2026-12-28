@@ -81,8 +81,8 @@ describe("relogin does not clone the slot (saveAccount upsert semantics)", () =>
   it("same userKeys[0].ID re-login maps to ONE account id (the dedupe key saveAccount upserts on)", async () => {
     // accountIdFromTokens is the identifier bridge: a Proton re-login
     // returns the same userKey ID, so saveAccount hits the existing
-    // slot (isNew=false — no wasNew/add semantics, no duplicate roster
-    // row). Pinned end-to-end in accounts-store.test.ts ("upserts by
+    // slot (no duplicate roster row). Pinned end-to-end in
+    // accounts-store.test.ts ("upserts by
     // id"); asserted here because the Relogin flow depends on it.
     const { accountIdFromTokens } =
       await import("../../src/auth/accounts/store.js");

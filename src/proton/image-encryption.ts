@@ -159,6 +159,11 @@ export function imageMimeForFile(name: string): string {
   return "image/png";
 }
 
+/** Strip everything but [a-zA-Z0-9-] from an image id; empty means unusable. */
+export function safeImageId(id: string): string {
+  return id.replace(/[^a-zA-Z0-9-]/g, "");
+}
+
 /** Markdown for a generated image sent to the client (format documented in the README). */
 export function generatedImageMarkdown(
   imageId: string,
@@ -199,10 +204,10 @@ export function isServedImageFile(name: string): boolean {
 }
 
 function readPersistedImageById(id: string): string | undefined {
-  const safeId = id.replace(/[^a-zA-Z0-9-]/g, "");
+  const safeId = safeImageId(id);
   if (!safeId) return undefined;
   try {
-    for (const ext of ["png", "jpg", "gif", "webp"]) {
+    for (const ext of Object.values(IMAGE_EXT_BY_MIME)) {
       try {
         const base64 = readFileSync(
           join(imagesDir(), `${safeId}.${ext}`),
@@ -224,7 +229,7 @@ function readPersistedImageById(id: string): string | undefined {
  * to point there, never opened as-is: a path from client text is untrusted.
  */
 function readPersistedImage(path: string, id: string): string | undefined {
-  const safeId = id.replace(/[^a-zA-Z0-9-]/g, "");
+  const safeId = safeImageId(id);
   if (!safeId) return undefined;
   try {
     // Only accept paths inside the images dir; decodeURI first so encoded

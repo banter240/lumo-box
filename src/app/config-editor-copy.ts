@@ -61,7 +61,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     id: "connectorsApprovals",
     title: "Approvals",
     parent: "connectors",
-    blurb: "How long the box waits when a tool needs your approval.",
+    blurb: "How long Lumo-Box waits when a tool needs your approval.",
   },
   {
     id: "connectorsBash",
@@ -190,7 +190,7 @@ export const CONFIG_CATEGORIES: ConfigCategory[] = [
     title: "Privacy Guard",
     parent: "server",
     blurb:
-      "Mask personal data before a request leaves the box, restore it in the reply.",
+      "Mask personal data before a request leaves Lumo-Box, restore it in the reply.",
   },
   {
     id: "auth",
@@ -484,7 +484,7 @@ const COPY: Record<string, FieldCopy> = {
   "server.customTools.native.toolPin": {
     label: "Native tool pin",
     hint: "Append the 'use native function-calling, never JSON text' note to native requests.",
-    more: "Desktop parity: the desktop app sends its system prompt unmodified, while the box appends this pin so the model does not fall back to the legacy JSON-in-text protocol. Set false to measure desktop parity (A/B testing).",
+    more: "Desktop parity: the desktop app sends its system prompt unmodified, while Lumo-Box appends this pin so the model does not fall back to the legacy JSON-in-text protocol. Set false to measure desktop parity (A/B testing).",
   },
   "server.customTools.native.instructions.modules": {
     label: "Native instruction modules",
@@ -553,7 +553,7 @@ const COPY: Record<string, FieldCopy> = {
   },
   "auth.multiAccount.routing": {
     label: "Account routing",
-    hint: "How the box picks the account behind a request. account: one active account serves everything — sequential for every tier (quota walls swap the whole account). bucket (per-tier routing): the lite and max model pools each keep their own serving account and their own strategy (strategies.lite / strategies.max) — a lite-model storm fails only lite traffic over to another account while max stays where it is. Conversations stay pinned to one account per model pool until that pool truly walls, so Proton never sees one chat continued from two accounts. Requires auth.multiAccount.enabled: per-tier pools need stored accounts.",
+    hint: "How Lumo-Box picks the account behind a request. account: one active account serves everything — sequential for every tier (quota walls swap the whole account). bucket (per-tier routing): the lite and max model pools each keep their own serving account and their own strategy (strategies.lite / strategies.max) — a lite-model storm fails only lite traffic over to another account while max stays where it is. Conversations stay pinned to one account per model pool until that pool truly walls, so Proton never sees one chat continued from two accounts. Requires auth.multiAccount.enabled: per-tier pools need stored accounts.",
     choices: ENUMS.ROUTING_MODES,
   },
   "auth.multiAccount.balanceThreshold": {
@@ -562,7 +562,7 @@ const COPY: Record<string, FieldCopy> = {
   },
   "auth.multiAccount.balanceBreakThreshold": {
     label: "Balance break threshold",
-    hint: "Under strategy = balanced (either pool): a remaining-quota lead at/above this (messages) overrides both the queue-idle gate and the anti-ping-pong hold, so even a continuously busy box switches instead of camping on one account.",
+    hint: "Under strategy = balanced (either pool): a remaining-quota lead at/above this (messages) overrides both the queue-idle gate and the anti-ping-pong hold, so even a continuously busy Lumo-Box switches instead of camping on one account.",
   },
   "auth.multiAccount.refreshInactive": {
     label: "Refresh inactive accounts",
@@ -683,11 +683,11 @@ const COPY: Record<string, FieldCopy> = {
   "conversations.useFallbackStore": {
     label: "In-memory conversation store",
     hint: "Off: the full web-app store (Redux + IndexedDB) — chats persist and sync. On: memory-only fallback.",
-    more: "Off: the same store the web/desktop app uses (Redux + IndexedDB under databasePath), so conversations persist and sync to Proton. While not logged in (no keyPassword) or if that store fails to start, the box falls back to in-memory automatically. On forces the simple in-memory store — nothing persists, nothing syncs; useful for debugging the upstream stack.",
+    more: "Off: the same store the web/desktop app uses (Redux + IndexedDB under databasePath), so conversations persist and sync to Proton. While not logged in (no keyPassword) or if that store fails to start, Lumo-Box falls back to in-memory automatically. On forces the simple in-memory store — nothing persists, nothing syncs; useful for debugging the upstream stack.",
   },
   "conversations.enableSync": {
     label: "Sync chats to Proton",
-    hint: "Off: the box works, Proton stores nothing. On: sessions appear in the web app.",
+    hint: "Off: Lumo-Box works, Proton stores nothing. On: sessions appear in the web app.",
     more: "With sync on, requires auth.method login (Proton keys in the vault); rclone has no Lumo scope. Incompatible with Multi-account: synced conversations are bound to ONE Proton account — the server refuses to start with both on (cross-account sync would corrupt chats and look like abuse to Proton). Without sync, chat still works and no store machinery runs; Proton will not store the thread.",
   },
   "conversations.projectName": {
@@ -735,7 +735,7 @@ const COPY: Record<string, FieldCopy> = {
   "updates.dockerSocket": {
     label: "Docker socket",
     hint: "Unix socket bind-mounted from the host so this process can pull and recreate itself.",
-    more: "No extra updater container. The socket is root-equivalent on the host — only mount it on a private box. Default /var/run/docker.sock matches docker-compose.yml.",
+    more: "No extra updater container. The socket is root-equivalent on the host — only mount it on a private Lumo-Box instance. Default /var/run/docker.sock matches docker-compose.yml.",
     examples: [{ label: "Example", value: "/var/run/docker.sock" }],
   },
   "updates.githubToken": {
@@ -849,14 +849,14 @@ const COPY: Record<string, FieldCopy> = {
   },
   "server.tls.enabled": {
     label: "TLS (https)",
-    hint: "auto = https when other devices can reach the box; on/off force it.",
+    hint: "auto = https when other devices can reach Lumo-Box; on/off force it.",
     choices: ENUMS.TLS_MODES,
     more: "The web app encrypts end-to-end in the browser with WebCrypto, which only exists in secure contexts (https or localhost): plain http on a LAN IP shows its Unsupported-browser page on every remote device. auto (default) serves https only when the listen host is not loopback, so local CLI/API clients keep using http://localhost. With no cert files configured, a self-signed certificate is generated on first start — browsers ask once to proceed. Needs a restart.",
   },
   "server.tls.certFile": {
     label: "TLS certificate file",
     hint: "PEM certificate to serve. Empty = self-signed.",
-    more: "Point at your own CA-issued certificate (step-ca, Caddy, pfSense, ...) together with the key file; both empty = a self-signed certificate is generated and kept next to the box's data. Needs a restart.",
+    more: "Point at your own CA-issued certificate (step-ca, Caddy, pfSense, ...) together with the key file; both empty = a self-signed certificate is generated and kept next to Lumo-Box's data. Needs a restart.",
   },
   "server.tls.keyFile": {
     label: "TLS key file",
@@ -973,7 +973,7 @@ const COPY: Record<string, FieldCopy> = {
   "server.pacing.userTurnGapMs": {
     label: "User message gap (ms)",
     hint: "Minimum gap between the user's own messages (a prompt, a queued message).",
-    more: "User turns pay this gap plus jitter, the simulated reading/typing pauses and the rare long pause. The very first dispatch of a lane (new chat, box start) pays nothing at all. 0 = no extra gap.",
+    more: "User turns pay this gap plus jitter, the simulated reading/typing pauses and the rare long pause. The very first dispatch of a lane (new chat, Lumo-Box start) pays nothing at all. 0 = no extra gap.",
     examples: sample("2000"),
   },
   "server.pacing.minJitterMs": {

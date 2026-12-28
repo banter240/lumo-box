@@ -1,12 +1,7 @@
 import type { Server } from "http";
 import { createServer as createHttpsServer } from "https";
 import type { TlsOptions } from "tls";
-import {
-  existsSync,
-  readFileSync,
-  writeFileSync,
-  mkdirSync,
-} from "fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs";
 import express from "express";
 import {
   getMultiAccountConfigSafe,
@@ -63,6 +58,7 @@ import {
   broadcastAccountSwitched,
   decideFailover,
   sanitizeAccountId,
+  shouldActivateOnSignIn,
   aliveAccounts,
   type AccountMeta,
 } from "../auth/accounts/index.js";
@@ -144,6 +140,10 @@ export class APIServer {
     this.app.setOnSessionInvalid(() => {
       this.refreshAuthBindings();
       logger.warn("Session invalidated; waiting for /auth re-login");
+    });
+    this.app.setOnSessionRecovered(() => {
+      this.refreshAuthBindings();
+      logger.info("Session recovered on another account");
     });
     // A stored account tombstoned mid-flight (dead refresh token) must not
     // keep a pooled client alive; the next resolution picks a survivor.
@@ -320,7 +320,10 @@ export class APIServer {
           try {
             await store.pruneDeadAccounts();
           } catch (error) {
-            logger.warn({ error }, "Could not prune dead accounts before listing");
+            logger.warn(
+              { error },
+              "Could not prune dead accounts before listing",
+            );
           }
           return {
             accounts: await store.list(),
@@ -356,8 +359,7 @@ export class APIServer {
           if (!isMultiAccountEnabled()) return null;
           return {
             accounts: await this.app.getAccountStore().listAlive(),
-            activeId:
-              await this.app.resolveActiveAccountId(),
+            activeId: await this.app.resolveActiveAccountId(),
           };
         },
         singleAccount: () => ({
@@ -491,29 +493,44 @@ export class APIServer {
     });
 
     // Forward direction of the sign-out mirror: when the app redeems a
-    // fork for a DIFFERENT account (direct login at /webapp-signin/start),
-    // the harvested tokens already landed in that account's slot. The
-    // user's invariant is "whatever the webapp is signed in as IS the
-    // active account", so activate it here. Broadcasts only on a real
-    // change so other tabs converge without a redemption loop.
+    // fork, the harvested tokens already landed in that account's slot.
+    // A login only takes over the active session when nothing is being
+    // served yet (first account, fresh install) or when it re-authenticates
+    // the active account; another account joins the roster passively and the
+    // active account keeps serving.
     setHarvestedAccountHook(async (rawHarvestedId) => {
       if (!this.app.isAuthenticated()) return;
       // Slot ids are sanitized on write; compare/activate against the
       // sanitized form so an exotic id cannot slip past the equality check.
       const harvestedId = sanitizeAccountId(rawHarvestedId);
-      if (this.app.getActiveAccountId() === harvestedId) return;
+      const activeId = this.app.getActiveAccountId();
+      if (activeId === harvestedId) return;
+      const activate = shouldActivateOnSignIn({
+        liveSession: this.app.isAuthenticated(),
+        activeId,
+        accountId: harvestedId,
+      });
+      if (!activate) {
+        logger.info(
+          { accountId: harvestedId, activeId },
+          "webapp login stored; keeping the active account",
+        );
+        void this.app.probeAccountQuota(harvestedId);
+        void this.app.runEntitlementsExplorerForAccount(harvestedId);
+        return;
+      }
       try {
         await this.switchActiveAccount(harvestedId);
         logger.info(
           { accountId: harvestedId },
-          "webapp login followed: activated the harvested account",
+          "webapp login activated the harvested account (no active session)",
         );
       } catch (error) {
         // Unknown account id (webapp harvest raced a removal): keep the
         // current session; the login stays stored in its slot.
         logger.warn(
           { error, accountId: harvestedId },
-          "webapp login follow failed; keeping the current active account",
+          "webapp login activation failed; keeping the current active account",
         );
       }
     });
@@ -568,6 +585,8 @@ export class APIServer {
       sessionApiFor: (tokens, onStale, accountId) =>
         this.app.sessionApiForStoredTokens(tokens, onStale, accountId),
       observeQuota: (id, limits) => this.app.observePublicQuota(id, limits),
+      recordBoxBurn: (id, buckets, options) =>
+        this.app.recordBoxBurnPublic(id, buckets, options),
       markDepletedWithLocks: (id, bucket) =>
         this.app.markDepletedWithLocksPublic(id, bucket as QuotaBucketName),
       probeAccountQuota: (id) => this.app.probeAccountQuota(id),
@@ -638,8 +657,7 @@ export class APIServer {
             ? bound
             : resolveServingAccount("bucket", bucket, state);
       } else {
-        currentId =
-          await this.app.resolveActiveAccountId();
+        currentId = await this.app.resolveActiveAccountId();
       }
       const ledgerId = currentId ?? SINGLE_ACCOUNT_LEDGER_ID;
       // Pre-flight gate, driven by the SSOT admission policy (plans.ts):

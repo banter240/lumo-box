@@ -187,14 +187,14 @@ p { margin: 0; opacity: 0.8; font-size: 0.9rem; }
 input, button { font: inherit; padding: 0.6rem 0.75rem; border-radius: 6px; }
 .err { color: #d33; opacity: 1; }`;
   const body = `<form method="post" action="${UI_LOGIN_PATH}">
-<h1>Unlock lumo-box</h1>
+<h1>Unlock Lumo-Box</h1>
 <p>This page is only open from the machine running lumo-box. Enter the server API key to use it from this device.</p>
 ${error ? `<p class="err">${escapeHtml(error)}</p>` : ""}
 <input type="password" name="key" autocomplete="current-password" placeholder="API key" required autofocus>
 <input type="hidden" name="next" value="${escapeHtml(next)}">
 <button type="submit">Unlock</button>
 </form>`;
-  return minimalPage({ title: "Unlock lumo-box", body, extraCss: css });
+  return minimalPage({ title: "Unlock Lumo-Box", body, extraCss: css });
 }
 
 /** GET shows the unlock form; POST checks the API key and sets the UI session cookie. */

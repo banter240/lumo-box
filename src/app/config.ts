@@ -732,7 +732,7 @@ const serverMergedConfigSchema = z
         "conversations.enableSync must be false while auth.multiAccount.enabled is on: " +
         "sync binds conversation state (IndexedDB named after the account, " +
         "project spaces, remote conversation ids) to ONE Proton account. " +
-        "Running both makes the box push account A's chats into account B — " +
+        "Running both makes Lumo-Box push account A's chats into account B — " +
         "cross-account contamination Proton can flag as abuse.",
       path: ["auth", "multiAccount", "enabled"],
     },
