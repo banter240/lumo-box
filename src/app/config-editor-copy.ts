@@ -1199,6 +1199,11 @@ const COPY: Record<string, FieldCopy> = {
     hint: "Lumo generate_image, edit_image, describe_image. Uses your Lumo image allowance.",
     more: "On: image tools ride every real user request like the Lumo website — the MODEL decides whether to call them, no keyword gating. Only helper requests (title/summary) and runaway agent tool loops (see imageToolsLoopCap) are excluded. Generated images are decrypted in the proxy and streamed as markdown data URLs (![lumo:<id>](data:image/png;base64,...)); sending that message back lets Lumo edit the image. Raise the max request body for follow-ups. Off = no image tools advertised at all, image spending stays zero.",
   },
+  "server.enableSpeechToText": {
+    label: "Speech-to-text",
+    hint: "OpenAI-compatible POST /v1/audio/transcriptions on Proton's realtime transcription model. Use it as your Home Assistant STT engine.",
+    more: "The payload is WAV/PCM16 audio (16 kHz mono; 44.1/48 kHz is resampled) sent as multipart/form-data like every OpenAI STT client, or as a raw audio body. The box streams it to the same realtime transcription endpoint the Lumo web app's dictation button uses, U2L-encrypted with your Proton session. Point Home Assistant (LiteLLM integration, Speech-to-text subentry) or another OpenAI client at http://<box>:3004/v1. Off = route answers 403 and nothing is sent to Proton.",
+  },
   "server.imagesDelivery": {
     label: "Image delivery",
     hint: "How generated images reach the client: file-path reference or inline base64 data URL.",
@@ -1535,6 +1540,7 @@ export function fieldCategory(path: string): string {
   if (
     path === "server.enableWebSearch" ||
     path === "server.enableImageTools" ||
+    path === "server.enableSpeechToText" ||
     path === "server.imageToolsLoopCap" ||
     path === "server.imagesDelivery"
   )

@@ -13,6 +13,7 @@ import { createChatCompletionsRouter } from "../../src/api/routes/chat-completio
 import { createHealthRouter } from "../../src/api/routes/health.js";
 import { createModelsRouter } from "../../src/api/routes/models.js";
 import { createImagesRouter } from "../../src/api/routes/images.js";
+import { createAudioTranscriptionsRouter } from "../../src/api/routes/audio-transcriptions.js";
 import { RequestQueue } from "../../src/api/queue.js";
 import { LumoClient } from "../../src/lumo-client/index.js";
 import { createMockProtonApi } from "../../src/mock/mock-api.js";
@@ -95,6 +96,7 @@ export async function createTestServer(
   app.use(createChatCompletionsRouter(deps));
   app.use(createResponsesRouter(deps));
   app.use(createImagesRouter(deps));
+  app.use(createAudioTranscriptionsRouter(deps));
 
   const server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));

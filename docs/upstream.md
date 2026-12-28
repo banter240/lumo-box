@@ -101,16 +101,16 @@ src/
 
 ## Current State
 
-- **98 files** synced from `applications/lumo/src/app/` (`LUMO_FILES`); all but the
+- **99 files** synced from `applications/lumo/src/app/` (`LUMO_FILES`); all but the
   handful listed under Patched Files below are upstream-verbatim
-- **33 moved files** synced from `packages/lumo-api-client/` via the `PKG_FILE_MAP` in `sync.sh`
+- **34 moved files** synced from `packages/lumo-api-client/` via the `PKG_FILE_MAP` in `sync.sh`
   (mapped to `packages/lumo/src/lib/lumo-api-client/…` and `packages/lumo/src/keys.ts` / `types-api.ts`,
   with import specifiers rewritten to the local layout)
 - **3 frozen files** formerly synced from `packages/` (aesGcm.ts, hash.ts, mergeUint8Arrays.ts —
   upstream removed `packages/crypto` and `packages/utils` in favor of the `@protontech/crypto` npm package)
 - **10 patches** for Node.js adaptations (IndexedDB transaction healing, declaration-export
   and import-suffix details — see Patched Files)
-- **21 shims** in `lumo/` (local implementations; listed in `sync.sh` as `LUMO_SHIMS`; two more
+- **22 shims** in `lumo/` (local implementations; listed in `sync.sh` as `LUMO_SHIMS`; two more
   pure-local files have no upstream counterpart and are only listed in the table below)
 - **9 shims** (incl. `shared/lib/interfaces/Api.ts`), **1 `lumo-api-client` shim** (`core/desktop-tools.ts`,
   listed as `PKG_SHIMS`) and **1 synced file** (`lumo-usage/nativeMobileApp.ts`) in `proton/` (the crypto ones are frozen)
@@ -175,6 +175,7 @@ Local implementations that replace upstream Lumo app files. The sync script warn
 | `components/Conversation/artifact/artifactSourceDownload.ts` | Node adaptation of the artifact download builder (no reveal/vega)           |
 | `components/LumoIcon/LumoIcon.ts`                   | `IconName` type only (pure local; upstream is `.tsx`, not in `LUMO_SHIMS`)            |
 | `hooks/useGuestMigration.ts`                        | `GuestMigrationData` type only (browser hook migrates localStorage)                  |
+| `components/Composer/hooks/useDictation.ts`                  | Realtime transcription wire mirrored in `src/lumo-client/realtime-transcription.ts` |
 | `services/generation/recovery.ts`                   | Recovery read/remove wrappers over `dbApi.recovery`                                  |
 | `lib/lumo-api-client/index.ts`                      | Minimal barrel (pure local; upstream deleted the app barrel, no counterpart)          |
 | `redux/slices/index.ts`                             | Core slices only (no UI slices)                                                      |

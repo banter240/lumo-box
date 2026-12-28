@@ -8,11 +8,13 @@
  */
 
 export const PROTON_URLS = {
-    // Lumo domain - for Lumo-specific APIs and browser auth
-    LUMO_BASE: 'https://lumo.proton.me',
-    LUMO_API: 'https://lumo.proton.me/api',
+  // Lumo domain - for Lumo-specific APIs and browser auth
+  LUMO_BASE: "https://lumo.proton.me",
+  LUMO_API: "https://lumo.proton.me/api",
+  // Realtime transcription WebSocket (speech-to-text).
+  LUMO_REALTIME: "wss://lumo-api.proton.me",
 
-    // Account domain - for account APIs, SRP/rclone auth
-    ACCOUNT_BASE: 'https://account.proton.me',
-    ACCOUNT_API: 'https://account.proton.me/api',
+  // Account domain - for account APIs, SRP/rclone auth
+  ACCOUNT_BASE: "https://account.proton.me",
+  ACCOUNT_API: "https://account.proton.me/api",
 } as const;

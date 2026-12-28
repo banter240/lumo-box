@@ -51,8 +51,9 @@ export function sendInvalidRequestWithStatus(
 export function sendServerError(
   res: Response,
   message = "The server encountered an error while processing your request.",
+  status = 500,
 ): Response<OpenAIErrorBody> {
-  return res.status(500).json({
+  return res.status(status).json({
     error: {
       message,
       type: "server_error",

@@ -529,6 +529,12 @@ server:
   # turn off to keep image spending at zero.
   enableImageTools: true
 
+  # Speech-to-text engine: POST /v1/audio/transcriptions (OpenAI-compatible),
+  # backed by Proton's realtime transcription model — the same one the web
+  # app's dictation button uses. Point Home Assistant / LiteLLM / Open WebUI
+  # at it to use Lumo as the STT provider (Assist voice pipeline).
+  enableSpeechToText: true
+
   # Max images generated in one agent tool loop before image tools are
   # withdrawn (runaway-loop protection; agents can run dozens of requests
   # per user message). Analyzing/describing stays possible below the cap.

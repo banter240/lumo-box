@@ -24,3 +24,7 @@ export type { LumoApiGenerationRequest, ToolName } from "../../types-api.js";
 export type { GenerationResponseMessage } from "../../types-api.js";
 export type { AesGcmCryptoKey } from "../../crypto/types.js";
 export { postProcessTitle } from "./utils.js";
+export {
+  downsampleTo16kHzPCM16,
+  int16ArrayToBase64,
+} from "./core/realtime-audio.js";

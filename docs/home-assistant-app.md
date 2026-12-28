@@ -55,10 +55,13 @@ evaluation entity without any custom integration:
    plain HTTP, because Home Assistant rejects the self-signed cert on 3003).
    API key: the key from the app options.
 3. On the integration page add a **Conversation agent** subentry (model
-   `lumo` or `lumo-max`, device control `assist`) and optionally an **AI task
-   evaluation** subentry. The box has no audio endpoints, so leave the
-   speech-to-text and text-to-speech subentries out.
-4. Pick the agent under **Settings → Voice assistants** to use it in Assist.
+   `lumo` or `lumo-max`, device control `assist`), a **Speech-to-text**
+   subentry (the box's `/v1/audio/transcriptions`, Proton's realtime
+   transcription model — see [speech-to-text.md](speech-to-text.md)) and
+   optionally an **AI task** evaluation subentry. Text-to-speech stays with
+   Home Assistant's own engine (e.g. Piper); the box has no TTS endpoint.
+4. Pick the agent and the speech-to-text engine under **Settings → Voice
+   assistants** to use them in Assist.
 
 The model list comes from the box's `/v1/models`, so every box model name is
 selectable. LiteLLM's AI task covers typed evaluation questions

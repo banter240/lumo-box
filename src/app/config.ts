@@ -677,6 +677,8 @@ const sharedMergedFields = {
 const serverMergedConfigSchema = z
   .object({
     ...sharedMergedFields,
+    // Speech-to-text engine (/v1/audio/transcriptions); the CLI has no audio route.
+    enableSpeechToText: z.boolean().default(true),
     customTools: customToolsConfigSchema,
     clientType: clientTypeSchema,
     instructions: serverInstructionsConfigSchema,
@@ -922,6 +924,7 @@ export const getCommandsConfig = () => getConfig().commands;
 export const getUpdatesConfig = () => getConfig().updates;
 export const getEnableWebSearch = () => getConfig().enableWebSearch;
 export const getEnableImageTools = () => getConfig().enableImageTools;
+export const getEnableSpeechToText = () => getServerConfig().enableSpeechToText;
 export const getImageToolsLoopCap = () => getConfig().imageToolsLoopCap;
 export const getImagesDelivery = (): "reference" | "data-url" =>
   getConfig().imagesDelivery ?? "reference";

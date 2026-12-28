@@ -169,6 +169,7 @@ LUMO_FILES=(
     services/schedules/types.ts
     types/documents.ts
     util/conversationTitle.ts
+    util/dictationLanguages.ts
     util/imageFormat.ts
     util/masterKeys.ts
     util/userAgent.ts
@@ -194,6 +195,7 @@ declare -A PKG_FILE_MAP=(
     # Core API client package files
     ["core/encryption.ts"]="lib/lumo-api-client/core/encryption.ts"
     ["core/encryptionParams.ts"]="lib/lumo-api-client/core/encryptionParams.ts"
+    ["core/realtime-audio.ts"]="lib/lumo-api-client/core/realtime-audio.ts"
     ["core/streaming.ts"]="lib/lumo-api-client/core/streaming.ts"
     ["core/types.ts"]="lib/lumo-api-client/core/types.ts"
     ["core/client-tools.ts"]="lib/lumo-api-client/core/client-tools.ts"
@@ -260,6 +262,9 @@ LUMO_SHIMS=(
     # only; the upstream TSX icon component pulls React). Upstream has no .ts
     # file at this path, so the shim-source check cannot track it.
     hooks/useGuestMigration.ts
+    # Realtime transcription wire is mirrored in src/lumo-client/realtime-transcription.ts
+    # (React hook, cannot be vendored).
+    components/Composer/hooks/useDictation.ts
     services/generation/recovery.ts
     # lib/lumo-api-client/index.ts is a pure local shim: upstream deleted the
     # app barrel and the package has no index.ts, so no counterpart to track.
