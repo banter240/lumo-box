@@ -12,7 +12,7 @@ import { UPSTREAM_WRITE_MARGIN } from "../../lumo-client/wire-constants.js";
 
 /** The Proton Lumo tiers we model. `visionary` shares Ultra's usage
  * buckets — it is the Visionary bundle (Lumo seats inside the full
- * Proton suite); only the monthly API credit differs (5 vs 50, see
+ * Proton suite); only the monthly API credit differs (15 vs 50, see
  * packages/lumo/src/plan-upstream/lumo-limits-raw.ts). */
 export type PlanName = "free" | "basic" | "plus" | "ultra" | "visionary";
 

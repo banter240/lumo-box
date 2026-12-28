@@ -8,7 +8,7 @@ This document is for contributors maintaining the integration with Proton's WebC
 
 - **Repository:** https://github.com/ProtonMail/WebClients
 - **Branch:** `main`
-- **Last sync:** commit `14996188bd1c2589b59670c1fdae9048a19d8b5e` — 2026-12-23 (updated by `sync.sh`; the authoritative pins are `scripts/upstream/last-sync-commit` and the per-package `UPSTREAM` files)
+- **Last sync:** commit `321ec53056fdbc409cdcb03358eb3f0ecf9df04e` — 2026-12-28 (updated by `sync.sh`; the authoritative pins are `scripts/upstream/last-sync-commit` and the per-package `UPSTREAM` files)
 - **Paths:**
   - `applications/lumo/src/app/` - Lumo application code
   - `packages/lumo-api-client/` - Extracted Lumo API client package (successor of the former
@@ -101,7 +101,7 @@ src/
 
 ## Current State
 
-- **99 files** synced from `applications/lumo/src/app/` (`LUMO_FILES`); all but the
+- **100 files** synced from `applications/lumo/src/app/` (`LUMO_FILES`); all but the
   handful listed under Patched Files below are upstream-verbatim
 - **34 moved files** synced from `packages/lumo-api-client/` via the `PKG_FILE_MAP` in `sync.sh`
   (mapped to `packages/lumo/src/lib/lumo-api-client/…` and `packages/lumo/src/keys.ts` / `types-api.ts`,

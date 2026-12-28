@@ -142,6 +142,7 @@ LUMO_FILES=(
     lib/serializeCachedAttachment.ts
     components/Conversation/artifact/artifactAssetSyncSupport.ts
     components/Conversation/artifact/buildArtifactAssetFile.ts
+    components/Conversation/artifact/artifactExportText.ts
     components/Conversation/artifact/parseArtifacts.ts
     components/RecurrenceRuleFieldset/types.ts
     features/creations/creationsPagination.ts

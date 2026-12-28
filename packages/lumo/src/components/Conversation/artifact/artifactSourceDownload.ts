@@ -1,3 +1,4 @@
+import { buildArtifactFileName } from './artifactExportText';
 import { getFileExtension } from './parseArtifacts';
 import type { ParsedArtifact } from './parseArtifacts';
 
@@ -39,17 +40,6 @@ export function getArtifactSourceDownloadExtension(artifact: ParsedArtifact): st
     }
 }
 
-function buildArtifactFileStem(title: string): string {
-    return title
-        .normalize('NFC')
-        .replace(/\s+/g, ' ')
-        .replace(/[\u0000-\u001f\u007f]+/g, '')
-        .replace(/\s*[\\/:*?"<>|][\\/:*?"<>|\s]*/g, ' - ')
-        .replace(/\s+/g, ' ')
-        .slice(0, 120)
-        .replace(/^(?:\s-\s|[\s.])+|(?:\s-\s|[\s.])+$/g, '');
-}
-
 export type ArtifactSourceDownloadFile = {
     data: string;
     fileName: string;
@@ -62,7 +52,7 @@ export async function buildArtifactSourceDownloadFile(artifact: ParsedArtifact):
     }
 
     const extension = getArtifactSourceDownloadExtension(artifact);
-    const fileName = `${buildArtifactFileStem(artifact.title) || 'creation'}.${extension.replace(/^\./, '')}`;
+    const fileName = buildArtifactFileName(artifact, extension);
     const mimeType = getArtifactSourceDownloadMimeType(extension);
 
     return { data: artifact.content, fileName, mimeType };
