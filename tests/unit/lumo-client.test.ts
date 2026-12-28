@@ -199,7 +199,18 @@ describe("LumoClient (Lumo 2.0 chat/completions)", () => {
     const res = await client.chatWithHistory([
       { role: Role.User, content: "hi" },
     ]);
-    const bytes = Buffer.byteLength(JSON.stringify(sentBody), "utf8");
+    // The transport adds the resume job fields; they are not prompt text.
+    const { lumo, ...promptBody } = sentBody as {
+      lumo?: Record<string, unknown>;
+    } & Record<string, unknown>;
+    if (lumo) {
+      delete lumo.job_id;
+      delete lumo.resumable;
+    }
+    const bytes = Buffer.byteLength(
+      JSON.stringify({ ...promptBody, ...(lumo ? { lumo } : {}) }),
+      "utf8",
+    );
     expect(res.usage).toEqual({
       completion_tokens: 2,
       applied_limit_category: "max",

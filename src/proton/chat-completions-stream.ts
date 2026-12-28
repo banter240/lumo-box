@@ -97,6 +97,11 @@ export class V2StreamProcessor {
     return messages;
   }
 
+  /** Whether any tool-call delta arrived (accumulated for finalize()). */
+  hasToolCallDeltas(): boolean {
+    return this.toolCalls.size > 0;
+  }
+
   finalize(): V2StreamMessage[] {
     const messages: V2StreamMessage[] = [];
     if (this.buffer.length > 0) {

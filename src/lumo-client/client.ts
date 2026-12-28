@@ -19,6 +19,12 @@ import {
 import { extractTitleSourceText } from "@lumo/lib/lumo-api-client/core/title-generation.js";
 import { toChatCompletionsBody } from "@lumo/lib/lumo-api-client/core/chat-completions.js";
 import {
+  callChatEndpoint,
+  resumeChatEndpoint,
+} from "@lumo/lib/lumo-api-client/core/network.js";
+import type { Api as ProtonUpstreamApi } from "@proton/shared/lib/interfaces/Api";
+import type { GenerationRecoveryState } from "@lumo/lib/lumo-api-client/core/recovery.js";
+import {
   getContextLengthExceededUpstreamMessage,
   isContextLengthExceededApiError,
 } from "@lumo/lib/lumo-api-client/core/context-length.js";
@@ -35,7 +41,7 @@ import {
   scanForSuspect,
 } from "../app/stream-debug.js";
 import { getMetrics } from "../app/metrics.js";
-import { TOOL_BOUNCE } from "../app/const.js";
+import { CLIENT_DISCONNECTED_MESSAGE, TOOL_BOUNCE } from "../app/const.js";
 import {
   Role,
   type AesGcmCryptoKey,
@@ -196,6 +202,16 @@ import {
 } from "./repeat-guard.js";
 import { errorMessage } from "../app/errors.js";
 import { bucketForModelTier } from "../auth/accounts/plans.js";
+import {
+  MAX_RESUME_ATTEMPTS,
+  RESUME_BACKOFF_MS,
+  ReplayGate,
+  STREAM_IDLE_TIMEOUT_MS,
+  abortableDelay,
+  abortableRead,
+  isJobGoneStatus,
+  newChatRecoveryJob,
+} from "./stream-resume.js";
 
 /** Native image tool arguments (describe/edit take an image_id) written as text. */
 const IMAGE_ARGS_AS_TEXT_RE = /"image_id"\s*:\s*"/;
@@ -469,11 +485,14 @@ export class LumoClient {
       privacyRestorer?: PrivacyRestorer;
       /** Origin for clickable generated-image links; absent = file:// path. */
       imageBaseUrl?: string;
+      /** Resumable job (main chat completion only): transport interruptions
+       * reopen the job's resume endpoint and continue the same stream. */
+      resume?: {
+        state: GenerationRecoveryState;
+        signal?: AbortSignal;
+      };
     },
   ): Promise<CompletionResult> {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8");
-    const processor = new V2StreamProcessor();
     const nativeToolProcessor = new NativeToolCallProcessor(
       opts.suppressBounce,
       opts.expectedToolNames,
@@ -485,12 +504,17 @@ export class LumoClient {
       opts.desktopAliasReverseMap,
     );
 
+    const processor = new V2StreamProcessor();
     let content = "";
     let reasoning = "";
     let usage: LumoUsage | undefined;
     let suppressChunks = false;
     let abortEarly = false;
     let streamEnded = false;
+    let terminalSeen = false;
+    let toolActivitySeen = false;
+    let messageGate: ReplayGate | undefined;
+    let reasoningGate: ReplayGate | undefined;
     let finishState: FinishState = "stop";
     let overflowMessage: string | undefined;
     // Set by the usage chunk: the server hard-caps completions at
@@ -529,28 +553,43 @@ export class LumoClient {
       return text;
     };
 
+    const emitMessageText = (text: string) => {
+      if (text.length === 0) return;
+      const shown = opts.privacyRestorer?.push("message", text) ?? text;
+      if (shown.length === 0) return;
+      content += shown;
+      if (!suppressChunks) {
+        opts.onChunk?.(shown);
+      }
+    };
+
+    const emitReasoningText = (text: string) => {
+      if (text.length === 0) return;
+      const shown = opts.privacyRestorer?.push("reasoning", text) ?? text;
+      if (shown.length === 0) return;
+      reasoning += shown;
+      opts.onReasoning?.(shown);
+    };
+
     const processMessage = async (
       msg: ReturnType<V2StreamProcessor["processChunk"]>[number],
     ) => {
       switch (msg.type) {
         case "token_data": {
           if (msg.target === "message") {
-            const text = await decrypt(msg.content, msg.encrypted);
-            if (text === null) break;
-            const shown = opts.privacyRestorer?.push("message", text) ?? text;
-            if (shown.length === 0) break;
-            content += shown;
-            if (!suppressChunks) {
-              opts.onChunk?.(shown);
-            }
+            const decrypted = await decrypt(msg.content, msg.encrypted);
+            if (decrypted === null) break;
+            emitMessageText(
+              messageGate ? messageGate.feed(decrypted) : decrypted,
+            );
           } else if (msg.target === "reasoning") {
-            const text = await decrypt(msg.content, msg.encrypted);
-            if (text === null) break;
-            const shown = opts.privacyRestorer?.push("reasoning", text) ?? text;
-            if (shown.length === 0) break;
-            reasoning += shown;
-            opts.onReasoning?.(shown);
+            const decrypted = await decrypt(msg.content, msg.encrypted);
+            if (decrypted === null) break;
+            emitReasoningText(
+              reasoningGate ? reasoningGate.feed(decrypted) : decrypted,
+            );
           } else if (msg.target === "tool_call") {
+            toolActivitySeen = true;
             // Complete tool call; emitted by finalize(). With U2L the scheduler
             // encrypts client-tool arguments into ciphertext strings inside the
             // frame; decryptToolCallFrame mirrors the upstream transform and
@@ -568,6 +607,7 @@ export class LumoClient {
           break;
         }
         case "server_tool_call": {
+          toolActivitySeen = true;
           // Client tools ride the delta.tool_calls channel (upstream executes
           // them from the delta accumulator); the chat.tool_call announce/
           // dispatch pair would feed the processor twice. Skip it.
@@ -629,6 +669,7 @@ export class LumoClient {
           break;
         }
         case "server_tool_result": {
+          toolActivitySeen = true;
           const result = await decrypt(msg.content, msg.encrypted);
           if (result === null) break;
           nativeToolProcessor.feedToolResult(result);
@@ -675,7 +716,7 @@ export class LumoClient {
             // /images route serves the same file by id. file:// stays as the
             // fallback for callers that only read the filesystem (CLI).
             const referenceUrl = opts.imageBaseUrl
-              ? `${opts.imageBaseUrl.replace(/\/$/, "")}/images/${basename(onDisk!)}`
+              ? `${opts.imageBaseUrl.replace(/\/+$/, "")}/images/${basename(onDisk!)}`
               : `file://${onDisk}`;
             opts.onChunk?.(
               useReference
@@ -794,6 +835,7 @@ export class LumoClient {
             `API returned error${msg.message ? `: ${msg.message}` : ""}`,
           );
         case "done":
+          terminalSeen = true;
           abortEarly = true;
           break;
       }
@@ -804,12 +846,38 @@ export class LumoClient {
     streamDebug("upstream.open", {
       expectedToolNames: opts.expectedToolNames?.size ?? 0,
     });
-    try {
+
+    // Drive one byte stream from its current reader into the shared processor
+    // and accumulators. `clean` resolves when the stream reached a terminal
+    // (or untracked non-resumable end); otherwise a transport interruption.
+    const consumeStream = async (
+      currentReader: ReadableStreamDefaultReader<Uint8Array>,
+      currentDecoder: TextDecoder,
+    ): Promise<
+      | { clean: true }
+      | { clean: false; interrupted: "read"; error: unknown }
+      | { clean: false; interrupted: "eof" }
+    > => {
       while (true) {
         let readResult: ReadableStreamReadResult<Uint8Array>;
         try {
-          readResult = await reader.read();
+          readResult = await abortableRead(
+            currentReader,
+            STREAM_IDLE_TIMEOUT_MS,
+            opts.resume?.signal,
+          );
         } catch (readError) {
+          if (opts.resume?.signal?.aborted) throw readError;
+          if (opts.resume && !toolActivitySeen && !abortEarly) {
+            streamWarn("upstream.read.interrupted", {
+              error: errorMessage(readError),
+              chunkCount,
+              byteCount,
+              contentLen: content.length,
+              reasoningLen: reasoning.length,
+            });
+            return { clean: false, interrupted: "read", error: readError };
+          }
           streamWarn("upstream.read.error", {
             error: readError,
             chunkCount,
@@ -821,6 +889,22 @@ export class LumoClient {
         }
         const { done, value } = readResult;
         if (done) {
+          // EOF without a round terminal (done/error/harmful/abortEarly) is a
+          // truncated transport, not a finished generation.
+          if (
+            opts.resume &&
+            !abortEarly &&
+            !terminalSeen &&
+            !toolActivitySeen
+          ) {
+            streamWarn("upstream.eof.interrupted", {
+              chunkCount,
+              byteCount,
+              contentLen: content.length,
+              reasoningLen: reasoning.length,
+            });
+            return { clean: false, interrupted: "eof" };
+          }
           streamEnded = true;
           streamDebug("upstream.done", {
             chunkCount,
@@ -830,15 +914,95 @@ export class LumoClient {
             finishState,
             abortEarly,
           });
-          break;
+          return { clean: true };
         }
         chunkCount += 1;
         byteCount += value.byteLength;
-        const chunk = decoder.decode(value, { stream: true });
+        const chunk = currentDecoder.decode(value, { stream: true });
         for (const msg of processor.processChunk(chunk)) {
           await processMessage(msg);
         }
-        if (abortEarly) break;
+        if (processor.hasToolCallDeltas()) toolActivitySeen = true;
+        if (abortEarly) return { clean: true };
+      }
+    };
+
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      let reader = stream.getReader();
+      activeReader = reader;
+      let decoder = new TextDecoder("utf-8");
+      let resumesUsed = 0;
+      let outcome = await consumeStream(reader, decoder);
+      while (!outcome.clean) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore
+        }
+        const resume = opts.resume;
+        if (!resume || resume.signal?.aborted) {
+          if (outcome.interrupted === "read") throw outcome.error;
+          break;
+        }
+        let resumed: ReadableStream<Uint8Array> | undefined;
+        let resumeError: unknown;
+        while (resumesUsed < MAX_RESUME_ATTEMPTS) {
+          const backoff =
+            RESUME_BACKOFF_MS[
+              Math.min(resumesUsed, RESUME_BACKOFF_MS.length - 1)
+            ];
+          resumesUsed += 1;
+          await abortableDelay(backoff, resume.signal);
+          logger.warn(
+            { jobId: resume.state.jobId, attempt: resumesUsed },
+            "Resuming interrupted upstream stream",
+          );
+          try {
+            resumed = await resumeChatEndpoint(
+              this.protonApi as unknown as ProtonUpstreamApi,
+              resume.state,
+              resume.signal,
+            );
+            break;
+          } catch (error) {
+            resumeError = error;
+            const status = (error as ProtonApiError).status;
+            if (isJobGoneStatus(status)) {
+              logger.warn(
+                { jobId: resume.state.jobId, status },
+                "Resume job gone; giving up",
+              );
+              resumesUsed = MAX_RESUME_ATTEMPTS;
+              break;
+            }
+            logger.warn(
+              { jobId: resume.state.jobId, status, error: errorMessage(error) },
+              "Resume request failed",
+            );
+          }
+        }
+        if (!resumed) {
+          // No resume left: an interrupted EOF ends the stream gracefully; a
+          // read failure surfaces the original read error.
+          if (outcome.interrupted === "read") {
+            throw outcome.error ?? resumeError;
+          }
+          break;
+        }
+        reader = resumed.getReader();
+        activeReader = reader;
+        decoder = new TextDecoder("utf-8");
+        // A resumed stream may replay bytes already seen: gate text per target
+        // so the client never gets duplicate content/reasoning.
+        messageGate = new ReplayGate(() => content);
+        reasoningGate = new ReplayGate(() => reasoning);
+        outcome = await consumeStream(reader, decoder);
       }
       // Flush the decoder and any trailing buffered line + accumulated tool calls.
       const tail = decoder.decode();
@@ -847,6 +1011,8 @@ export class LumoClient {
           await processMessage(msg);
         }
       }
+      if (messageGate) emitMessageText(messageGate.flush());
+      if (reasoningGate) emitReasoningText(reasoningGate.flush());
       for (const msg of processor.finalize()) {
         await processMessage(msg);
       }
@@ -904,7 +1070,7 @@ export class LumoClient {
         contentLen: content.length,
       });
       // Cancel the upstream body if we stopped early (e.g. misrouted-tool abort).
-      if (!streamEnded) {
+      if (!streamEnded && activeReader) {
         streamDebug("upstream.cancel", {
           chunkCount,
           byteCount,
@@ -912,13 +1078,13 @@ export class LumoClient {
           finishState,
         });
         try {
-          await reader.cancel();
+          await activeReader.cancel();
         } catch {
           // ignore
         }
       }
       try {
-        reader.releaseLock();
+        activeReader?.releaseLock();
       } catch {
         // ignore
       }
@@ -935,13 +1101,13 @@ export class LumoClient {
     endpoint: string,
     body: unknown,
     signal?: AbortSignal,
+    recovery?: GenerationRecoveryState,
   ): Promise<ReadableStream<Uint8Array>> {
     let lastError: ProtonApiError | undefined;
     for (let attempt = 0; ; attempt++) {
       // Client disconnected during backoff/wait: stop retrying, fail fast,
       // let the route error path release the queue lane.
-      if (signal?.aborted)
-        throw new Error("Client disconnected; generation cancelled");
+      if (signal?.aborted) throw new Error(CLIENT_DISCONNECTED_MESSAGE);
       if (attempt > 0) {
         const reason = String(lastError?.status ?? "unknown");
         await backoffThenRetry(
@@ -951,13 +1117,11 @@ export class LumoClient {
         );
       }
       try {
-        return (await this.protonApi({
-          url: endpoint,
-          method: "post",
-          data: body,
-          output: "stream",
-          signal,
-        })) as ReadableStream<Uint8Array>;
+        return (await callChatEndpoint(
+          this.protonApi as unknown as ProtonUpstreamApi,
+          body as Parameters<typeof callChatEndpoint>[1],
+          { endpoint, signal, ...(recovery ? { recovery } : {}) },
+        )) as ReadableStream<Uint8Array>;
       } catch (error) {
         const status = (error as ProtonApiError).status;
         // Quota exhaustion surfaces as HTTP 429 too, but unlike a plain
@@ -1032,6 +1196,10 @@ export class LumoClient {
       signal?: AbortSignal;
       /** Origin for clickable generated-image links; absent = file:// path. */
       imageBaseUrl?: string;
+      /** Main chat completions only: mark the request resumable and transparently
+       * resume the Proton job on transport interruptions. Aux completions
+       * (title, compaction summaries) stay plain. */
+      resumable?: boolean;
     },
   ): Promise<CompletionResult> {
     let processedTurns = turns;
@@ -1136,6 +1304,10 @@ export class LumoClient {
         : {}),
     });
 
+    // Resumable job id + token for the main chat completion.
+    const recoveryJob = params.resumable ? newChatRecoveryJob() : undefined;
+    const attemptBody = body;
+
     // Byte-based estimate, used ONLY as fallback when the usage chunk
     // carries no prompt_tokens. Images count flat per image (upstream
     // estimateRequestContextUsage); their base64 payload is subtracted
@@ -1143,7 +1315,7 @@ export class LumoClient {
     const imageCount = countImages(processedTurns);
     const bytes = Math.max(
       0,
-      Buffer.byteLength(JSON.stringify(body), "utf8") -
+      Buffer.byteLength(JSON.stringify(attemptBody), "utf8") -
         imagePayloadChars(processedTurns),
     );
     const estimatedPromptTokens =
@@ -1180,11 +1352,15 @@ export class LumoClient {
         const expectedToolNames = buildExpectedToolNames(mergedClientTools);
         const stream = await this.postWithRetry(
           params.endpoint,
-          body,
+          attemptBody,
           params.signal,
+          recoveryJob,
         );
 
         const result = await this.processStream(stream, encryptionContext, {
+          ...(recoveryJob
+            ? { resume: { state: recoveryJob, signal: params.signal } }
+            : {}),
           onChunk: params.onChunk,
           onReasoning: params.onReasoning,
           suppressBounce: params.suppressBounce,
@@ -2005,6 +2181,7 @@ export class LumoClient {
         conversationId,
         signal,
         imageBaseUrl,
+        resumable: true,
       },
     ).catch((error) => {
       // HTTP-level quota rejection (Code 2028 on the POST itself, never a

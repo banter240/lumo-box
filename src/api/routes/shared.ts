@@ -7,6 +7,7 @@ import { shouldRequestTitle, storeForRequest } from "../request-prep.js";
 import { isCompactionSummaryRequest } from "../../lumo-client/compaction-formats.js";
 import { getMetrics } from "../../app/metrics";
 import { logger } from "../../app/logger.js";
+import { clientDisconnectedError } from "../../app/const.js";
 import type { CommandContext } from "../../app/commands.js";
 import type {
   EndpointDependencies,
@@ -177,9 +178,7 @@ export function attachDisconnectAbort(
   req.on("close", () => {
     // Responses are already fully written: nothing to abort.
     if (res.writableEnded) return;
-    abortController.abort(
-      new Error("Client disconnected; generation cancelled"),
-    );
+    abortController.abort(clientDisconnectedError());
   });
   return abortController.signal;
 }
@@ -290,7 +289,9 @@ export function buildRequestContext(
  * could break the markdown or smuggle markup into the reply. */
 function safeImageBaseUrl(origin: string | undefined): string | undefined {
   if (!origin) return undefined;
-  return /^https?:\/\/[A-Za-z0-9.\-:\[\]]+(?:\/[A-Za-z0-9._\-/]*)?$/.test(origin)
+  return /^https?:\/\/[A-Za-z0-9.\-:\[\]]+(?:\/[A-Za-z0-9._\-/]*)?$/.test(
+    origin,
+  )
     ? origin
     : undefined;
 }
@@ -304,8 +305,8 @@ export function imageBaseUrlFor(req: {
 }): string {
   const first = (v: string | string[] | undefined) =>
     (Array.isArray(v) ? v[0] : v)?.split(",")[0]?.trim() ?? "";
-  const host = first(req.headers["x-forwarded-host"]) ||
-    first(req.headers.host);
+  const host =
+    first(req.headers["x-forwarded-host"]) || first(req.headers.host);
   const proto = first(req.headers["x-forwarded-proto"]) || "http";
   const prefix = first(req.headers["x-forwarded-prefix"]).replace(/\/+$/, "");
   if (!host) return "";

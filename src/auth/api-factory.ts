@@ -61,7 +61,7 @@ export function createProtonApi(options: ApiFactoryOptions): ProtonApi {
     };
 
     const api = async function api(apiOptions: ProtonApiOptions): Promise<ReadableStream<Uint8Array> | unknown> {
-        const { url, method, data, signal, output = 'json' } = apiOptions;
+        const { url, method, data, signal, output = 'json', headers: extraHeaders } = apiOptions;
         const startTime = Date.now();
 
         const fullUrl = url.startsWith('http') ? url : `${baseUrl}/${url}`;
@@ -83,6 +83,7 @@ export function createProtonApi(options: ApiFactoryOptions): ProtonApi {
 
         const makeRequest = async (currentUid: string, currentAccessToken: string): Promise<Response> => {
             const headers: Record<string, string> = {
+                ...extraHeaders,
                 'Content-Type': 'application/json',
                 'x-pm-uid': currentUid,
                 'x-pm-appversion': APP_VERSION_HEADER,

@@ -40,6 +40,9 @@ export interface ProtonApiOptions {
   signal?: AbortSignal;
   output?: "stream" | "json";
   silence?: boolean;
+  /** Extra request headers (e.g. x-lumo-resume-token). Auth headers set by
+   * the adapter always win over these. */
+  headers?: Record<string, string>;
 }
 
 export type ProtonApi = (

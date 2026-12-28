@@ -21,13 +21,23 @@ export const APP = {
 
 export const APP_GITHUB_URL = `https://github.com/${APP.GITHUB_REPO}`;
 
+/** Abort reason when the client drops the connection mid-generation. */
+export const CLIENT_DISCONNECTED_MESSAGE =
+  "Client disconnected; generation cancelled";
+
+/** Abort reason for a client that went away before the response finished. */
+export function clientDisconnectedError(): Error {
+  return Object.assign(new Error(CLIENT_DISCONNECTED_MESSAGE), {
+    name: "AbortError",
+  });
+}
+
 /** Compose-published ports. YAML `server.port` is the runtime listen port. */
 export const PORTS = {
   BOX: 3003,
   /** Plain-HTTP API listener, published permanently by docker-compose. */
   PLAIN_API: 3004,
 } as const;
-
 
 /** Prompt token estimate — fallback only (real prompt_tokens pass through
  * when Proton's usage chunk reports them). */
