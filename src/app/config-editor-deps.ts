@@ -220,6 +220,14 @@ export const FIELD_DEPENDENCIES: Record<string, FieldDependency> = {
     parent: "server.compaction.enabled",
     showValues: [true],
   },
+  "server.compaction.advanced.summarizerModel": {
+    parent: "server.compaction.advanced.enabled",
+    showValues: [true],
+  },
+  "server.compaction.advanced.summarizerReasoning": {
+    parent: "server.compaction.advanced.enabled",
+    showValues: [true],
+  },
   "server.metrics.collectDefaultMetrics": {
     parent: "server.metrics.enabled",
     showValues: [true],

@@ -115,6 +115,7 @@ import {
   getImageToolsLoopCap,
   getImagesDelivery,
   getServerConfig,
+  getCompactionConfig,
   getPacingConfig,
 } from "../app/config.js";
 import {
@@ -135,6 +136,7 @@ import {
   stripBoxVoice,
 } from "./box-notices.js";
 import { injectInstructionsIntoTurns } from "./instructions.js";
+import { resolveReasoning } from "./model-tier.js";
 import {
   NativeToolCallProcessor,
   type NativeToolCallResult,
@@ -160,7 +162,10 @@ import {
 } from "./compaction.js";
 import {
   buildCheckpointCandidate,
+  clearPendingAdvancedCompaction,
+  getPriorCompactionSummary,
   getReusableCompaction,
+  hasPendingAdvancedCompaction,
   storeCompactionCheckpoint,
 } from "./compaction-checkpoint.js";
 import { isCompactionSummaryRequest } from "./compaction-formats.js";
@@ -1280,16 +1285,19 @@ export class LumoClient {
    * concurrent title so it isn't wasted or re-derived from the synthetic
    * bounce transcript. `kind` feeds the tool_bounces_total funnel metric
    * (misroute / cap / image / announce). */
-  /** Aux completions (compaction summary, title): lite tier, no reasoning,
-   * explicit `tools: []` (a bounce/title request must never advertise
-   * tools), no bounce repair, aux plan, same pacer lane as the serving
-   * account. One call shape for both consumers. */
+  /** Aux completions (compaction summary, title): explicit `tools: []` (a
+   * bounce/title request must never advertise tools), no bounce repair, aux
+   * plan, same pacer lane as the serving account. Compaction summaries are
+   * judgment work on dense text and take the configured summarizer model and
+   * reasoning mode; titles stay on the fast tier without reasoning. */
   private async runAuxCompletion(
     content: string,
     opts: {
       endpoint: string;
       enableEncryption: boolean;
       target: "message" | "title";
+      tier?: LumoModelTier;
+      enableReasoning?: boolean;
       pacerLane?: string;
       signal?: AbortSignal;
       onUsage?: (usage: LumoUsage) => void;
@@ -1297,8 +1305,8 @@ export class LumoClient {
   ): Promise<CompletionResult> {
     const result = await this.runCompletion([{ role: Role.User, content }], {
       endpoint: opts.endpoint,
-      tier: "lumo-lite",
-      enableReasoning: false,
+      tier: opts.tier ?? "lumo-lite",
+      enableReasoning: opts.enableReasoning ?? false,
       tools: [],
       enableEncryption: opts.enableEncryption,
       target: opts.target,
@@ -1803,6 +1811,7 @@ export class LumoClient {
       }
     }
 
+    const advancedPending = hasPendingAdvancedCompaction(conversationId);
     if (
       requestBudget &&
       turnsWithInstructions.length >= 2 &&
@@ -1810,13 +1819,18 @@ export class LumoClient {
       shouldRunSummaryCompaction(
         estimateTurnTokens(turnsWithInstructions),
         requestBudget,
-        { clientCompacted: clientCompacted || overflowRetried },
+        {
+          clientCompacted:
+            clientCompacted || overflowRetried || advancedPending,
+          hasLargeCheckpoint: hasLargeClientCheckpoint(turnsWithInstructions),
+        },
       )
     ) {
       // Upstream progressive compaction (clear tool results -> drop tool
       // pairs -> strip context -> isolated LLM summary). Fallback chain: if
       // the summary call fails or reclaims too little, the boundary cut below
       // still protects the backend window.
+      const advancedConfig = getCompactionConfig().advanced;
       const summarize = async (transcript: string): Promise<string> => {
         const result = await this.runAuxCompletion(
           buildCompactionPrompt(transcript),
@@ -1824,6 +1838,11 @@ export class LumoClient {
             endpoint,
             enableEncryption,
             target: "message",
+            tier: advancedConfig.summarizerModel,
+            enableReasoning: resolveReasoning(
+              advancedConfig.summarizerReasoning,
+              true,
+            ),
             pacerLane: options.pacerLane,
             signal,
             onUsage,
@@ -1840,12 +1859,25 @@ export class LumoClient {
         // the head by just copying it. Force the LLM step to fold it into a
         // real summary whenever the chain carries a large checkpoint.
         const foldCheckpoint = hasLargeClientCheckpoint(sourceTurns);
+        // A client compaction replaced the history our previous summary
+        // covered: carry that summary into this fold so its knowledge rides
+        // forward in the new summary (the client never saw it). Skipped when
+        // the chain already carries it (reused checkpoint as summary turn).
+        const priorSummary = getPriorCompactionSummary(conversationId);
+        const carryPriorSummary =
+          priorSummary !== undefined &&
+          !sourceTurns.some(
+            (t) => (t.content ?? "").trim() === priorSummary.trim(),
+          )
+            ? priorSummary
+            : undefined;
         const outcome = await compactTurnChain(sourceTurns, {
           targetTokens: requestBudget.compactionTargetTokens,
           keepRecentTokenBudget: requestBudget.keepRecentTokens,
           summarize,
           signal,
           forceLlmSummary: foldCheckpoint,
+          priorSummary: carryPriorSummary,
         });
         logger.info(
           {
@@ -1871,6 +1903,7 @@ export class LumoClient {
           outcome.turns[0],
           Number.isFinite(keptStart) ? keptStart : -1,
         );
+        clearPendingAdvancedCompaction(conversationId);
       } catch (error) {
         logger.warn(
           { error: errorMessage(error) },
@@ -1880,6 +1913,9 @@ export class LumoClient {
           turnsWithInstructions,
           requestBudget,
         );
+        // The attempt is spent either way; retrying every round would hammer
+        // a failing summary call. The hard wall still triggers a new pass.
+        clearPendingAdvancedCompaction(conversationId);
       }
     }
     if (instructions) {
@@ -2063,8 +2099,11 @@ export class LumoClient {
     // budgets. We surface finish_reason: length either way (OpenCode
     // compacts on its side); this only closes the loop on our estimates.
     if (main.finishState === "length" && conversationId) {
-      const estimated =
-        main.usage?.prompt_tokens ?? main.estimatedPromptTokens ?? 0;
+      // Calibrate against the turn-scale estimate compaction compares to the
+      // budget, not the provider's prompt_tokens: a pre-stream overflow has
+      // neither usage nor a byte estimate (emptyCompletionResult), and the
+      // turn estimate is the figure that must shrink for the retry.
+      const estimated = estimateTurnTokens(turnsWithInstructions);
       recordOverflow(conversationId, estimated, main.overflowMessage);
       logger.warn(
         {

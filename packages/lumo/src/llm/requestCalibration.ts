@@ -48,14 +48,19 @@ export function recordPromptUsage(conversationId: string, estimatedTokens: numbe
  * Parse the prompt size from an upstream overflow message, e.g. vLLM's
  * "…maximum context length is 131072 tokens. However, you requested 140000 tokens
  * (139000 in the messages, 1000 in the completion)". The "in the messages" figure is
- * the prompt alone; without it, "requested" is the closest available.
+ * the prompt alone; without it, "requested" is the closest available. Lumo 2.0
+ * words it "your prompt contains 622285 input tokens … (parameter=input_tokens,
+ * value=622285)".
  */
 export function parseRequestedTokens(upstreamMessage: string | undefined): number | undefined {
     if (!upstreamMessage) {
         return undefined;
     }
     const match =
-        /(\d+)\s+in the messages/i.exec(upstreamMessage) ?? /requested\s+(\d+)\s+tokens/i.exec(upstreamMessage);
+        /(\d+)\s+in the messages/i.exec(upstreamMessage) ??
+        /requested\s+(\d+)\s+tokens/i.exec(upstreamMessage) ??
+        /contains\s+(\d+)\s+input\s+tokens/i.exec(upstreamMessage) ??
+        /parameter=input_tokens,\s*value=(\d+)/i.exec(upstreamMessage);
     const value = match ? Number(match[1]) : NaN;
     return Number.isFinite(value) && value > 0 ? value : undefined;
 }

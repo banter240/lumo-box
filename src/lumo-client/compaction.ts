@@ -71,40 +71,34 @@ const isStubbed = (turn: Turn): boolean => {
   return content.includes(STUB_PREFIX) && content.endsWith(STUB_SUFFIX);
 };
 
+/** Longest first line kept as a stub header: single-line tool outputs
+ * (minified bundles, JSON blobs) have no newline at all, so an uncapped
+ * "header" would keep the whole body and stubbing would shrink nothing. */
+const STUB_HEADER_MAX_CHARS = 200;
+
 /** Replace a tool-result body with a one-line stub, keeping the header. */
 const stubToolResult = (turn: Turn): Turn => {
   const content = turn.content ?? "";
   const newline = content.indexOf("\n");
-  const header = newline >= 0 ? content.slice(0, newline) : content;
+  const line = newline >= 0 ? content.slice(0, newline) : content;
+  const header = line.slice(0, STUB_HEADER_MAX_CHARS);
   return {
     ...turn,
     content: `${header}\n${STUB_PREFIX}${content.length} ${STUB_SUFFIX}`,
   };
 };
 
-/**
- * Per-turn wire overhead the chars/4 estimate misses: Proton counts each
- * turn's encrypted envelope (~69 tokens measured: prompt ≈ 1.17·chars/4
- * + 69·messages + 7.2k). Without it old *stubbed* turns still cost ~70
- * tokens each, so a history with hundreds of turns never gets small enough
- * to leave the CLI's compaction trigger.
- */
-const TURN_OVERHEAD_TOKENS = 60;
-
-/** Token cost of one turn, webapp estimate basis: text ÷ 4, images flat,
- * plus the measured per-turn wire envelope (box layer). */
+/** Token cost of one turn, webapp estimate basis (upstream
+ * estimateRequestContextUsage): text ÷ 4, images flat. */
 const turnTokens = (turn: Turn): number => {
   const images = (turn.images?.length ?? 0) + (turn.toolImages?.length ?? 0);
-  return (
-    countTokens(turn.content ?? "") +
-    images * IMAGE_TOKEN_ESTIMATE +
-    TURN_OVERHEAD_TOKENS
-  );
+  return countTokens(turn.content ?? "") + images * IMAGE_TOKEN_ESTIMATE;
 };
 
-/** Sum over the turns we would actually send (all of them, upload-only view).
- * Upstream basis (SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE included, as the webapp
- * indicator does) plus the box envelope layer the webapp does not have. */
+/** Sum over the turns we would actually send (all of them, upload-only view),
+ * on the upstream basis: SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE included, as the
+ * webapp indicator does. Any per-turn transport overhead is not modeled here;
+ * the calibration ratio (real prompt_tokens / this estimate) absorbs it. */
 export const estimateTurnTokens = (turns: Turn[]): number =>
   SERVER_SYSTEM_PROMPT_TOKEN_ESTIMATE +
   turns.reduce((total, turn) => total + turnTokens(turn), 0);
@@ -134,25 +128,32 @@ export function hasLargeClientCheckpoint(turns: Turn[]): boolean {
 /**
  * Whether the summary-based compaction (upstream engine) should run for
  * this request. Always at the hard budget wall. With advanced compaction
- * on, additionally right after a client-side compaction that still left
- * more than the compaction target behind (reactive — client compaction is
- * SSOT). The box never compacts ahead of the client: it cannot know
- * beforehand whether a client compacts itself, and a client that never
- * compacted is indistinguishable from one that will.
+ * on, additionally after a detected client-side compaction when there is
+ * something to fold: the client's checkpoint is re-sent on every later
+ * request and keeps growing across its compactions, so the box folds a large
+ * checkpoint into a compact summary right away, and shrinks a prompt that
+ * already exceeds the compaction target. A history the client just compacted
+ * down to a small checkpoint is left alone — an engine pass would reclaim
+ * nothing and fail as a no-op. The box never compacts ahead of the client:
+ * it cannot know beforehand whether a client compacts itself, and a client
+ * that never compacted is indistinguishable from one that will.
  */
 export function shouldRunSummaryCompaction(
   estimate: number,
   budget: RequestBudget,
   options: {
     clientCompacted?: boolean;
+    /** The chain carries a client summary big enough to be worth folding. */
+    hasLargeCheckpoint?: boolean;
   } = {},
 ): boolean {
   const config = getCompactionConfig();
   if (!config.enabled) return false;
   if (estimate > budget.inputBudget) return true;
   if (!config.advanced?.enabled) return false;
-  return (
-    Boolean(options.clientCompacted) && estimate > budget.compactionTargetTokens
+  if (!options.clientCompacted) return false;
+  return Boolean(
+    options.hasLargeCheckpoint || estimate > budget.compactionTargetTokens,
   );
 }
 

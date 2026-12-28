@@ -465,12 +465,18 @@ server:
     minToolResultChars: 1000
     # Advanced compaction: fold the older history into a summary (upstream
     # compaction engine, recent tail stays verbatim) when stubbing alone
-    # cannot keep the prompt small — right after a client-side compaction
-    # that left more than the compaction target behind, and before the
-    # hard budget wall is reached. Purely on the request copy; nothing
-    # persisted or synced is touched.
+    # cannot keep the prompt small — right after every client-side
+    # compaction (the client's checkpoint keeps riding every later request),
+    # and before the hard budget wall is reached. Purely on the request
+    # copy; nothing persisted or synced is touched.
     advanced:
       enabled: true
+      # Folding a client checkpoint into a summary is judgment work on dense
+      # text: model tier (auto, lumo-lite, lumo-max, apertus-15) and the
+      # summary call's effort — high is thinking mode, none is fast mode
+      # (every Lumo model thinks; the mode picks the effort).
+      summarizerModel: "lumo-max"
+      summarizerReasoning: "high"
 
   # Prometheus metrics endpoint
   metrics:

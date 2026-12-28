@@ -12,15 +12,11 @@ import {
   TOOL_RESULT_PREFIX,
   type Turn,
 } from "../../src/lumo-client/types.js";
+import { compactionConfig } from "../helpers/compaction-config.js";
 
 vi.mock("../../src/app/config.js", async (importOriginal) => ({
   ...(await importOriginal()),
-  getCompactionConfig: vi.fn(() => ({
-    enabled: true,
-    keepRecentTurns: 3,
-    minToolResultChars: 1000,
-    advanced: { enabled: true },
-  })),
+  getCompactionConfig: vi.fn(() => compactionConfig()),
 }));
 
 const longResult = (name: string, chars: number): Turn => {
@@ -103,12 +99,9 @@ describe("compactTurns", () => {
   });
 
   it("does nothing when disabled", () => {
-    vi.mocked(getCompactionConfig).mockReturnValueOnce({
-      enabled: false,
-      keepRecentTurns: 3,
-      minToolResultChars: 1000,
-      advanced: { enabled: true },
-    });
+    vi.mocked(getCompactionConfig).mockReturnValueOnce(
+      compactionConfig({ enabled: false }),
+    );
     const turns = [
       longResult("bash", 5000),
       textTurn("a"),
@@ -119,12 +112,9 @@ describe("compactTurns", () => {
   });
 
   it("keeps a stub stubbed when the turn re-enters the recent window (cache stability)", () => {
-    vi.mocked(getCompactionConfig).mockReturnValueOnce({
-      enabled: true,
-      keepRecentTurns: 2,
-      minToolResultChars: 1000,
-      advanced: { enabled: true },
-    });
+    vi.mocked(getCompactionConfig).mockReturnValueOnce(
+      compactionConfig({ keepRecentTurns: 2 }),
+    );
     const first = [longResult("bash", 5000), textTurn("a"), textTurn("b")];
     const once = compactTurns(first);
     expect(once[0].content!.length).toBeLessThan(first[0].content!.length);
@@ -134,12 +124,9 @@ describe("compactTurns", () => {
     // from the first pass must survive byte-identically, or the resent
     // prefix changes shape and busts the backend prompt cache.
     const second = [...once, textTurn("c"), textTurn("d")];
-    vi.mocked(getCompactionConfig).mockReturnValueOnce({
-      enabled: true,
-      keepRecentTurns: 2,
-      minToolResultChars: 1000,
-      advanced: { enabled: true },
-    });
+    vi.mocked(getCompactionConfig).mockReturnValueOnce(
+      compactionConfig({ keepRecentTurns: 2 }),
+    );
     const twice = compactTurns(second);
     expect(twice[0]).toBe(once[0]);
   });

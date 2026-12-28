@@ -68,7 +68,11 @@ import {
   noteClientCompactionState,
 } from "../lumo-client/client-compaction.js";
 import { isCompactionSummaryRequest } from "../lumo-client/compaction-formats.js";
-import { dropCompactionCheckpoint } from "../lumo-client/compaction-checkpoint.js";
+import {
+  dropCompactionCheckpoint,
+  dropPriorCompactionSummary,
+  markPendingAdvancedCompaction,
+} from "../lumo-client/compaction-checkpoint.js";
 import type { EndpointDependencies, OpenAITool } from "./types.js";
 import type { Turn } from "../lumo-client/index.js";
 import {
@@ -638,6 +642,18 @@ export function persistInboundTurns(
         // A fresh client compaction or rewind starts a new history era: the
         // box's old summary describes turns that are gone or rewritten.
         dropCompactionCheckpoint(conversationId);
+      }
+      if (change === "rewind") {
+        // A rewind discarded the summarized turns for good; a compaction's
+        // prior summary still holds history the client dropped from the wire
+        // and must ride into the next fold.
+        dropPriorCompactionSummary(conversationId);
+      }
+      if (change === "compaction") {
+        // The summary helper call itself carries only the bare checkpoint;
+        // the resumed history in the following requests is what the box
+        // folds, so the pending marker outlives this request.
+        markPendingAdvancedCompaction(conversationId);
       }
       if (change !== "none" && typeof store.delete === "function") {
         store.delete(conversationId);

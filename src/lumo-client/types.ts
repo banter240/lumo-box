@@ -228,9 +228,8 @@ export interface LumoClientOptions {
    * account is paced as its own human identity. Undefined = default
    * lane (classic single-active behavior). */
   pacerLane?: string;
-  /** The client compacted its own history on this request (not a rewind).
-   * Lets advanced compaction run earlier when the client's result is still
-   * heavier than the compaction target. */
+  /** The client compacted its own history (not a rewind), or the box still
+   * owes its follow-up fold for one. Triggers advanced compaction. */
   clientCompacted?: boolean;
   /** Internal: set on the single retry after a context-length overflow. */
   overflowRetried?: boolean;

@@ -19,11 +19,14 @@ import {
 } from "../../src/lumo-client/request-budget.js";
 import {
   compactTurns,
+  estimateTurnTokens,
   shouldRunSummaryCompaction,
 } from "../../src/lumo-client/compaction.js";
 import {
   buildCheckpointCandidate,
   dropCompactionCheckpoint,
+  dropPriorCompactionSummary,
+  getPriorCompactionSummary,
   getReusableCompaction,
   storeCompactionCheckpoint,
   __resetCompactionCheckpointsForTest,
@@ -34,6 +37,7 @@ import {
   TOOL_RESULT_PREFIX,
   type Turn,
 } from "../../src/lumo-client/types.js";
+import { compactionConfig } from "../helpers/compaction-config.js";
 
 const user = (content: string): Turn => ({ role: Role.User, content });
 const assistant = (content: string): Turn => ({
@@ -43,12 +47,7 @@ const assistant = (content: string): Turn => ({
 
 vi.mock("../../src/app/config.js", async (importOriginal) => ({
   ...(await importOriginal()),
-  getCompactionConfig: vi.fn(() => ({
-    enabled: true,
-    keepRecentTurns: 3,
-    minToolResultChars: 1000,
-    advanced: { enabled: true },
-  })),
+  getCompactionConfig: vi.fn(() => compactionConfig()),
 }));
 
 const longResult = (name: string, chars: number): Turn => ({
@@ -126,6 +125,21 @@ describe("calibration (upstream requestCalibration.ts parity)", () => {
     expect(parseRequestedTokens("no numbers here")).toBeUndefined();
   });
 
+  it("parses Lumo 2.0 overflow wording", () => {
+    const message =
+      "This model's maximum context length is 524288 tokens. However, your " +
+      "prompt contains 622285 input tokens, which exceeds this limit even " +
+      "without any output tokens. Please reduce the length of the input " +
+      "prompt. (parameter=input_tokens, value=622285)";
+    expect(parseRequestedTokens(message)).toBe(622_285);
+    expect(
+      parseRequestedTokens("prompt contains 512000 input tokens, too long"),
+    ).toBe(512_000);
+    expect(parseRequestedTokens("(parameter=input_tokens, value=400000)")).toBe(
+      400_000,
+    );
+  });
+
   it("records overflow with the real figure when present, else steps ×1.25", () => {
     recordOverflow(
       "ov-real",
@@ -189,12 +203,9 @@ describe("summary compaction trigger (advanced compaction)", () => {
   const budget = getRequestBudget({ window: 200_000 });
 
   it("runs at the hard wall even with advanced compaction off", () => {
-    vi.mocked(getCompactionConfig).mockReturnValueOnce({
-      enabled: true,
-      keepRecentTurns: 3,
-      minToolResultChars: 1000,
-      advanced: { enabled: false },
-    });
+    vi.mocked(getCompactionConfig).mockReturnValueOnce(
+      compactionConfig({ advanced: { enabled: false } }),
+    );
     expect(shouldRunSummaryCompaction(budget.inputBudget - 1, budget)).toBe(
       false,
     );
@@ -204,15 +215,10 @@ describe("summary compaction trigger (advanced compaction)", () => {
   });
 
   it("never compacts ahead of the client below the hard wall", () => {
-    // Only two triggers exist: the hard wall and a fresh client compaction
-    // that left more than the target behind. A nearly full prompt without
-    // either stays untouched — the client owns its own trigger.
-    vi.mocked(getCompactionConfig).mockReturnValueOnce({
-      enabled: true,
-      keepRecentTurns: 3,
-      minToolResultChars: 1000,
-      advanced: { enabled: true },
-    });
+    // Only two triggers exist: the hard wall and a client compaction. A
+    // nearly full prompt without either stays untouched — the client owns
+    // its own trigger.
+    vi.mocked(getCompactionConfig).mockReturnValueOnce(compactionConfig());
     expect(shouldRunSummaryCompaction(budget.inputBudget - 1, budget)).toBe(
       false,
     );
@@ -226,13 +232,8 @@ describe("summary compaction trigger (advanced compaction)", () => {
     );
   });
 
-  it("triggers right after a client compaction left more than the target", () => {
-    vi.mocked(getCompactionConfig).mockReturnValueOnce({
-      enabled: true,
-      keepRecentTurns: 3,
-      minToolResultChars: 1000,
-      advanced: { enabled: true },
-    });
+  it("triggers after a client compaction when there is something to fold", () => {
+    vi.mocked(getCompactionConfig).mockReturnValue(compactionConfig());
     expect(
       shouldRunSummaryCompaction(budget.compactionTargetTokens + 1, budget, {
         clientCompacted: false,
@@ -243,21 +244,26 @@ describe("summary compaction trigger (advanced compaction)", () => {
         clientCompacted: true,
       }),
     ).toBe(true);
-    // Not worth summarizing when the client result already fits the target.
+    // A large client checkpoint is folded even below the target: it keeps
+    // riding every later request and grows across client compactions.
     expect(
       shouldRunSummaryCompaction(budget.compactionTargetTokens - 1, budget, {
         clientCompacted: true,
+        hasLargeCheckpoint: true,
+      }),
+    ).toBe(true);
+    // A history the client just compacted down to a small checkpoint has
+    // nothing to fold; an engine pass would fail as a no-op.
+    expect(
+      shouldRunSummaryCompaction(budget.compactionTargetTokens - 1, budget, {
+        clientCompacted: true,
+        hasLargeCheckpoint: false,
       }),
     ).toBe(false);
   });
 
   it("does not re-trigger below the hard wall while a checkpoint is reused", () => {
-    vi.mocked(getCompactionConfig).mockReturnValueOnce({
-      enabled: true,
-      keepRecentTurns: 3,
-      minToolResultChars: 1000,
-      advanced: { enabled: true },
-    });
+    vi.mocked(getCompactionConfig).mockReturnValueOnce(compactionConfig());
     // A reused checkpoint is already compacted; without a fresh client
     // compaction only the hard wall may trigger again.
     expect(
@@ -317,6 +323,22 @@ describe("compaction checkpoint", () => {
     );
     dropCompactionCheckpoint("cp3");
     expect(getReusableCompaction("cp3", history)).toBeUndefined();
+  });
+
+  it("keeps the prior summary across a client compaction, drops it on a rewind", () => {
+    __resetCompactionCheckpointsForTest();
+    const history: Turn[] = [user("a"), assistant("b"), user("c")];
+    storeCompactionCheckpoint(
+      "cp4",
+      history,
+      { role: Role.System, content: "BOX SUMMARY" },
+      2,
+    );
+    expect(getPriorCompactionSummary("cp4")).toBe("BOX SUMMARY");
+    dropCompactionCheckpoint("cp4");
+    expect(getPriorCompactionSummary("cp4")).toBe("BOX SUMMARY");
+    dropPriorCompactionSummary("cp4");
+    expect(getPriorCompactionSummary("cp4")).toBeUndefined();
   });
 
   it("builds the reused candidate from the stubbed tail, not the raw turns", () => {
@@ -409,5 +431,31 @@ describe("budget-driven compaction", () => {
     ];
     const result = compactTurns(turns, budget);
     expect(result[0]).toBe(turns[0]);
+  });
+
+  it("stubs single-line tool output by capping the kept header", () => {
+    // Minified bundles and JSON blobs have no newline: an uncapped "header"
+    // kept the entire body and the stub did not shrink anything.
+    const budget = getRequestBudget({ window: 10_000 });
+    const turns = [
+      { role: Role.ToolResult, content: "x".repeat(40_000) },
+      textTurn("go"),
+    ];
+    const result = compactTurns(turns, budget);
+    expect(result[0].content!.length).toBeLessThan(400);
+    expect(result[0].content).toContain("[output of 40000 chars omitted");
+  });
+
+  it("estimates on the webapp basis: chars/4 + images, no per-turn envelope", () => {
+    // Hundreds of stubbed turns used to add 60 tokens each on top of
+    // chars/4, pushing a history that fits the real window far past the
+    // budget and folding it at ~40% of the real usage.
+    const turns = Array.from({ length: 400 }, (_, i) =>
+      i % 2 === 0
+        ? { role: Role.User, content: "x".repeat(40) }
+        : { role: Role.ToolResult, content: "x".repeat(40) },
+    );
+    const content = 400 * 40;
+    expect(estimateTurnTokens(turns)).toBe(4_000 + Math.ceil(content / 4));
   });
 });

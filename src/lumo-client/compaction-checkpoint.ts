@@ -30,6 +30,11 @@ export type ReusableCompaction = {
 
 const checkpoints = new BoundedMap<string, CompactionCheckpoint>(2_000);
 
+/** Summary of the last box-side fold per conversation. Survives a client
+ * compaction (which discards the checkpoint) so the next fold carries the
+ * history the client no longer sends into its summary instead of losing it. */
+const priorSummaries = new BoundedMap<string, string>(2_000);
+
 /**
  * Find a stored checkpoint that matches the incoming client history: the
  * incoming turns are the compacted history itself or an append to it (the
@@ -89,18 +94,74 @@ export function storeCompactionCheckpoint(
     summaryTurn,
     keptStart,
   });
+  const summary = (summaryTurn.content ?? "").trim();
+  if (summary) priorSummaries.set(conversationId, summary);
+}
+
+/** The previous box summary for this conversation, to carry into the next
+ * fold after the client replaced its history. */
+export function getPriorCompactionSummary(
+  conversationId: string | undefined,
+): string | undefined {
+  return conversationId ? priorSummaries.get(conversationId) : undefined;
+}
+
+/** Drop the carried summary (a rewind: the summarized history is gone for
+ * good, so the next fold must not re-inject it). */
+export function dropPriorCompactionSummary(
+  conversationId: string | undefined,
+): void {
+  if (!conversationId) return;
+  priorSummaries.delete(conversationId);
+}
+
+/** Conversations whose client compacted and still await the box's own
+ * compaction pass. The compaction request itself carries only the bare
+ * summary turn (too short to summarize); the follow-up requests carry the
+ * resumed history the pass should fold. */
+const pendingAdvanced = new BoundedMap<string, true>(2_000);
+
+/** Mark a detected client compaction as pending until the box has folded
+ * the history that follows it. */
+export function markPendingAdvancedCompaction(
+  conversationId: string | undefined,
+): void {
+  if (!conversationId) return;
+  pendingAdvanced.set(conversationId, true);
+}
+
+/** True while the conversation still owes a box-side compaction pass. */
+export function hasPendingAdvancedCompaction(
+  conversationId: string | undefined,
+): boolean {
+  return Boolean(conversationId && pendingAdvanced.get(conversationId));
+}
+
+/** The pass ran (or is pointless): stop triggering until the next client
+ * compaction. */
+export function clearPendingAdvancedCompaction(
+  conversationId: string | undefined,
+): void {
+  if (!conversationId) return;
+  pendingAdvanced.delete(conversationId);
 }
 
 /** Forget a conversation's checkpoint: the client rewrote or rewound its
- * history, so an old summary no longer describes the turns in front of it. */
+ * history, so the old summary no longer describes the turns in front of it,
+ * and any pending pass was about the rewritten history. The carried summary
+ * stays: a client compaction dropped history from the wire that our summary
+ * still records, and the next fold must carry it forward. */
 export function dropCompactionCheckpoint(
   conversationId: string | undefined,
 ): void {
   if (!conversationId) return;
   checkpoints.delete(conversationId);
+  pendingAdvanced.delete(conversationId);
 }
 
 /** Test hook: reset checkpoint state. */
 export function __resetCompactionCheckpointsForTest(): void {
   checkpoints.clear();
+  pendingAdvanced.clear();
+  priorSummaries.clear();
 }

@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { LumoClient } from "../../src/lumo-client/client.js";
 import { Role, TOOL_RESULT_PREFIX, type Turn } from "../../src/lumo-client/types.js";
+import { compactionConfig } from "../helpers/compaction-config.js";
 import type { ProtonApiOptions } from "../../src/lumo-client/types.js";
 import {
   classifyResult,
@@ -19,12 +20,7 @@ import { getRequestBudget } from "../../src/lumo-client/request-budget.js";
 
 vi.mock("../../src/app/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/app/config.js")>()),
-  getCompactionConfig: vi.fn(() => ({
-    enabled: true,
-    keepRecentTurns: 3,
-    minToolResultChars: 1000,
-    advanced: { enabled: true },
-  })),
+  getCompactionConfig: vi.fn(() => compactionConfig()),
 }));
 
 const call = (name: string, args: unknown, id?: string): Turn => ({

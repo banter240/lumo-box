@@ -23,6 +23,12 @@ import {
   isCompactionSummaryRequest,
   LUMO_COMPACTION_PROMPT_OPENING,
 } from "../../src/lumo-client/compaction-formats.js";
+import {
+  clearPendingAdvancedCompaction,
+  hasPendingAdvancedCompaction,
+  markPendingAdvancedCompaction,
+  __resetCompactionCheckpointsForTest,
+} from "../../src/lumo-client/compaction-checkpoint.js";
 import { buildCompactionPrompt } from "@lumo/llm/compaction/prompt.js";
 import { Role, type Turn } from "../../src/lumo-client/types.js";
 
@@ -92,6 +98,54 @@ describe("upstream compaction adapter", () => {
     const turns = [user("a".repeat(400)), toolResult(800)];
     expect(estimateTurnChainTokens(turns)).toBe(300);
     expect(estimateTurnTokens(turns)).toBeGreaterThan(0);
+  });
+
+  it("carries a prior box summary into the next fold", async () => {
+    const turns: Turn[] = [user("start")];
+    for (let i = 0; i < 30; i++) {
+      turns.push(user(`question ${i}`));
+      turns.push(toolResult(4_000));
+      turns.push(assistant(`answer ${i} `.repeat(20)));
+    }
+    turns.push(user("latest question"));
+    let transcript = "";
+    const outcome = await compactTurnChain(turns, {
+      targetTokens: 2_000,
+      keepRecentTokenBudget: 1_500,
+      priorSummary: "OLD BOX SUMMARY",
+      summarize: async (t) => {
+        transcript = t;
+        return "NEW SUMMARY";
+      },
+    });
+    expect(transcript).toContain("Summary of earlier conversation:");
+    expect(transcript).toContain("OLD BOX SUMMARY");
+    expect(outcome.turns[0].content).toBe("NEW SUMMARY");
+    // The carried summary is an input, not a stacked output: one summary
+    // turn replaces the head, the tail survives verbatim.
+    expect(outcome.turns[0].role).toBe(Role.System);
+    expect(outcome.turns.filter((t) => t.role === Role.System)).toHaveLength(1);
+    expect(outcome.turns.at(-1)?.content).toBe("latest question");
+  });
+
+  it("without a prior summary the transcript carries no prior heading", async () => {
+    const turns: Turn[] = [user("start")];
+    for (let i = 0; i < 12; i++) {
+      turns.push(user(`question ${i}`));
+      turns.push(toolResult(4_000));
+      turns.push(assistant(`answer ${i} `.repeat(20)));
+    }
+    turns.push(user("latest question"));
+    let transcript = "";
+    await compactTurnChain(turns, {
+      targetTokens: 1_500,
+      keepRecentTokenBudget: 1_000,
+      summarize: async (t) => {
+        transcript = t;
+        return "S";
+      },
+    });
+    expect(transcript).not.toContain("Summary of earlier conversation:");
   });
 });
 
@@ -294,6 +348,22 @@ describe("client compaction detection", () => {
       assistant("new reply"),
     ];
     expect(classifyClientHistoryChange("p2", rewritten)).toBe("compaction");
+  });
+
+  it("keeps a pending compaction marker until the box pass clears it", () => {
+    __resetClientCompactionForTest();
+    __resetCompactionCheckpointsForTest();
+    expect(hasPendingAdvancedCompaction("k1")).toBe(false);
+    markPendingAdvancedCompaction("k1");
+    expect(hasPendingAdvancedCompaction("k1")).toBe(true);
+    // Survives until the box actually ran its pass (or gave up on it).
+    expect(hasPendingAdvancedCompaction("k1")).toBe(true);
+    clearPendingAdvancedCompaction("k1");
+    expect(hasPendingAdvancedCompaction("k1")).toBe(false);
+    // Rewrites of an unrelated conversation do not touch the marker.
+    markPendingAdvancedCompaction("k2");
+    clearPendingAdvancedCompaction("other");
+    expect(hasPendingAdvancedCompaction("k2")).toBe(true);
   });
 });
 

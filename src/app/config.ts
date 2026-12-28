@@ -608,9 +608,14 @@ const compactionConfigSchema = z.object({
   keepRecentTurns: z.number().int().min(1).max(200),
   minToolResultChars: z.number().int().min(0),
   // Advanced compaction: run the summary-based reduction at the hard budget
-  // wall and right after a client-side compaction left a heavy history behind.
+  // wall and right after every client-side compaction.
   advanced: z.object({
     enabled: z.boolean(),
+    // Folding a client checkpoint is judgment work on dense text: the summary
+    // model and its reasoning mode are configurable, defaulting to the strong
+    // tier with thinking on.
+    summarizerModel: z.enum(LUMO_MODEL_TIERS),
+    summarizerReasoning: z.enum(ENUMS.REASONING),
   }),
 });
 

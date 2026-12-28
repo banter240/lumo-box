@@ -1153,7 +1153,17 @@ const COPY: Record<string, FieldCopy> = {
   "server.compaction.advanced.enabled": {
     label: "Advanced compaction",
     hint: "Summarize the older history when stubbing alone cannot keep the prompt small.",
-    more: "Runs the upstream compaction engine (clear tool results, drop tool pairs, LLM summary) on the request copy right after a client-side compaction that left more than the compaction target behind, and at the hard input-budget wall. The recent tail stays verbatim; nothing persisted or synced is touched.",
+    more: "Runs the upstream compaction engine (clear tool results, drop tool pairs, LLM summary) on the request copy right after a client-side compaction — the client's checkpoint keeps riding every later request — and at the hard input-budget wall. The recent tail stays verbatim; nothing persisted or synced is touched.",
+  },
+  "server.compaction.advanced.summarizerModel": {
+    label: "Summarizer model",
+    hint: "Model tier used for the compaction summary call.",
+    more: "Folding a client checkpoint into a summary is judgment work on dense text, so the strong tier is the default. auto lets Proton route, lumo-lite is cheaper and faster.",
+  },
+  "server.compaction.advanced.summarizerReasoning": {
+    label: "Summarizer reasoning",
+    hint: "Thinking effort for the compaction summary call.",
+    more: "Every Lumo model thinks; this picks the effort. high runs the summary call in thinking mode (default), none uses the fast mode with lower effort.",
   },
   "server.terse.enabled": {
     label: "Terse replies",
