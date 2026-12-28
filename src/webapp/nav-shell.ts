@@ -143,9 +143,12 @@ function actionGroups(actions: NavAction[]): NavGroup[] {
 }
 
 /** Separator + label + items per group; every group is labeled, the
- * label only reads when expanded. */
+ * label only reads when expanded. Empty groups render nothing, so no
+ * orphan label or double separator appears when a category loses its
+ * items. */
 function renderGroups(groups: NavGroup[]): string {
   return groups
+    .filter((g) => g.items.length > 0)
     .map(
       (g) =>
         `  <div class="box-nav-sep"></div>\n  <div class="box-nav-group" data-group="${g.key}"><span class="box-nav-group-label">${NAV_GROUP_LABELS[g.key]}</span></div>\n  ${g.items.join("\n  ")}`,
@@ -153,15 +156,19 @@ function renderGroups(groups: NavGroup[]): string {
     .join("\n  ");
 }
 
-function buildMarkup(actions: NavAction[]): string {
+function buildMarkup(actions: NavAction[], webappOn: boolean): string {
   const [webappItem, ...manageItems] = NAV_ITEMS;
   const groups: NavGroup[] = [
-    {
-      key: "proton",
-      items: [
-        `<a class="box-nav-item" data-id="${webappItem.id}" href="${webappItem.href}">${webappItem.icon}<span class="box-nav-label">${webappItem.label}</span></a>`,
-      ],
-    },
+    ...(webappOn
+      ? [
+          {
+            key: "proton",
+            items: [
+              `<a class="box-nav-item" data-id="${webappItem.id}" href="${webappItem.href}">${webappItem.icon}<span class="box-nav-label">${webappItem.label}</span></a>`,
+            ],
+          },
+        ]
+      : []),
     {
       key: "box",
       items: manageItems.map(
@@ -280,7 +287,7 @@ function paintApp(){var o=readApp();var cur=o.mode===1?'dark':(o.mode===2?'light
  * active item from data-active, mounts the actions listed in
  * data-actions, and owns the toggle. */
 function buildMountJs(markup: string): string {
-  return `(function(){var h=document.getElementById('box-nav-host');if(!h||h.__boxNav)return;h.__boxNav=1;var sr=h.attachShadow({mode:'open'});sr.innerHTML=${JSON.stringify(`<style>${NAV_SHADOW_CSS}</style>${markup}`).replace(/</g, "\\u003c")};var btn=sr.getElementById('box-nav-toggle');var active=h.getAttribute('data-active');if(active){var el=sr.querySelector('.box-nav-item[data-id="'+active+'"]');if(el)el.classList.add('active');}(function(){if(h.getAttribute('data-active')!=='lumo')return;function sniff(){var dark=document.getElementById('lumo-dark-theme');var light=document.getElementById('lumo-light-theme');var t=dark?'dark':(light?'light':(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));h.setAttribute('data-navtheme',t);}sniff();new MutationObserver(sniff).observe(document.body,{attributes:true,attributeFilter:['id'],childList:true,subtree:false});})();(function(){if(h.getAttribute('data-webapp')!=='off')return;var link=sr.querySelector('.box-nav-item[data-id="lumo"]');if(!link)return;link.title='The web app is disabled — click to open the settings page and enable it';link.addEventListener('click',function(ev){ev.preventDefault();var toast=window.__ltToast;if(toast)toast('Webapp is disabled — enable it on the settings page',false);location.href='/config';});})();var expanded=false;try{expanded=localStorage.getItem('box-nav-expanded')==='1';}catch(e){}function paint(){h.classList.toggle('expanded',expanded);document.body.classList.toggle('box-nav-expanded',expanded);}paint();btn.addEventListener('click',function(){expanded=!expanded;paint();try{localStorage.setItem('box-nav-expanded',expanded?'1':'0');}catch(e){}});(function(){var actions=(h.getAttribute('data-actions')||'').split(' ').filter(Boolean);var nodes=sr.querySelectorAll('[id]');for(var i=0;i<nodes.length;i++){var id=nodes[i].id;if(nodes[i].tagName!=='BUTTON')continue;if(id==='box-nav-toggle')continue;if(id==='updateChip'&&actions.indexOf('updates')===-1){nodes[i].remove();continue;}if(id==='themeToggle'&&actions.indexOf('theme')===-1){nodes[i].remove();continue;}if(id==='uiRestartBtn'&&actions.indexOf('restart')===-1){nodes[i].remove();continue;}if(id==='uiShutdownBtn'&&actions.indexOf('shutdown')===-1){nodes[i].remove();continue;}if(id==='uiLockBtn'&&actions.indexOf('lock')===-1){nodes[i].remove();continue;}}${ACTION_BINDINGS}})();})();`;
+  return `(function(){var h=document.getElementById('box-nav-host');if(!h||h.__boxNav)return;h.__boxNav=1;var sr=h.attachShadow({mode:'open'});sr.innerHTML=${JSON.stringify(`<style>${NAV_SHADOW_CSS}</style>${markup}`).replace(/</g, "\\u003c")};var btn=sr.getElementById('box-nav-toggle');var active=h.getAttribute('data-active');if(active){var el=sr.querySelector('.box-nav-item[data-id="'+active+'"]');if(el)el.classList.add('active');}(function(){if(h.getAttribute('data-active')!=='lumo')return;function sniff(){var dark=document.getElementById('lumo-dark-theme');var light=document.getElementById('lumo-light-theme');var t=dark?'dark':(light?'light':(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));h.setAttribute('data-navtheme',t);}sniff();new MutationObserver(sniff).observe(document.body,{attributes:true,attributeFilter:['id'],childList:true,subtree:false});})();var expanded=false;try{expanded=localStorage.getItem('box-nav-expanded')==='1';}catch(e){}function paint(){h.classList.toggle('expanded',expanded);document.body.classList.toggle('box-nav-expanded',expanded);}paint();btn.addEventListener('click',function(){expanded=!expanded;paint();try{localStorage.setItem('box-nav-expanded',expanded?'1':'0');}catch(e){}});(function(){var actions=(h.getAttribute('data-actions')||'').split(' ').filter(Boolean);var nodes=sr.querySelectorAll('[id]');for(var i=0;i<nodes.length;i++){var id=nodes[i].id;if(nodes[i].tagName!=='BUTTON')continue;if(id==='box-nav-toggle')continue;if(id==='updateChip'&&actions.indexOf('updates')===-1){nodes[i].remove();continue;}if(id==='themeToggle'&&actions.indexOf('theme')===-1){nodes[i].remove();continue;}if(id==='uiRestartBtn'&&actions.indexOf('restart')===-1){nodes[i].remove();continue;}if(id==='uiShutdownBtn'&&actions.indexOf('shutdown')===-1){nodes[i].remove();continue;}if(id==='uiLockBtn'&&actions.indexOf('lock')===-1){nodes[i].remove();continue;}}${ACTION_BINDINGS}})();})();`;
 }
 
 const FULL_ACTIONS: NavAction[] = [
@@ -291,31 +298,43 @@ const FULL_ACTIONS: NavAction[] = [
   "lock",
 ];
 
+/** Actions a deployment pins away (e.g. the update chip when updates are
+ * locked). Pure: callers pass the list from the deployment locks. */
+function visibleActions(disabled: readonly NavAction[]): NavAction[] {
+  return FULL_ACTIONS.filter((a) => !disabled.includes(a));
+}
+
 /** Box pages (/auth, /config, /logs): everything, minus lock on loopback.
- * `webappOn` reflects the live config so the nav can route the webapp item
- * to the settings page (with a hint toast) while it is disabled. */
+ * `webappOn` reflects the live config: the Lumo webapp entry is only shown
+ * while the passthrough is enabled. */
 export function renderNavHost(
   active?: NavActive,
   localUi?: boolean,
   webappOn?: boolean,
+  disabled: readonly NavAction[] = [],
 ): string {
   // No account switcher anywhere in the nav: the webapp signs in against
   // the ACTIVE account via /webapp-signin/auto (server-mediated, no UI);
   // box pages manage accounts on /auth. localUi only strips `lock`.
-  const actions = FULL_ACTIONS.filter((a) => !(localUi && a === "lock"));
-  return `<div id="box-nav-host" data-actions="${actions.join(" ")}"${active ? ` data-active="${active}"` : ""} data-webapp="${webappOn === false ? "off" : "on"}"></div>`;
+  const actions = visibleActions(disabled).filter(
+    (a) => !(localUi && a === "lock"),
+  );
+  return `<div id="box-nav-host" data-actions="${actions.join(" ")}"${active ? ` data-active="${active}"` : ""}></div>`;
 }
 
 /** The proxied web app: same bar minus `lock` (always a local session).
  * No account switcher: the nav carries destinations only — sign-in state
  * rides the Account item's health dot, switching happens on /auth. */
-export function renderWebappNavHost(): string {
-  const actions = FULL_ACTIONS.filter((a) => a !== "lock");
+export function renderWebappNavHost(
+  disabled: readonly NavAction[] = [],
+): string {
+  const actions = visibleActions(disabled).filter((a) => a !== "lock");
   return `<div id="box-nav-host" data-active="lumo" data-actions="${actions.join(" ")}"></div>`;
 }
 
-export function navMountJs(): string {
-  return buildMountJs(buildMarkup(FULL_ACTIONS));
+export function navMountJs(
+  disabled: readonly NavAction[] = [],
+  webappOn = true,
+): string {
+  return buildMountJs(buildMarkup(visibleActions(disabled), webappOn));
 }
-
-export const NAV_MOUNT_JS = navMountJs();

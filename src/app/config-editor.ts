@@ -6,6 +6,21 @@
 
 import { isMap, type Document } from "yaml";
 import { isHostOnlyPath } from "./host-only-config.js";
+import { isLockedPath } from "./deployment-locks.js";
+import {
+  deleteAt,
+  getAt,
+  isPlainObject,
+  setAt,
+  splitPath,
+} from "./config-path.js";
+export {
+  deleteAt,
+  getAt,
+  isPlainObject,
+  setAt,
+  splitPath,
+} from "./config-path.js";
 import {
   SECRET_PATHS,
   fieldCopy,
@@ -74,33 +89,6 @@ export interface ConfigField {
   clearable?: boolean;
   /** Read-only here; change it in config.yaml on the host. See host-only-config.ts. */
   hostOnly?: boolean;
-}
-
-export function isPlainObject(
-  value: unknown,
-): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function getAt(obj: unknown, path: string): unknown {
-  let cur: unknown = obj;
-  for (const part of splitPath(path)) {
-    if (!isPlainObject(cur) || !(part in cur)) return undefined;
-    cur = cur[part];
-  }
-  return cur;
-}
-
-export function splitPath(path: string): string[] {
-  if (
-    !path ||
-    path.includes("..") ||
-    path.startsWith(".") ||
-    path.endsWith(".")
-  ) {
-    throw new Error(`Invalid config path: ${path}`);
-  }
-  return path.split(".");
 }
 
 export function sameValue(a: unknown, b: unknown): boolean {
@@ -272,7 +260,7 @@ const OPEN_RECORD_MAPS = new Set([
   "cli.localActions.executors",
 ]);
 
-function isOpenRecordMap(path: string): boolean {
+export function isOpenRecordMap(path: string): boolean {
   if (OPEN_RECORD_MAPS.has(path)) return true;
   for (const open of OPEN_RECORD_MAPS) {
     if (path.startsWith(`${open}.`)) return true;
@@ -454,44 +442,6 @@ function redactAt(value: unknown, path: string): unknown {
   return out;
 }
 
-export function setAt(
-  obj: Record<string, unknown>,
-  path: string,
-  value: unknown,
-): void {
-  const parts = splitPath(path);
-  let cur: Record<string, unknown> = obj;
-  for (let i = 0; i < parts.length - 1; i++) {
-    const part = parts[i];
-    const next = cur[part];
-    if (!isPlainObject(next)) {
-      cur[part] = {};
-    }
-    cur = cur[part] as Record<string, unknown>;
-  }
-  cur[parts[parts.length - 1]] = value;
-}
-
-export function deleteAt(obj: Record<string, unknown>, path: string): void {
-  const parts = splitPath(path);
-  const stack: Array<{ parent: Record<string, unknown>; key: string }> = [];
-  let cur: unknown = obj;
-  for (const part of parts) {
-    if (!isPlainObject(cur) || !(part in cur)) return;
-    stack.push({ parent: cur, key: part });
-    cur = cur[part];
-  }
-  const leaf = stack[stack.length - 1];
-  delete leaf.parent[leaf.key];
-  for (let i = stack.length - 2; i >= 0; i--) {
-    const { parent, key } = stack[i];
-    const child = parent[key];
-    if (isPlainObject(child) && Object.keys(child).length === 0) {
-      delete parent[key];
-    }
-  }
-}
-
 export interface ConfigEdits {
   changes?: Record<string, unknown>;
   resets?: string[];
@@ -502,7 +452,7 @@ export function resetAllEdits(defaults: Record<string, unknown>): ConfigEdits {
     changes: {},
     resets: walkConfigFields(defaults, {})
       .map((field) => field.path)
-      .filter((path) => !SECRET_PATHS.has(path)),
+      .filter((path) => !SECRET_PATHS.has(path) && !isLockedPath(path)),
   };
 }
 
@@ -652,7 +602,7 @@ function hasMapPath(doc: Document, parts: string[]): boolean {
   return true;
 }
 
-function deletePathIfPresent(doc: Document, parts: string[]): void {
+export function deletePathIfPresent(doc: Document, parts: string[]): void {
   if (!hasMapPath(doc, parts)) return;
   doc.deleteIn(parts);
   pruneEmptyMaps(doc, parts.slice(0, -1));

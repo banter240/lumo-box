@@ -32,6 +32,8 @@ export interface ConfigSnapshot {
   version: string;
   exportedAt: string;
   changes: Record<string, unknown>;
+  /** Deployment-locked paths left out of the export, when any. */
+  lockedSkipped?: string[];
 }
 
 export interface ImportEntry {

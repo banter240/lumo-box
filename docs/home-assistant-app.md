@@ -82,19 +82,32 @@ the box.
 | `apiKey` | —       | `server.apiKey` (required) |
 
 The app's configuration page carries only the API key (Home Assistant's OpenAI
-integration needs it). Every other setting — model name, tier, reasoning,
-tools, web search, pacing, accounts — lives in the box's own **Settings**
-page in the sidebar, the same UI as any other lumo-box install.
+integration needs it). It is the only place to change the key in an app
+install: the box's Settings page has no API key field there, and
+`PUT /v1/config`, import and reset refuse the path. Every other setting —
+model name, tier, reasoning, tools, web search, pacing, accounts — lives in
+the box's own **Settings** page in the sidebar, the same UI as any other
+lumo-box install.
 
-Fixed for an app install: `updates.enabled: false` (the Supervisor owns the
+Locked for an app install: `updates.enabled: false` (the Supervisor owns the
 version), `webapp.enabled: false`, bash/filesystem connectors off, TLS on
-(self-signed, port 3003), plain-HTTP API on port 3004, no proxy trust.
+(self-signed, port 3003), plain-HTTP API on port 3004, no proxy trust, and
+the API key is owned by the app configuration. The list lives once in
+`ha-addon/lumo-box/deployment-locks.json`, as flags (`no-updates`,
+`no-webapp`, `no-shell`, `no-proxy-trust`, `ha-network`, `app-api-key`) that
+the `ha-addon` deployment combines. `BOX_DEPLOYMENT` selects what applies — a
+deployment name, a flag name, or a comma-separated list (`BOX_DEPLOYMENT=no-webapp,ha-network`).
+The app entrypoint sets `BOX_DEPLOYMENT=ha-addon`, so the box loads the locked
+values instead of the file's, hides the Updates, Web app and Connectors
+sections (and the update chip) in its UI, and refuses them on `PUT /v1/config`,
+import and `/v1/update`. A `config.yaml` entry for a locked setting is ignored,
+so the Settings page and the app glue can never disagree about what is fixed.
 
 The first start writes `lumo-box/config.yaml` in the Home Assistant config
 folder (`/config/lumo-box/config.yaml` on the host, `/homeassistant/lumo-box/`
 in the app); later starts keep the settings saved in the sidebar and only
-re-apply the fixed values above (plus the API key from the options when it is
-set — leave it empty to keep a key changed in the sidebar).
+re-apply the fixed values above plus the API key from the app options.
+Restart the app after changing the key so new requests use it.
 
 The app mounts the Home Assistant config folder, so `lumo-box/config.yaml` is
 reachable from a file editor, Samba or a shell next to `configuration.yaml`.
@@ -102,6 +115,13 @@ The host-only settings that the Settings page marks read-only — update source,
 browser/vault paths, log targets, connector roots and bash — are edited there;
 the box reads the same file as `/data/config.yaml` through a symlink, so UI
 edits and manual edits hit one file. Restart the app after editing it by hand.
+The locked settings above are the exception: editing them in the file does
+nothing while the app runs them. On every start the entrypoint cleans the file
+the same way the box does: unknown keys (retired options, leftovers of old
+shapes) and leaves whose value fails the config schema — plus the unlocked
+keys of a section the deployment hides — are dropped, with the previous file
+kept as `lumo-box/config.yaml.bak`. A typo in a hand edit therefore cannot
+keep the app from booting; after a cleanup the app log names what was removed.
 
 The Proton vault stays in `/data` (keep it in backups; its key is
 `/data/vault-key`).

@@ -1,0 +1,52 @@
+{
+  "flags": {
+    "no-updates": {
+      "hide": ["updates"],
+      "lock": {
+        "updates.enabled": false
+      }
+    },
+    "no-webapp": {
+      "hide": ["webapp"],
+      "lock": {
+        "webapp.enabled": false
+      }
+    },
+    "no-shell": {
+      "hide": ["connectors"],
+      "lock": {
+        "connectors.bash.enabled": false,
+        "connectors.filesystem.enabled": false
+      }
+    },
+    "no-proxy-trust": {
+      "hide": [],
+      "lock": {
+        "server.behindProxy": false
+      }
+    },
+    "ha-network": {
+      "hide": [],
+      "lock": {
+        "server.port": 3003,
+        "server.tls.enabled": "on",
+        "server.apiHttp.enabled": true,
+        "server.apiPort": 3004
+      }
+    },
+    "app-api-key": {
+      "hide": [],
+      "managed": ["server.apiKey"]
+    }
+  },
+  "deployments": {
+    "ha-addon": [
+      "no-updates",
+      "no-webapp",
+      "no-shell",
+      "no-proxy-trust",
+      "ha-network",
+      "app-api-key"
+    ]
+  }
+}

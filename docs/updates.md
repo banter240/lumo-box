@@ -4,12 +4,18 @@ No extra updater container. Box checks GitHub itself and, on Apply, talks to the
 
 ## What lives where
 
-| What | Where | Why |
-|------|--------|-----|
-| Channel, GitHub repo, interval, auto-apply, socket path | `config.yaml` → Settings → **Updates** | Box reads this at runtime. |
-| Which image the deployment runs | **`.env` → `BOX_IMAGE`** | Compose `image:` is set before the container exists. Settings cannot rewrite `.env`. |
+| What                                                    | Where                                  | Why                                                                                  |
+| ------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------ |
+| Channel, GitHub repo, interval, auto-apply, socket path | `config.yaml` → Settings → **Updates** | Box reads this at runtime.                                                           |
+| Which image the deployment runs                         | **`.env` → `BOX_IMAGE`**               | Compose `image:` is set before the container exists. Settings cannot rewrite `.env`. |
 
 Nothing else moved to env. API key, auth, models stay in `config.yaml`. There is **no Watchtower token**.
+
+A deployment can lock the whole update feature: the `no-updates` flag in
+`ha-addon/lumo-box/deployment-locks.json` (included in the Home Assistant app
+deployment, `BOX_DEPLOYMENT=ha-addon`) hides the Settings section and the update chip,
+refuses `/v1/update`, and ignores any `updates.*` value in `config.yaml`. See
+[home-assistant-app.md](home-assistant-app.md).
 
 ## Docker socket
 
@@ -38,7 +44,7 @@ updates:
   checkIntervalHours: 6
   autoApply: false
   dockerSocket: "/var/run/docker.sock"
-  githubToken: ""   # optional PAT
+  githubToken: "" # optional PAT
 ```
 
 **`githubToken`** (optional): the anonymous GitHub API allows ~60 requests per hour per IP — enough for manual checks, but a short `checkIntervalHours` can exhaust it and the header chip then reports 403. A fine-grained personal access token (read-only, no scopes needed for public repos) raises the limit to 5000/h. The config value wins over a `GITHUB_TOKEN` environment variable. It is treated like the API key: never shown in the browser, blank-save keeps it, **Clear** removes it. See [Settings → Updates → General](config.md).
@@ -49,7 +55,7 @@ The running **package version** (`0.7.0-dev.7` vs `0.7.0`) decides which track y
 
 Each channel is a **track**, not “newest overall”:
 
-- **stable** (default) = latest GitHub *release* on main (`:latest`). Never a `-dev` tag.
+- **stable** (default) = latest GitHub _release_ on main (`:latest`). Never a `-dev` tag.
 - **dev** = newest prerelease (`:dev`).
 
 If you are on `0.7.0-dev.7` and pick stable, the chip proposes **main’s** version (e.g. `0.7.0` or `0.6.0`), not “dev is still newer”. Switching to an older main build is a **downgrade** — the UI warns that `config.yaml` and the vault may not load. Apply pulls `:latest` or `:dev` for that channel; also set `BOX_IMAGE` in `.env` so the next `compose up` does not roll back. Auto-apply never downgrades.

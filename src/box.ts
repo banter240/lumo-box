@@ -32,6 +32,13 @@ if (args['--home']) {
   setDataDir(args['--home']);
 }
 
+// Runs before initConfig: the file it repairs is the one initConfig would
+// reject.
+if (args._[0] === 'config' && args._[1] === 'clean') {
+  const { runConfigCleanCommand } = await import('./app/config-clean.js');
+  process.exit(runConfigCleanCommand(args._.slice(2)));
+}
+
 const mode = args._[0] === 'server' ? 'server' : 'cli';
 initConfig(mode);
 initLogger(getLogConfig());

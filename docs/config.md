@@ -47,6 +47,8 @@ Common sections: `auth`, `server`, `cli`, `log`, `conversations`, `commands`, `u
 
 Dependency note: `auth.multiAccount.routing: "bucket"` (per-tier serving pools) requires `auth.multiAccount.enabled: true` — the server refuses to start otherwise.
 
+A key that no longer exists in `config.defaults.yaml` is ignored on load and removed on the next save from the Settings page. A value of the wrong type makes the config fail to load, so the box exits at start; for a file edited by hand on the host run `lumo_box config clean` (drops unknown keys and leaves whose value fails the schema, keeps the previous file as `config.yaml.bak`). The Home Assistant app entrypoint runs the same cleanup on every start.
+
 ## Privacy guard (`server.privacy`)
 
 Opt-in, off by default. Masks personal data in what goes **up** to Lumo and restores it in the reply, using Proton's own pattern recognizers synced from lumo-code (`crates/lumo-privacy`, the same code Lumo Code's privacy mode runs — patterns only, no name-finding model).

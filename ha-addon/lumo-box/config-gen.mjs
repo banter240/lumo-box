@@ -2,16 +2,20 @@
 /**
  * Build the box configuration for a Home Assistant app start.
  *
- * The app exposes one option (the API key); everything else is set in the
- * box's own settings page in the sidebar. On the first start a seed config is
- * written; later starts keep the user's settings and only force the
- * deployment pins (TLS on, plain-HTTP API on 3004, no self-update, no web app,
- * no connectors). A key that is not an app option is an error, so a renamed
- * option can never fall back to a default unnoticed.
+ * The app exposes one option (the API key, the only place to change it);
+ * everything else is set in the box's own settings page in the sidebar. On
+ * the first start a seed config is written; later starts keep the user's
+ * settings and only force the flags of the ha-addon deployment in
+ * deployment-locks.json (no self-update, no web app, no connectors, TLS on,
+ * plain-HTTP API on its locked port) plus the API key from the app options.
+ * A key that is not an app option is an error, so a renamed option can never
+ * fall back to a default unnoticed.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import YAML, { isMap, parseDocument } from "yaml";
+import { expandLocks, loadLocks } from "./locks.mjs";
 
 /** App option -> default. Mirrors the options block of config.yaml. */
 export const DEFAULTS = Object.freeze({
@@ -28,7 +32,6 @@ export const SEED = Object.freeze({
   conversations: { deriveIdFromUser: true, enableSync: false },
   commands: { enabled: true, wakeword: "lumo_box" },
   server: {
-    port: 3003,
     apiModelName: "lumo",
     defaultModelTier: "auto",
     reasoning: { default: "none", surfaceThinking: false },
@@ -40,18 +43,7 @@ export const SEED = Object.freeze({
   },
 });
 
-/** Deployment choices an app install owns; enforced on every start. */
-export const PINNED = Object.freeze({
-  updates: { enabled: false },
-  webapp: { enabled: false },
-  connectors: { bash: { enabled: false }, filesystem: { enabled: false } },
-  server: {
-    behindProxy: false,
-    tls: { enabled: "on" },
-    apiHttp: { enabled: true },
-    apiPort: 3004,
-  },
-});
+export const PINNED = Object.freeze(expandLocks(loadLocks()));
 
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -84,17 +76,14 @@ export function toBoxConfig(given, vaultKeyFile, existing = null) {
   }
   const o = { ...DEFAULTS, ...given };
   const current = isPlainObject(existing) ? existing : SEED;
-  const apiKey =
-    typeof o.apiKey === "string" && o.apiKey.length > 0
-      ? o.apiKey
-      : current?.server?.apiKey;
-  if (typeof apiKey !== "string" || apiKey.length === 0) {
-    throw new Error("apiKey is empty — set it in the app options");
+  const apiKey = typeof o.apiKey === "string" ? o.apiKey : "";
+  if (apiKey.length === 0) {
+    throw new Error("apiKey is empty — set it in the app configuration");
   }
 
   return mergeConfig(mergeConfig(current, PINNED), {
     auth: { vault: { keyFilePath: vaultKeyFile } },
-    server: { port: 3003, apiKey },
+    server: { apiKey },
   });
 }
 

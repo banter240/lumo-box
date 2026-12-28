@@ -47,6 +47,14 @@ import {
   hostOnlyChanges,
   withoutHostOnlyChanges,
 } from "../../app/host-only-config.js";
+import {
+  LOCKED_MESSAGE,
+  filterHiddenCategories,
+  isLockedPath,
+  lockedChanges,
+  sanitizeUserConfigForDeployment,
+  withoutLockedChanges,
+} from "../../app/deployment-locks.js";
 import { htmlPage } from "../web-ui.js";
 import { isLocalRequest } from "../access.js";
 import { VERSION } from "../../app/version.js";
@@ -364,7 +372,7 @@ function renderConfigPage(isAuthenticated: boolean, localUi: boolean): string {
     </div>
   </dialog>
   <script>
-    const CATEGORIES = ${JSON.stringify(CONFIG_CATEGORIES)};
+    const CATEGORIES = ${JSON.stringify(filterHiddenCategories(CONFIG_CATEGORIES))};
     const LOCAL_UI = ${localUi ? "true" : "false"};
     const DEPS = ${JSON.stringify(FIELD_DEPENDENCIES)};
     const statusEl = document.getElementById('status');
@@ -1239,8 +1247,10 @@ export function createConfigRouter(
   router.get("/v1/config", (_req: Request, res: Response) => {
     if (!guardConfigFile(res)) return;
     const defaults = loadDefaultsYaml();
-    const user = loadConfigYaml();
-    const fields = walkConfigFields(defaults, user);
+    const user = sanitizeUserConfigForDeployment(loadConfigYaml());
+    const fields = walkConfigFields(defaults, user).filter(
+      (field) => !isLockedPath(field.path),
+    );
     res.json({
       fields,
       current: redactSecrets(user),
@@ -1258,14 +1268,16 @@ export function createConfigRouter(
       return;
     }
     const defaults = loadDefaultsYaml();
-    const user = loadConfigYaml();
     const snapshot = buildConfigSnapshot(
       defaults,
-      user,
+      loadConfigYaml(),
       VERSION,
       includeSecrets,
       SECRET_PATHS,
     );
+    const { changes, skipped } = withoutLockedChanges(snapshot.changes);
+    snapshot.changes = changes;
+    if (skipped.length) snapshot.lockedSkipped = skipped;
     logger.info(
       { overrides: Object.keys(snapshot.changes).length, includeSecrets },
       "Config exported",
@@ -1341,8 +1353,10 @@ export function createConfigRouter(
       const { changes, skipped: hostOnlySkipped } = withoutHostOnlyChanges(
         planned.edits.changes,
       );
-      const edits: ConfigEdits = { ...planned.edits, changes };
-      const report = { ...planned.report, hostOnlySkipped };
+      const { changes: deploymentKept, skipped: lockedSkipped } =
+        withoutLockedChanges(changes);
+      const edits: ConfigEdits = { ...planned.edits, changes: deploymentKept };
+      const report = { ...planned.report, hostOnlySkipped, lockedSkipped };
       if (body.dryRun === true) {
         res.json({ dryRun: true, report });
         return;
@@ -1398,6 +1412,17 @@ export function createConfigRouter(
         res
           .status(403)
           .json({ error: `${HOST_ONLY_MESSAGE} (${blocked.join(", ")})` });
+        return;
+      }
+      const locked = [
+        ...lockedChanges(edits.changes),
+        ...(edits.resets ?? []).filter(isLockedPath),
+      ];
+      if (locked.length > 0) {
+        logger.warn({ paths: locked }, "Refused web edit of locked settings");
+        res.status(403).json({
+          error: `${LOCKED_MESSAGE} (${locked.join(", ")})`,
+        });
         return;
       }
       saveEditsAndReload(edits);

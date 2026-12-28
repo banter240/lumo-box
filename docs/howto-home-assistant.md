@@ -252,7 +252,7 @@ Home Assistant ships the **LiteLLM** integration, which accepts any OpenAI-compa
 
 #### Step 2: Add the conversation agent
 
-On the LiteLLM integration page, add a **Conversation agent** subentry with model `lumo` (or `lumo-max`) and device control **Assist**. Optionally add an **AI task evaluation** subentry. Leave speech-to-text and text-to-speech out — lumo-box has no audio endpoints.
+On the LiteLLM integration page, add a **Conversation agent** subentry with model `lumo` (or `lumo-max`) and device control **Assist**. Optionally add a **Speech-to-text** subentry (the box's `/v1/audio/transcriptions` — see [speech-to-text.md](speech-to-text.md)) and an **AI task evaluation** subentry. Text-to-speech stays with Home Assistant's own engine (e.g. Piper); the box has no TTS endpoint.
 
 The LiteLLM AI task covers `ai_task.evaluate` (typed questions). For `ai_task.generate_data` (the "Suggest" button, structured data in automations), use Extended OpenAI Conversation below.
 

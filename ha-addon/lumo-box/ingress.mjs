@@ -9,9 +9,10 @@
  * root-absolute URLs and redirects with the ingress path.
  */
 import http from "node:http";
+import { lockedValue } from "./locks.mjs";
 
 const LISTEN_PORT = Number(process.env.INGRESS_PORT ?? 8099);
-const BOX_PORT = Number(process.env.BOX_API_PORT ?? 3004);
+const BOX_PORT = Number(lockedValue("server.apiPort"));
 // The Supervisor reaches the ingress port from its container address.
 const SUPERVISOR_ADDRESS = process.env.INGRESS_ALLOW_ADDRESS ?? "172.30.32.2";
 

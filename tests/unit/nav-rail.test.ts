@@ -18,7 +18,9 @@ import {
   BRIDGE_NAV_ROUTE,
 } from "../../src/webapp/bridge-constants.js";
 import { navMountSrc } from "../../src/webapp/nav-rail.js";
-import { NAV_MOUNT_JS } from "../../src/webapp/nav-shell.js";
+import { navMountJs } from "../../src/webapp/nav-shell.js";
+
+const NAV_MOUNT_JS = navMountJs();
 
 describe("nav mount delivery", () => {
   it("nav-rail references only the external mount — never an inline text blob", async () => {
@@ -51,6 +53,15 @@ describe("nav mount delivery", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("omits the Lumo webapp entry and its empty category while the web app is disabled", () => {
+    const on = navMountJs([], true);
+    expect(on).toContain('data-id=\\"lumo\\"');
+    expect(on).toContain('data-group=\\"proton\\"');
+    const off = navMountJs([], false);
+    expect(off).not.toContain('data-id=\\"lumo\\"');
+    expect(off).not.toContain('data-group=\\"proton\\"');
   });
 
   it("the mount is self-contained: it finds #box-nav-host, nothing else", () => {

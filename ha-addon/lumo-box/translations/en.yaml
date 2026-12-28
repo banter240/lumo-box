@@ -1,0 +1,8 @@
+configuration:
+  apiKey:
+    name: API key
+    description: >-
+      The Bearer token Home Assistant integrations (e.g. LiteLLM) send to the
+      box's OpenAI-compatible API. Pick any value and enter the same key in
+      the integration. This is the only place to change it in the app: the
+      box's own Settings page hides the field. Restart the app after saving.

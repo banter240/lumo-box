@@ -4,7 +4,12 @@
  * (`lumo-box-mode`); system follows the OS preference.
  */
 
-import { NAV_MOUNT_JS, renderNavHost } from "../webapp/nav-shell.js";
+import {
+  navMountJs,
+  renderNavHost,
+  type NavAction,
+} from "../webapp/nav-shell.js";
+import { isLockedSection } from "../app/deployment-locks.js";
 import { BRIDGE_INVOKE_PATH } from "../webapp/bridge-constants.js";
 import { WEB_TOAST_HELPERS_JS } from "../webapp/toast-inline.js";
 import { getWebappConfig } from "../app/config.js";
@@ -229,8 +234,8 @@ export function htmlPage(options: {
   /** Served to this machine: the UI-lock button is not rendered (loopback
    *  is trusted without a key). */
   localUi?: boolean;
-  /** Live webapp.enabled; when false, the nav's webapp item routes to
-   * /config with a hint toast. Defaults to the current config value. */
+  /** Live webapp.enabled; the nav hides its Lumo webapp item while false.
+   * Defaults to the current config value. */
   webappOn?: boolean;
 }): string {
   // wide = uncapped: the page fills the viewport (minus shell margins);
@@ -244,6 +249,9 @@ export function htmlPage(options: {
     BUILD_COMMIT !== "unknown"
       ? ` <span class="ver build-tag" title="Built ${BUILD_AT ?? "unknown"}${isBuildNewerThanProcess() ? " — dist was rebuilt AFTER this process started: restart to serve it" : ""}">@${BUILD_COMMIT}${isBuildNewerThanProcess() ? " · stale" : ""}</span>`
       : "";
+  const disabledNav: NavAction[] = isLockedSection("updates")
+    ? ["updates"]
+    : [];
   const verCss =
     ".ver { color: var(--muted); font-size: 0.72rem; font-weight: 600; opacity: 0.8; }" +
     ".build-tag.stale { color: var(--warn); opacity: 1; }";
@@ -263,6 +271,7 @@ export function htmlPage(options: {
     options.page === "auth" ? "auth" : options.page,
     options.localUi,
     options.webappOn ?? getWebappConfig().enabled,
+    disabledNav,
   )}
   <div class="shell">
     <div class="brand">
@@ -280,7 +289,7 @@ export function htmlPage(options: {
     </div>
   </div>
   <div id="toast-container" aria-live="polite"></div>
-  <script>${WEB_HELPERS}${NAV_MOUNT_JS}</script>
+  <script>${WEB_HELPERS}${navMountJs(disabledNav, options.webappOn ?? getWebappConfig().enabled)}</script>
 </body>
 </html>`;
 }

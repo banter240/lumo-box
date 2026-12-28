@@ -22,6 +22,7 @@ Usage:
   lumo_box auth [method]        Authenticate to Proton
   lumo_box auth status          Show authentication status
   lumo_box update [apply]       Check GitHub / apply a Docker image update
+  lumo_box config clean         Drop unknown/invalid keys from config.yaml
   lumo_box server               Start API server
   lumo_box --version            Show version
   lumo_box --help               Show this help

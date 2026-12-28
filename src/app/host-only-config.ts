@@ -12,6 +12,8 @@
  * Resetting one of them to its default is still allowed: defaults are trusted.
  */
 
+import { partitionChanges } from "./config-path.js";
+
 export const HOST_ONLY_PATHS: ReadonlySet<string> = new Set([
   "updates.repository",
   "updates.dockerSocket",
@@ -79,13 +81,7 @@ export function withoutHostOnlyChanges(
   changes: Record<string, unknown>;
   skipped: string[];
 } {
-  const kept: Record<string, unknown> = {};
-  const skipped: string[] = [];
-  for (const [path, value] of Object.entries(changes ?? {})) {
-    if (isHostOnlyPath(path)) skipped.push(path);
-    else kept[path] = value;
-  }
-  return { changes: kept, skipped };
+  return partitionChanges(changes, isHostOnlyPath);
 }
 
 export const HOST_ONLY_MESSAGE =

@@ -1,8 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse } from "yaml";
 import { parseServerUserConfig } from "../../src/app/config.js";
+import { cleanConfigText } from "../../src/app/config-clean.js";
+import { loadDefaultsYaml } from "../../src/app/config-file.js";
 import {
   toBoxConfig,
   DEFAULTS,
@@ -13,6 +15,7 @@ import {
   rewriteHtml,
   rewriteLocation,
 } from "../../ha-addon/lumo-box/ingress.mjs";
+import { loadLocks } from "../../ha-addon/lumo-box/locks.mjs";
 
 const ROOT = resolve(__dirname, "../..");
 const manifest = parse(
@@ -35,6 +38,59 @@ describe("Home Assistant app manifest", () => {
 
   it("does not expose options the app ignores", () => {
     expect(manifest.options).not.toHaveProperty("test_mode");
+  });
+
+  it("labels every option in the translation files", () => {
+    const dir = resolve(ROOT, "ha-addon/lumo-box/translations");
+    const locales = readdirSync(dir).filter((name) => name.endsWith(".yaml"));
+    expect(locales).toContain("en.yaml");
+    for (const file of locales) {
+      const doc = parse(readFileSync(resolve(dir, file), "utf8"));
+      const labels = doc?.configuration ?? {};
+      for (const option of Object.keys(manifest.options)) {
+        expect(labels[option]?.name, `${file}: ${option}.name`).toBeTruthy();
+        expect(
+          labels[option]?.description,
+          `${file}: ${option}.description`,
+        ).toBeTruthy();
+      }
+    }
+  });
+
+  it("publishes exactly the ports the deployment locks pin", () => {
+    const locks = loadLocks("ha-addon");
+    expect(Object.keys(manifest.ports).sort()).toEqual(
+      [`${locks["server.port"]}/tcp`, `${locks["server.apiPort"]}/tcp`].sort(),
+    );
+    expect(manifest.watchdog).toBe(
+      `http://[HOST]:[PORT:${locks["server.apiPort"]}]/health`,
+    );
+  });
+
+  it("listens for ingress on the port the manifest declares", () => {
+    const ingress = readFileSync(
+      resolve(ROOT, "ha-addon/lumo-box/ingress.mjs"),
+      "utf8",
+    );
+    const fallback = /INGRESS_PORT \?\? (\d+)/.exec(ingress);
+    expect(Number(fallback?.[1])).toBe(manifest.ingress_port);
+  });
+
+  it("copies every Dockerfile source from the app folder build context", () => {
+    const dockerfile = readFileSync(
+      resolve(ROOT, "ha-addon/lumo-box/Dockerfile"),
+      "utf8",
+    );
+    const contextFiles = dockerfile
+      .split("\n")
+      .map((line) => /^COPY\s+(?!-)(\S+)\s+\S+/.exec(line)?.[1])
+      .filter((path): path is string => Boolean(path));
+    expect(contextFiles.length).toBeGreaterThan(0);
+    for (const file of contextFiles) {
+      expect(() =>
+        readFileSync(resolve(ROOT, "ha-addon/lumo-box", file)),
+      ).not.toThrow();
+    }
   });
 
   it("mounts the Home Assistant config folder for config.yaml edits", () => {
@@ -84,9 +140,11 @@ describe("Home Assistant app config", () => {
     expect(config.server.apiPort).toBe(3004);
   });
 
-  it("uses the existing key when the app option is left empty", () => {
-    const config = toBoxConfig({}, keyFile, { server: { apiKey: "old-key" } });
-    expect(config.server.apiKey).toBe("old-key");
+  it("takes the API key from the app options, not from config.yaml", () => {
+    const config = toBoxConfig({ apiKey: "new-key" }, keyFile, {
+      server: { apiKey: "old-key" },
+    });
+    expect(config.server.apiKey).toBe("new-key");
     expect(() => toBoxConfig({}, keyFile)).toThrow(/apiKey/);
   });
 
@@ -101,6 +159,28 @@ describe("Home Assistant app config", () => {
     expect(merged).toContain("apiKey: k # keep");
     expect(merged).toContain("apiModelName: mine");
     expect(merged).toContain("apiPort: 3004");
+  });
+
+  it("cleans leftovers of a hand edit after config-gen", () => {
+    process.env.BOX_DEPLOYMENT = "ha-addon";
+    try {
+      const merged = renderMerged(
+        "webapp:\n  foo: 1\nlog:\n  level: 42\nupdates:\n  channel: dev\n",
+        toBoxConfig({ apiKey: "k" }, keyFile, {
+          server: { apiKey: "k" },
+        }),
+      );
+      const cleaned = cleanConfigText(merged, loadDefaultsYaml());
+      expect(cleaned.removed).toContain("webapp.foo");
+      expect(cleaned.removed).toContain("updates.channel");
+      expect(cleaned.invalid).toContain("log.level");
+      expect(cleaned.text).not.toContain("foo");
+      expect(cleaned.text).not.toContain("channel");
+      expect(cleaned.text).not.toContain("level: 42");
+      expect(cleaned.text).toContain("webapp:\n  enabled: false");
+    } finally {
+      delete process.env.BOX_DEPLOYMENT;
+    }
   });
 
   it("enforces the deployment pin over a stale config", () => {

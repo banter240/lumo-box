@@ -16,6 +16,7 @@ function mergeConfigLayers(...sources: unknown[]): Record<string, unknown> {
 import bytes from "bytes";
 import { fatalExit, loadConfigYaml, loadDefaultsYaml } from "./config-file.js";
 import { pruneUnknownConfig } from "./config-editor.js";
+import { sanitizeUserConfigForDeployment } from "./deployment-locks.js";
 import {
   isDefaultTierAllowed,
   LUMO_MODEL_TIERS,
@@ -780,7 +781,7 @@ let usingConfigDefaults = false;
 function loadUserYaml(): Record<string, unknown> {
   if (userConfigCache !== null) return userConfigCache;
 
-  userConfigCache = loadConfigYaml();
+  userConfigCache = sanitizeUserConfigForDeployment(loadConfigYaml());
   if (Object.keys(userConfigCache).length === 0) usingConfigDefaults = true;
   return userConfigCache;
 }

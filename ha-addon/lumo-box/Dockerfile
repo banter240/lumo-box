@@ -8,6 +8,8 @@ FROM ghcr.io/banter240/lumo-box:${BUILD_VERSION}
 USER root
 RUN apk add --no-cache bash setpriv
 
+COPY deployment-locks.json /app/deployment-locks.json
+COPY locks.mjs /app/ha-addon/locks.mjs
 COPY config-gen.mjs /app/ha-addon/config-gen.mjs
 COPY ingress.mjs /app/ha-addon/ingress.mjs
 COPY run.sh /usr/local/bin/lumo-addon-run.sh

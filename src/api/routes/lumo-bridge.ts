@@ -24,7 +24,8 @@ import { readJsonFile, writeJsonFileAtomic } from "../../app/json-file.js";
 import { logger } from "../../app/logger.js";
 import { insertAfterHead } from "../../webapp/head-inject.js";
 import { resolveDataPath, resolveProjectPath } from "../../app/paths.js";
-import { NAV_MOUNT_JS } from "../../webapp/nav-shell.js";
+import { navMountJs, type NavAction } from "../../webapp/nav-shell.js";
+import { isLockedSection } from "../../app/deployment-locks.js";
 import { setSSEHeaders } from "./shared.js";
 import { ConnectorRegistry } from "../../connectors/registry.js";
 import { SkillCache } from "../../skills/skill-cache.js";
@@ -921,10 +922,11 @@ export function createLumoBridgeRouter(options: BridgeOptions = {}): Router {
   // nav-shell.ts the SSOT; same origin/path family as inject.js means the
   // identical policy entry that admits the injector admits the mount.
   router.get(BRIDGE_NAV_ROUTE, (_req, res) => {
+    const disabled: NavAction[] = isLockedSection("updates") ? ["updates"] : [];
     res
       .setHeader("Cache-Control", "no-store")
       .type("application/javascript")
-      .send(NAV_MOUNT_JS);
+      .send(navMountJs(disabled));
   });
 
   // Tauri event stream: upstream event names and payload shapes only.

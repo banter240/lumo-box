@@ -13,11 +13,22 @@ import {
   getCachedUpdateStatus,
 } from "../../app/updates.js";
 import { errorMessage } from "../../app/errors.js";
+import { isLockedPath } from "../../app/deployment-locks.js";
 
 const allowApply = createAttemptGate(AUTH.UPDATE_APPLY_MAX_ATTEMPTS);
 
 export function createUpdatesRouter(): Router {
   const router = Router();
+
+  router.use("/v1/update", (_req: Request, res: Response, next: () => void) => {
+    if (isLockedPath("updates.enabled")) {
+      res.status(403).json({
+        error: "Updates are managed by this deployment.",
+      });
+      return;
+    }
+    next();
+  });
 
   router.get("/v1/update", async (req: Request, res: Response) => {
     try {

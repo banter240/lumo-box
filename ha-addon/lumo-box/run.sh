@@ -63,13 +63,18 @@ prepare_dir() {
   fi
 }
 
+# Locked listener port from the shared deployment-locks.json: the box and
+# config-gen read the same value, so BOX_PORT can never disagree with it.
+HA_HTTPS_PORT="$(node /app/ha-addon/locks.mjs server.port)"
+
 start_box() {
   cd /app
   drop_root env \
     BOX_HOME="${DATA_DIR}" \
     BOX_HOST=0.0.0.0 \
-    BOX_PORT=3003 \
+    BOX_PORT="${HA_HTTPS_PORT}" \
     BOX_DISARM_BASH=1 \
+    BOX_DEPLOYMENT=ha-addon \
     NODE_ENV=production \
     HOME="${DATA_DIR}" \
     node dist/src/box.js server &
@@ -91,6 +96,11 @@ main() {
     --config "${CONFIG_FILE}" \
     --key-file "${KEY_FILE}" \
     || { say "Could not write the configuration — set the API key in the app options."; exit 1; }
+  # A hand-edited config.yaml with a retired key or a wrong value would fail
+  # the box's schema check and exit on every Supervisor restart; drop the
+  # offending leaves first (the previous file is kept as config.yaml.bak).
+  BOX_DEPLOYMENT=ha-addon node /app/dist/src/box.js config clean --config "${CONFIG_FILE}" \
+    || { say "Could not clean config.yaml — see the message above."; exit 1; }
   say "Settings live in the sidebar panel (Settings); config.yaml is at ${CONFIG_DIR#/homeassistant/} in the Home Assistant config folder."
   if [[ "$(id -u)" -eq 0 ]]; then
     chown -R "${BOX_USER}:${BOX_USER}" "${CONFIG_DIR}"

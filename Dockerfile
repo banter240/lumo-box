@@ -81,6 +81,8 @@ COPY --from=builder /app/dist ./dist
 
 # Copy config defaults (required at runtime)
 COPY config.defaults.yaml ./
+# Deployment-managed settings (read by the box and the Home Assistant app glue)
+COPY ha-addon/lumo-box/deployment-locks.json ./
 
 # Native tools addon (rust engine behind the connector registry, audit-era
 # replacement of the TS connectors). Loaded at runtime from build/Release/
