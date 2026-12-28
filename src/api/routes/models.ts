@@ -5,7 +5,7 @@ import {
   effectiveExtras,
 } from "../../lumo-client/model-tier.js";
 import { MODELS } from "../../app/const.js";
-import { contextWindowFor, refreshModelWindows } from "../model-windows.js";
+import { contextWindowFor, ensureModelWindows } from "../model-windows.js";
 import { getRequestBudget } from "../../lumo-client/request-budget.js";
 
 function modelCard(id: string) {
@@ -60,9 +60,9 @@ export function createModelsRouter(): Router {
   );
 
   router.get("/v1/models", async (_req: Request, res: Response) => {
-    // Opportunistic refresh: one fetch per process/interval, then cached.
-    // Unavailable (mock, pre-login) leaves the fallback constants in place.
-    await refreshModelWindows();
+    // Self-heal: fetch when the table is absent or stale. Unavailable (mock,
+    // pre-login) leaves the fallback constant in place.
+    await ensureModelWindows();
     res.json({
       object: "list",
       data: advertised.map(modelCard),

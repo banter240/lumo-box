@@ -83,6 +83,10 @@ import {
   type ProbeAccount,
 } from "../auth/accounts/quota-reprobe.js";
 import { installFetchAdapter } from "../shims/fetch-adapter.js";
+import {
+  startModelWindowRefresh,
+  stopModelWindowRefresh,
+} from "../api/model-windows.js";
 import { suppressFullApiErrors } from "../shims/console.js";
 import { errorMessage } from "./errors.js";
 
@@ -351,6 +355,7 @@ export class Application {
     disposeConversationStore();
     this.authManager?.destroy();
     this.stopInactiveRefreshLoop();
+    stopModelWindowRefresh();
     this.cleanupFetchAdapter?.();
     this.cleanupFetchAdapter = undefined;
     this.authManager = undefined;
@@ -663,6 +668,11 @@ export class Application {
 
     // Configure console shim to suppress API errors when full api is not supported
     suppressFullApiErrors(!fullApiSupported);
+
+    // Live context windows (single source for budgets and /v1/models): fetch
+    // now, then keep polling. initializeAuth re-runs on every account switch,
+    // so `force` drops the previous account's per-model numbers.
+    if (fullApiSupported) startModelWindowRefresh(true);
 
     // Start scheduled auto-refresh
     this.authManager.startAutoRefresh();
@@ -1511,6 +1521,7 @@ export class Application {
   destroy(): void {
     this.authManager?.destroy();
     this.stopInactiveRefreshLoop();
+    stopModelWindowRefresh();
     this.cleanupFetchAdapter?.();
   }
 }
