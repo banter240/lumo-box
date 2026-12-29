@@ -48,7 +48,9 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   docker_image:
-    name: Docker image (${{ matrix.arch }})
+    # Matrix jobs append their own "(amd64)" / "(arm64)"; no expression
+    # in the name, because a skipped job renders it unevaluated.
+    name: Docker image
     needs: [semantic_release]
     if: needs.semantic_release.outputs.released == 'true'
     strategy:
