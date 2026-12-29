@@ -25,7 +25,8 @@ export interface AccountMeta {
    * UI. Pure metadata — never auth-relevant. */
   plan?: PlanName;
   /** Proton UserID (User.ID): the webapp's session identity. Distinct from
-   * userId below, which is the PGP key id userKeys[0].ID. */
+   * userId above, the pinned account identity (originally the primary PGP
+   * key id, kept when a broken key is dropped). */
   protonUserId?: string;
   /** Per-bucket reservation floors: quota at or below these counts as
    * depleted for the box, reserving it for other clients. Zero is the

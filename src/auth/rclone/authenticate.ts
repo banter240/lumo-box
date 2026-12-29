@@ -16,6 +16,7 @@ import {
   finalizeAuthTokens,
   persistExtractedTokens,
 } from "../accounts/store.js";
+import { identityOf } from "../user-key-health.js";
 import type { StoredTokens } from "../types.js";
 import { print } from "../../app/terminal.js";
 
@@ -76,8 +77,7 @@ export async function runRcloneAuthentication(): Promise<void> {
   let existingTokens: Partial<StoredTokens> = {};
   try {
     existingTokens = await readVault(vaultPath, keyConfig);
-  } catch {
-  }
+  } catch {}
 
   const extractedAt = new Date().toISOString();
 
@@ -107,11 +107,14 @@ export async function runRcloneAuthentication(): Promise<void> {
     for (const account of accounts) {
       const stored = await store.readVaultFor(account.id);
       // Sync-key lineage check: local-only keys are regenerated per
-      // account, so a matching Primary userKey ID pins the same account.
+      // account, so a matching identity pins the same account.
+      const storedIdentity = stored ? identityOf(stored) : undefined;
+      const tokenIdentity = identityOf(tokens);
       if (
         stored?.method === "rclone" &&
-        tokens.userKeys?.[0]?.ID &&
-        stored.userKeys?.[0]?.ID === tokens.userKeys[0].ID
+        storedIdentity &&
+        tokenIdentity &&
+        storedIdentity === tokenIdentity
       ) {
         reuseId = account.id;
         break;

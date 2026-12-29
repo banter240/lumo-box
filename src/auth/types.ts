@@ -21,6 +21,9 @@ export interface StoredTokens {
     keyPassword?: string;
     expiresAt?: string;
     extractedAt: string;
+    /** Stable account identity (slot id, conversation db name). Pinned
+     * once from the primary key id and kept when that key is dropped. */
+    identityId?: string;
     userKeys?: CachedUserKey[];
     masterKeys?: CachedMasterKey[];
 }

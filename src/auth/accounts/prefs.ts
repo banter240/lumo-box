@@ -36,25 +36,34 @@ export function emptyPrefsFile(): AccountPrefsFile {
   return { version: PREFS_VERSION, entries: {} };
 }
 
-/**
- * Every stable identity an account carries, most authoritative first.
- * Proton UserID when known, else the PGP key id (`userId` in the
- * manifest / `userKeys[0].ID` in the tokens), else the uid. Matches what
- * accountIdFromTokens dedupes on.
- */
-export function identitiesOf(source: {
+/** Every identity source an account entry or token set can carry. */
+export interface IdentitySource {
   protonUserId?: string;
   userId?: string;
   uid?: string;
+  identityId?: string;
   userKeys?: { ID?: string }[];
-}): string[] {
+}
+
+/**
+ * Every stable identity an account carries, most authoritative first.
+ * Proton UserID when known, the pinned identity, the PGP key id
+ * (`userId` in the manifest / `userKeys[0].ID` in the tokens), else the
+ * uid. Matches what accountIdFromTokens dedupes on.
+ */
+export function identitiesOf(source: IdentitySource): string[] {
   const ids = [
     source.protonUserId,
     source.userId,
+    source.identityId,
     source.userKeys?.[0]?.ID,
     source.uid,
   ];
-  return [...new Set(ids.filter((v): v is string => typeof v === "string" && v.length > 0))];
+  return [
+    ...new Set(
+      ids.filter((v): v is string => typeof v === "string" && v.length > 0),
+    ),
+  ];
 }
 
 /** One-way, domain-separated key for the prefs map — the raw identity
@@ -68,12 +77,7 @@ export function prefsKeyFor(identity: string | null): string | null {
 }
 
 /** All prefs keys an account can be found under (hashed identities). */
-export function prefsKeysFor(source: {
-  protonUserId?: string;
-  userId?: string;
-  uid?: string;
-  userKeys?: { ID?: string }[];
-}): string[] {
+export function prefsKeysFor(source: IdentitySource): string[] {
   return identitiesOf(source)
     .map((id) => prefsKeyFor(id))
     .filter((k): k is string => k !== null);

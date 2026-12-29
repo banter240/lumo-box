@@ -20,6 +20,7 @@ import { refreshStoredTokens, canRefreshWithToken } from "../token-refresh.js";
 import { readVault, writeVault, configuredVault } from "../vault/index.js";
 import type { VaultKeyConfig } from "../vault/index.js";
 import { hasProtonSyncKeys } from "../sync-capability.js";
+import { identityOf, sanitizeUserKeys } from "../user-key-health.js";
 import type {
   IAuthProvider,
   AuthProviderStatus,
@@ -87,6 +88,8 @@ export class AuthProvider implements IAuthProvider {
       );
     }
 
+    await AuthProvider.sanitizeVault(tokens, config);
+
     const provider = new AuthProvider(tokens, config);
 
     await provider.refreshIfNeeded();
@@ -111,12 +114,29 @@ export class AuthProvider implements IAuthProvider {
     tokens: StoredTokens,
     vaultPath: string,
   ): Promise<AuthProvider> {
-    const provider = new AuthProvider(tokens, {
+    const config = {
       vaultPath,
       keyConfig: getProviderConfig().keyConfig,
-    });
+    };
+    await AuthProvider.sanitizeVault(tokens, config);
+    const provider = new AuthProvider(tokens, config);
     await provider.refreshIfNeeded();
     return provider;
+  }
+
+  /** Persist the pin + key cleanup once so later boots skip decrypt
+   * attempts on keys that can never work. */
+  private static async sanitizeVault(
+    tokens: StoredTokens,
+    config: ProviderConfig,
+  ): Promise<void> {
+    const sanitized = await sanitizeUserKeys(tokens);
+    if (!sanitized.changed) return;
+    await writeVault(config.vaultPath, tokens, config.keyConfig);
+    logger.info(
+      { dropped: sanitized.dropped, identityId: tokens.identityId },
+      "Vault user keys sanitized",
+    );
   }
 
   constructor(tokens: StoredTokens, config: ProviderConfig) {
@@ -292,7 +312,7 @@ export class AuthProvider implements IAuthProvider {
   }
 
   getUserId(): string | undefined {
-    return this.tokens.userKeys?.[0]?.ID;
+    return identityOf(this.tokens);
   }
 
   getConversationStoreWarning(): string | null {

@@ -24,6 +24,7 @@ import {
 } from "../vault/index.js";
 import type { VaultKeyConfig } from "../vault/index.js";
 import { hasProtonSyncKeys } from "../sync-capability.js";
+import { accountIdentity, sanitizeUserKeys } from "../user-key-health.js";
 import type { StoredTokens } from "../types.js";
 import type { PlanName, QuotaBucketName } from "./plans.js";
 import { QUOTA_BUCKETS } from "./plans.js";
@@ -40,6 +41,7 @@ import {
   sanitizePrefs,
   type AccountPrefs,
   type AccountPrefsFile,
+  type IdentitySource,
 } from "./prefs.js";
 import {
   readManifest,
@@ -79,17 +81,18 @@ export class MaxAccountsError extends Error {
   }
 }
 
-/** Derive the account id: userKeys[0].ID when present, else uid. */
+/** Derive the account id: the pinned identity, else userKeys[0].ID, else uid. */
 export function accountIdFromTokens(tokens: StoredTokens): string {
-  return sanitizeAccountId(tokens.userKeys?.[0]?.ID ?? tokens.uid);
+  return sanitizeAccountId(accountIdentity(tokens));
 }
 
-/** Identities a set of tokens proves: Proton UserID, EVERY PGP key id the
- * login returned (a re-login can add a new primary key, so only the first
- * is not enough) and the session uid. */
+/** Identities a set of tokens proves: Proton UserID, the pinned identity,
+ * EVERY PGP key id the login returned (a re-login can add a new primary
+ * key, so only the first is not enough) and the session uid. */
 export function tokenIdentities(tokens: StoredTokens): Set<string> {
   const ids = [
     tokens.protonUserId,
+    tokens.identityId,
     ...(tokens.userKeys ?? []).map((k) => k.ID),
     tokens.uid,
   ];
@@ -167,6 +170,9 @@ export async function finalizeAuthTokens(
       Date.now() + AUTH.DEFAULT_ACCESS_TOKEN_TTL_SEC * 1000,
     ).toISOString();
   }
+  // Pin the identity from the primary key id and drop unusable user keys
+  // before local-key fallback can replace the list.
+  await sanitizeUserKeys(tokens);
   const needsLocalKeys = opts.requireProtonSyncKeys
     ? !hasProtonSyncKeys(tokens)
     : !tokens.userKeys?.length;
@@ -311,9 +317,7 @@ export class AccountStore {
   /** Persist an account's current prefs under every hashed identity it
    * carries, so a later re-add (or re-login after a tombstone) restores
    * them even when only one identity is known at that point. */
-  private rememberPrefs(
-    entry: AccountMeta & { uid?: string; userKeys?: { ID?: string }[] },
-  ): void {
+  private rememberPrefs(entry: AccountMeta & Partial<IdentitySource>): void {
     const keys = prefsKeysFor(entry);
     if (!keys.length) return;
     const file = this.readPrefsFile();
@@ -338,7 +342,7 @@ export class AccountStore {
 
   /** First stored prefs matching any of the account's hashed identities. */
   private savedPrefsFor(
-    source: AccountMeta & { uid?: string; userKeys?: { ID?: string }[] },
+    source: AccountMeta & Partial<IdentitySource>,
   ): AccountPrefs | undefined {
     const file = this.readPrefsFile();
     for (const key of prefsKeysFor(source)) {
@@ -348,9 +352,7 @@ export class AccountStore {
     return undefined;
   }
 
-  private forgetPrefs(
-    entry: AccountMeta & { uid?: string; userKeys?: { ID?: string }[] },
-  ): void {
+  private forgetPrefs(entry: AccountMeta & Partial<IdentitySource>): void {
     const file = this.readPrefsFile();
     let changed = false;
     for (const key of prefsKeysFor(entry)) {
@@ -439,7 +441,7 @@ export class AccountStore {
     return {
       id,
       label: defaultLabelFor(id),
-      userId: tokens.userKeys?.[0]?.ID ?? tokens.uid,
+      userId: accountIdentity(tokens),
       protonUserId: tokens.protonUserId,
       method: tokens.method,
       createdAt: tokens.extractedAt,
@@ -603,6 +605,7 @@ export class AccountStore {
         const saved = this.savedPrefsFor({
           ...entry,
           uid: tokens.uid,
+          identityId: tokens.identityId,
           userKeys: tokens.userKeys,
         });
         if (saved) {
@@ -618,8 +621,9 @@ export class AccountStore {
         existing.method = tokens.method;
         existing.lastRefreshAt = tokens.extractedAt;
         if (tokens.protonUserId) existing.protonUserId = tokens.protonUserId;
-        if (!existing.userId && tokens.userKeys?.[0]?.ID) {
-          existing.userId = tokens.userKeys[0].ID;
+        if (!existing.userId) {
+          const identity = accountIdentity(tokens);
+          if (identity) existing.userId = identity;
         }
         delete existing.lastRefreshFailure;
         // Re-login (upsert path): fresh tokens revive the account — the
@@ -642,6 +646,7 @@ export class AccountStore {
         folded = true;
       }
 
+      await sanitizeUserKeys(tokens);
       const slotPath = this.vaultPathFor(targetId);
       await writeVault(slotPath, tokens, this.keyConfig());
       writeManifest(this.paths.manifestPath, manifest);
@@ -692,7 +697,9 @@ export class AccountStore {
       const manifest = readManifest(this.paths.manifestPath);
       if (!manifest || manifest.accounts.length < 2) return [];
 
-      const identityOf = async (entry: AccountMeta): Promise<Set<string>> => {
+      const identitiesOfEntry = async (
+        entry: AccountMeta,
+      ): Promise<Set<string>> => {
         const ids = new Set(entryIdentities(entry));
         const tokens = await this.readVaultFor(entry.id).catch(() => null);
         if (tokens) for (const id of tokenIdentities(tokens)) ids.add(id);
@@ -700,7 +707,7 @@ export class AccountStore {
       };
 
       const identities = await Promise.all(
-        manifest.accounts.map((entry) => identityOf(entry)),
+        manifest.accounts.map((entry) => identitiesOfEntry(entry)),
       );
       // Group entries that share any identity (transitive via union-find).
       const parent = manifest.accounts.map((_, i) => i);
