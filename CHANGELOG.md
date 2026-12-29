@@ -1,3 +1,16 @@
+## [1.2.0-dev.8](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.7...v1.2.0-dev.8) (2026-12-29)
+
+### Bug Fixes
+
+* fix(auth): drop unusable cached user keys, keep account identity
+
+  Proton can list an Active user key whose PrivateKey carries no secret
+  key packet; openpgp rejects it and every skill-sync cycle warned about
+  the failed decrypt. Pin the account identity from the primary key id
+  before removing such keys, so the account slot, conversation database
+  name and rclone lineage stay stable, and persist the cleaned key list
+  once at boot and on login.
+
 ## [1.2.0-dev.7](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.6...v1.2.0-dev.7) (2026-12-28)
 
 ### Features

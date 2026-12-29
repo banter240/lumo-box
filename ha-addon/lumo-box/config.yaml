@@ -1,6 +1,6 @@
 name: Lumo-Box
 description: Proton Lumo as an OpenAI-compatible API for Home Assistant Assist
-version: "1.2.0-dev.7"
+version: "1.2.0-dev.8"
 slug: lumo_box
 url: https://github.com/banter240/lumo-box/tree/dev/ha-addon/lumo-box
 arch:
