@@ -1,3 +1,261 @@
+## [1.2.0-dev.7](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.6...v1.2.0-dev.7) (2026-12-28)
+
+### Features
+
+* feat(accounts): account board with 48h quota burn timeline on /auth
+
+  Each account's detail row shows a 48h quota burn timeline in 5-minute ticks:
+  24h of past burn left of the now marker and, for the message buckets, the
+  same burn mirrored forward 24h as the recovery projection. Box turns are
+  counted exactly at the usage chunk naming the billed bucket (including the
+  box's own title and compaction completions); observed remaining drops that
+  no box turn explains stay a separate estimated series, so quota probes and
+  polls never read as box traffic. The ledger buckets by tick with 48h
+  retention and the quota tracker persists it.
+
+  The graph stacks by bucket, zoom and drag-to-scroll are explicit, estimated
+  past bars are hatched and recovery bars stay solid at reduced opacity. In
+  multi-account mode a combined graph stacks by bucket and then by account;
+  legend chips preview on hover and pin on click (same kind combines as
+  either, kinds narrow each other), with a clear button while anything is
+  pinned. Burn is reported per bucket only: MAX, LITE and IMG are the separate
+  allowances Proton tracks, and the box's own routing label is not a Proton
+  model and is not shown.
+
+  The account board is one layout in both modes: single-account renders the
+  same table with rank, expandable detail row, floors, failover toggle and
+  burn graph; roster-only actions stay hidden. Signed-out /auth keeps stored
+  accounts on the page as a board with Relogin only, above the sign-in card.
+
+  The booted session account always counts as serving, so the inactive
+  refresh rotation never touches it even when every serving pointer under
+  bucket routing names another account. A refresh adopts the vault's token
+  pair when another rotation already replaced it, instead of sending a
+  superseded refresh token; after a session death the next alive account
+  boots and the server auth bindings follow the new session.
+
+  A login becomes the active account only when nothing is being served yet
+  (first account after install, or a re-login while signed out) or when it
+  re-authenticates the active account; any other login joins the roster
+  passively and the active account keeps serving.
+
+  Account identity is matched on any proven identity (Proton UserID, every user
+  key id, uid): a re-login can issue a fresh primary PGP key, so the id derived
+  from userKeys[0].ID drifted and landed a second slot for the same account.
+  saveAccount keeps the user-given metadata and folds duplicate slots away,
+  reconcileIdentities heals an already-duplicated manifest at boot, and
+  resolveBootSession tombstones a slot whose refresh token was permanently
+  rejected and boots the next alive account.
+
+  The detail-row remove action is the logout: it is labelled Log out, registers
+  POST /auth/accounts/:id/logout (remove stays as an alias), shows on a lone
+  account too, and replaces the separate sign-out button on the board and the
+  fallback auth page. Page titles and bars name the product Lumo-Box.
+* feat(compaction): fold after a client compaction on calibrated estimates
+
+  The advanced pass only ran when a client compaction left more than the
+  compaction target behind, but the client's checkpoint keeps riding every
+  later request and grows with each compaction, so after a compaction the
+  estimate landed well below the target and the fold never fired. Run it
+  after a detected client compaction when there is something to fold: the
+  chain carries a checkpoint above the fold threshold, or the prompt
+  already exceeds the compaction target. A history the client compacted
+  down to a small checkpoint is left alone; the engine would find nothing
+  to reclaim and fail as a no-op. The hard budget wall still triggers
+  unconditionally.
+
+  The compaction request itself carries only the bare checkpoint turn and
+  is too short to summarize; a pending marker per conversation keeps the
+  signal alive until the resumed history arrives, and clears on the pass
+  (success or failure) so a failing summary call is not retried every
+  round. The marker lives with the checkpoint it gates, so dropping a
+  checkpoint also drops the pending pass it belonged to.
+
+  A client compaction replaces the history the previous box summary covered,
+  and the client never saw what the box had read before stubbing tool results.
+  Keep the last summary per conversation across the client compaction and hand
+  it to the next fold as an upstream compaction boundary, so it is merged into
+  the new rolling summary instead of dropped. A rewind discards that history
+  for good and drops the summary.
+
+  The budget estimate used a flat per-turn wire overhead on top of chars/4.
+  With thousands of turns that phantom figure dwarfed the real prompt, so the
+  box folded long before the client reached the budget. Use the upstream basis
+  (chars/4, flat image cost, 4k server prompt) and let the calibration ratio
+  absorb transport overhead, matching the webapp. Cap the stub header at 200
+  chars: single-line tool outputs have no newline and kept most of their body.
+
+  Lumo 2.0 rejects an oversized prompt with "your prompt contains N input
+  tokens … (parameter=input_tokens, value=N)". parseRequestedTokens only
+  knew the vLLM wording, so an overflow recorded no real figure and the
+  budget fell back to a ×1.25 step. Extend the parser and the upstream
+  patch series with the new forms, and calibrate an overflow against the
+  turn-scale estimate instead of prompt_tokens, which a pre-stream overflow
+  does not have. Wire the prior summary into the fold when the chain does
+  not already carry it.
+
+  The summary call takes a configurable model and reasoning mode
+  (server.compaction.advanced.summarizerModel / summarizerReasoning), defaulting
+  to lumo-max with thinking on: folding a dense checkpoint is judgment
+  work. Titles stay on the fast tier.
+* feat(config): lock deployment-owned settings with composable flags
+
+  deployment-locks.json is the single source: named flags bundle one
+  capability's settings (hide sections, lock leaf values, manage leaves
+  owned outside config.yaml), and named deployments combine flags.
+  BOX_DEPLOYMENT selects a deployment, a flag, or a comma-separated list,
+  so any other deployment later is a new combination instead of new code;
+  unset means nothing is locked.
+
+  The Home Assistant app entrypoint sets BOX_DEPLOYMENT=ha-addon (flags:
+  no-updates, no-webapp, no-shell, no-proxy-trust, ha-network, app-api-key).
+  The box drops hidden sections and forces locked leaves when loading
+  config.yaml, hides the fields and categories (and the update chip) in
+  settings, leaves locked paths out of the export and import (reporting
+  them as skipped), resets them on reset, and refuses them on PUT /v1/config
+  and /v1/update. A managed path is owned by the deployment without a pinned
+  value: the app-api-key flag marks server.apiKey managed, so config-gen
+  always takes the key from the app options and a blank option is an error.
+
+  lumo_box config clean [--config file] drops keys that no longer exist in
+  config.defaults.yaml (after the legacy section lifts) and leaves whose
+  value fails the schema; hidden sections keep only the locked leaves.
+  Comments survive, the previous file is kept as config.yaml.bak, and a
+  still-inconsistent config fails with the offending paths named. The app
+  entrypoint runs it after config-gen on every start, so a typo in a file
+  edited over Samba cannot put the app into a boot loop.
+
+  The nav hides the Lumo webapp item while webapp.enabled is false (the
+  no-webapp flag pins it off), and an empty category renders nothing, so no
+  orphan group label or doubled separator is left behind.
+
+  The app glue builds its PINNED map from the same file; tests fail when a
+  lock is not a config leaf, a hidden section pins nothing, a deployment
+  names a missing flag, two flags disagree, or the glue drifts from the file.
+  Every app option carries a name and description in translations/en.yaml;
+  the test fails when a locale added later misses an option.
+* feat(ha-addon): Home Assistant app repository and app glue
+
+  Adds repository.yaml and ha-addon/lumo-box/ so the project installs as a
+  Home Assistant app. The app image builds from the released lumo-box image
+  for its own version and carries the glue it needs on Home Assistant:
+
+  - The sidebar panel serves the box UI pages (sign-in, account, settings,
+    logs) through a small ingress proxy. The proxy forwards the UI pages and
+    the endpoints they call, rewrites root-absolute redirects and Origin
+    headers the box rejects, and keeps the API and web-app surfaces closed.
+  - The manifest carries one app option, apiKey; every other setting lives
+    in the box's own Settings page. config-gen.mjs melds the app-managed
+    posture (TLS on, plain-HTTP API on 3004, no self-update, no web app, no
+    connectors) into an existing config.yaml in place, so settings saved in
+    the sidebar and comments in the file survive a restart.
+  - config.yaml lives in the Home Assistant config folder as
+    lumo-box/config.yaml, linked to /data/config.yaml, so a file editor or
+    Samba share can reach the host-only settings that the Settings page
+    marks read-only.
+
+  The app shows as Lumo-Box with its own icon and an MDI sidebar name.
+  The docs explain installing the repository as a custom source with the
+* feat(images): advertise vision and serve clickable image links
+
+  - /v1/models cards advertise the capability block Proton's own models
+    endpoint carries (completion_chat, function_calling, vision), so clients
+    that gate image handling on it can see that Lumo accepts images.
+  - Generated images link the box's own /images/<id>.<ext> route, built from
+    the client-facing origin (X-Forwarded-Host/-Prefix respected so the link
+    works behind the ingress); replay recognises both the URL form and the
+    file:// form. The route serves only exact names inside the temp images dir
+    and sits behind the same local/session gate as the other UI paths. The
+    client also reports the usage of auxiliary completions to its caller.
+  - limitImages drops the <lumo-image> markers of images past the cap and
+    replaces them with the webapp's omitted-image placeholder; tool results
+    carrying image parts send the images in their own user turn instead of
+    base64 in the prose context.
+* feat(logging): tie the version prefix to a config option
+
+  log.versionPrefix (default on) drives the version in the terminal prefix,
+  the record field and the live-log entries from one switch. The /logs view
+  shows the running version next to the level and time of each entry.
+* feat(lumo-client): resume interrupted streams internally
+
+  A transport interruption on the main chat completion (read error, idle
+  timeout, EOF without done) stays hidden from the client. The request is
+  marked resumable (lumo.job_id, resumable, x-lumo-resume-token) and the box
+  reopens the job's resume endpoint, feeding the new stream into the same
+  stream processor and accumulators. Up to three attempts with backoff; gone
+  jobs and aborted requests stop at once.
+
+  Resumed text is held back while it still matches the already emitted prefix,
+  so a replay from the message start is not delivered twice. No resume after
+  a tool-call delta began.
+* feat(schedules): task fields and scoped connector tools on runs
+
+  Stored schedules gain optional task fields (prompt, connectorIds,
+  readOnlyConnectorIds, autoApprove, modelTier, enableReasoning, ...), derived
+  from the vendored upstream ScheduleTask type so upstream renames break the
+  build instead of drifting. They are server-only and absent from the wire
+  contract; a replace without task fields keeps the stored ones. The server
+  runner resolves the prompt and forwards model tier and reasoning when set,
+  and behaves unchanged when they are absent.
+
+  Vendor upstream restrictedTools.ts and add it to the sync list; the
+  desktop-tools shim exports the tool-search names and schedule-scope probe it
+  needs, both inert in the headless box. With connectorIds and a connector
+  registry a scheduled run advertises only the exact tools of enabled, ready
+  connectors, executes them through the registry, feeds results back as native
+  tool call/result turns and stops at a round cap. readOnlyConnectorIds limit a
+  connector to read-only tools. autoApprove skips the ask policy for unattended
+  runs while disable policies and exposure refusals still deny.
+* feat(stt): add OpenAI-compatible speech-to-text endpoint
+
+  POST /v1/audio/transcriptions (multipart file plus optional model, language
+  and response_format, or a raw audio body) for Home Assistant and other
+  OpenAI STT clients, behind server.enableSpeechToText.
+
+  Audio is decoded to 16 kHz mono PCM16 and streamed over Proton's realtime
+  transcription WebSocket, the same wire the web app's dictation button uses:
+  U2L-encrypted per request, 12 appends per non-final commit, segments joined
+  by segment_id. The wire mirror lives in src/lumo-client/realtime-transcription.ts;
+  dictationLanguages is synced verbatim, realtime-audio is a synced file with
+  one vendor patch exporting REALTIME_AUDIO_SAMPLE_RATE, and useDictation is
+  tracked in LUMO_SHIMS.
+
+### Bug Fixes
+
+* fix(commands): treat only known command names as commands
+
+  isCommand treated any message starting with '/' as a slash command, so a
+  user turn whose text was an absolute file path (what clients put above a
+  <lumo-image> marker when reading an image) was answered with 'Unknown
+  command' and never reached the model. Only known command names count now,
+  the recogniser and the dispatcher share one handler table, and a turn
+  carrying image bytes is never intercepted as a command.
+* fix(models): refresh live context windows per account
+
+  The live per-model window table is the single source for every context
+  figure the box computes. Load it after login and on every account switch
+  (a switch drops the previous account's numbers and fetches fresh ones),
+  poll hourly with a random spread so processes starting together do not
+  fetch in lockstep, and stop polling when the session is rejected (401/403)
+  until the next login. /v1/models keeps a ten-minute attempt gap and only
+  fetches once a session is authenticated.
+* fix(webapp): patch member-assignment chunk, clamp localhost, fork with 0
+
+  The served getAppHref chunk can copy the location fields into locals before
+  reading them, so the destructuring anchor misses and the chunk passes
+  unpatched; add the member-assignment form. The URL clamp skipped single-label
+  hosts, leaving lumo.localhost fabrications unclamped on localhost; run the
+  clamp there too.
+
+  Proton rejects the fork with Independent:1 for a lumo session token
+  (Code 2000, "Cannot fork session for this application"), so the single
+  sign-in always fell back to the account.proton.me round trip. The web
+  app's own fork path uses 0, and the fork now succeeds.
+
+  Also fixes the committed example config: auth.method: browser is not a
+  valid method (the schema accepts login and rclone); the example now
+  uses login.
+
 ## [1.2.0-dev.6](https://github.com/banter240/lumo-box/compare/v1.2.0-dev.5...v1.2.0-dev.6) (2026-12-25)
 
 ### Features
