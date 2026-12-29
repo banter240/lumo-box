@@ -21,7 +21,10 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-      packages: write
+    outputs:
+      released: ${{ steps.release.outputs.released }}
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -34,8 +37,39 @@ jobs:
 
       - run: npm ci
 
-      # arm64 leg of the multi-arch image (QEMU binfmt); amd64 runs native.
-      - uses: docker/setup-qemu-action@v4
+      - name: Release
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "released=false" >> "$GITHUB_OUTPUT"
+          npx semantic-release
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  docker_image:
+    name: Docker image (${{ matrix.arch }})
+    needs: [semantic_release]
+    if: needs.semantic_release.outputs.released == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # Release commit: package.json and ha-addon/lumo-box/config.yaml carry
+      # the new version there.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.semantic_release.outputs.sha }}
+
       - uses: docker/setup-buildx-action@v4
 
       - name: Login to GHCR
@@ -52,8 +86,97 @@ jobs:
           echo "GHCR login timed out after 5 attempts"
           exit 1
 
-      - name: Release
+      # Each architecture pushes by digest only; the manifest job assembles the
+      # tags once both digests exist.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=lumo-box-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=lumo-box-${{ matrix.arch }}
+
+      - name: Export digest
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "${{ runner.temp }}/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+
+  docker_manifest:
+    name: Docker manifest
+    needs: [semantic_release, docker_image]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      VERSION: ${{ needs.semantic_release.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5; do
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin && exit 0
+            echo "GHCR login failed (attempt $i), retry in 15s"
+            sleep 15
+          done
+          echo "GHCR login timed out after 5 attempts"
+          exit 1
+
+      - name: Create manifest list
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          IMAGE="$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')"
+          VERSION="$(echo "$VERSION" | tr '[:upper:]' '[:lower:]')"
+          case "$VERSION" in
+            *-*) CHANNEL_TAG="dev" ;;
+            *) CHANNEL_TAG="latest" ;;
+          esac
+          sources=()
+          for digest in *; do
+            sources+=("${IMAGE}@sha256:${digest}")
+          done
+          echo "Manifest from: ${sources[*]}"
+          i=1
+          until docker buildx imagetools create \
+            -t "${IMAGE}:${VERSION}" \
+            -t "${IMAGE}:${CHANNEL_TAG}" \
+            "${sources[@]}"; do
+            if [ "$i" -ge 5 ]; then
+              echo "manifest create timed out" >&2
+              exit 1
+            fi
+            echo "manifest create failed (attempt $i), retry in 15s" >&2
+            i=$((i + 1))
+            sleep 15
+          done
+          echo "Pushed ${IMAGE}:${VERSION} and ${IMAGE}:${CHANNEL_TAG}"
+
+      # First GHCR package may be private. Best-effort public so unauthenticated
+      # pulls work. User repos are /user/packages; 404 = already public or no pkg yet.
+      - name: Make package public
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE_NAME: ghcr.io/${{ github.repository }}
-        run: npx semantic-release
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          PKG="${IMAGE##*/}"
+          gh api --method PATCH "/user/packages/container/${PKG}" -f visibility=public >/dev/null 2>&1 \
+            || gh api --method PATCH "/orgs/${OWNER}/packages/container/${PKG}" -f visibility=public >/dev/null 2>&1 \
+            || true

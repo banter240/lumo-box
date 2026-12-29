@@ -265,10 +265,14 @@ A Grafana dashboard is included at [`grafana-lumo-box-dashboard.json`](../grafan
 
 ## Release
 
-Push to `dev` or `main` runs tests, then semantic-release (tag, CHANGELOG, GitHub Release, GHCR).
+Push to `dev` or `main` runs tests, then semantic-release (tag, CHANGELOG, GitHub Release).
 
 - `dev` → `vX.Y.Z-dev.N` and `…/lumo-box:dev` (pre-release)
 - `main` → `vX.Y.Z` and `…/lumo-box:latest`
+
+Each image architecture is built natively on its own runner (amd64 and
+arm64 in parallel, no QEMU emulation) and pushed by digest; a final job
+assembles the multi-arch manifest list and tags it.
 
 The host runs a **pinned image**, not a git branch. Copy `.env.example` to `.env` and set `BOX_IMAGE` (`:latest` / main, or `:dev`). Create `config.yaml` before the first `compose up` (Docker would otherwise create a directory at that path).
 

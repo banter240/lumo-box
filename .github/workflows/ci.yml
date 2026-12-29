@@ -52,5 +52,7 @@ jobs:
           context: .
           push: false
           tags: lumo-box:ci
-          cache-from: type=gha,scope=lumo-box
-          cache-to: type=gha,mode=max,scope=lumo-box
+          # Same scope as the amd64 leg in release.yml, so the release build
+          # reuses the cached layers this job warmed.
+          cache-from: type=gha,scope=lumo-box-amd64
+          cache-to: type=gha,mode=max,scope=lumo-box-amd64
